@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type {
   AppLocale,
+  AppStylePreset,
   DocStatus,
   DocumentDetail,
   DocumentSummary,
@@ -43,6 +44,9 @@ export function App() {
   });
   const [locale, setLocale] = useState<AppLocale>(() => {
     return (localStorage.getItem('folio_locale') as AppLocale) || 'zh-CN';
+  });
+  const [stylePreset, setStylePreset] = useState<AppStylePreset>(() => {
+    return (localStorage.getItem('moxu_style') as AppStylePreset) === 'craft' ? 'craft' : 'swiss';
   });
   const [view, setView] = useState<NavView>('timeline');
   const [searchText, setSearchText] = useState('');
@@ -94,19 +98,22 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.setAttribute('data-style', stylePreset);
     localStorage.setItem('folio_theme', theme);
-    api.setThemeColor(theme);
-  }, [theme]);
+    localStorage.setItem('moxu_style', stylePreset);
+    api.setThemeColor(theme, stylePreset);
+  }, [theme, stylePreset]);
 
   useEffect(() => {
     localStorage.setItem('folio_locale', locale);
   }, [locale]);
 
-  // Sync saved desktop settings (locale) on launch
+  // Sync saved desktop settings (locale & stylePreset) on launch
   useEffect(() => {
     if (!isElectron) return;
     api.getSettings().then((s) => {
       if (s?.locale) setLocale(s.locale);
+      if (s?.stylePreset) setStylePreset(s.stylePreset);
     });
   }, [isElectron]);
 
@@ -747,7 +754,9 @@ export function App() {
       <SettingsModal
         open={settingsOpen}
         locale={locale}
+        stylePreset={stylePreset}
         onLocaleChange={setLocale}
+        onStylePresetChange={setStylePreset}
         onClose={() => setSettingsOpen(false)}
         onToast={showToast}
       />

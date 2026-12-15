@@ -8,6 +8,7 @@ const DEFAULT_SETTINGS: Omit<AppSettings, 'dataDir'> = {
   toggleWindowShortcut: 'CommandOrControl+Alt+G',
   quickCaptureShortcut: 'CommandOrControl+Alt+S',
   locale: 'zh-CN',
+  stylePreset: 'swiss',
 };
 
 export class SettingsStore {
@@ -40,6 +41,7 @@ export class SettingsStore {
               ? parsed.quickCaptureShortcut
               : DEFAULT_SETTINGS.quickCaptureShortcut,
           locale: parsed.locale === 'en' ? 'en' : 'zh-CN',
+          stylePreset: parsed.stylePreset === 'craft' ? 'craft' : 'swiss',
         };
       }
     } catch {
@@ -67,6 +69,12 @@ export class SettingsStore {
           ? String(patch.quickCaptureShortcut).trim()
           : this.cache.quickCaptureShortcut,
       locale: patch.locale === 'en' ? 'en' : patch.locale === 'zh-CN' ? 'zh-CN' : this.cache.locale,
+      stylePreset:
+        patch.stylePreset === 'craft'
+          ? 'craft'
+          : patch.stylePreset === 'swiss'
+            ? 'swiss'
+            : this.cache.stylePreset,
     };
     fs.writeFileSync(this.filePath, JSON.stringify(this.cache, null, 2), 'utf8');
     return this.get();

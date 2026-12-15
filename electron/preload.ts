@@ -32,7 +32,7 @@ const bridge: FolioDesktopBridge = {
   getIntegrationInfo: () => ipcRenderer.invoke('desktop:getIntegrationInfo'),
   exportAllArchive: () => ipcRenderer.invoke('desktop:exportAllArchive'),
   readClipboardText: () => ipcRenderer.invoke('desktop:readClipboardText'),
-  setThemeColor: (theme) => ipcRenderer.send('desktop:setThemeColor', theme),
+  setThemeColor: (theme, stylePreset) => ipcRenderer.send('desktop:setThemeColor', theme, stylePreset),
   onEvent: (cb) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: DesktopEvent) => cb(payload);
     ipcRenderer.on('folio:event', handler);

@@ -166,8 +166,21 @@ function createTray(): void {
   });
 }
 
+function getTitleBarColors(theme: 'light' | 'dark', stylePreset: 'swiss' | 'craft') {
+  if (stylePreset === 'craft') {
+    return theme === 'dark'
+      ? { bg: '#141312', symbol: '#f2efe9' }
+      : { bg: '#edeae4', symbol: '#22201d' };
+  }
+  return theme === 'dark'
+    ? { bg: '#09090b', symbol: '#fafafa' }
+    : { bg: '#ffffff', symbol: '#09090b' };
+}
+
 function createWindow(): void {
   const iconPath = getIconPath();
+  const initialStyle = settingsStore.get().stylePreset || 'swiss';
+  const initialColors = getTitleBarColors('light', initialStyle);
 
   mainWindow = new BrowserWindow({
     width: 1380,
@@ -177,13 +190,13 @@ function createWindow(): void {
     show: false,
     title: '墨序 · Moxu',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
-    backgroundColor: '#edeae4',
+    backgroundColor: initialColors.bg,
     titleBarStyle: 'hidden',
     ...(process.platform === 'win32'
       ? {
           titleBarOverlay: {
-            color: '#edeae4',
-            symbolColor: '#22201d',
+            color: initialColors.bg,
+            symbolColor: initialColors.symbol,
             height: 36,
           },
         }
@@ -480,14 +493,15 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('desktop:readClipboardText', () => clipboard.readText() || '');
 
-  ipcMain.on('desktop:setThemeColor', (_e, theme: 'light' | 'dark') => {
+  ipcMain.on('desktop:setThemeColor', (_e, theme: 'light' | 'dark', stylePreset?: 'swiss' | 'craft') => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    const isDark = theme === 'dark';
-    mainWindow.setBackgroundColor(isDark ? '#141312' : '#edeae4');
+    const preset = stylePreset || settingsStore.get().stylePreset || 'swiss';
+    const colors = getTitleBarColors(theme, preset);
+    mainWindow.setBackgroundColor(colors.bg);
     if (process.platform === 'win32') {
       mainWindow.setTitleBarOverlay({
-        color: isDark ? '#141312' : '#edeae4',
-        symbolColor: isDark ? '#f2efe9' : '#22201d',
+        color: colors.bg,
+        symbolColor: colors.symbol,
         height: 36,
       });
     }

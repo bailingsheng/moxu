@@ -1,5 +1,6 @@
 export type DocStatus = 'draft' | 'iterating' | 'final';
 export type AppLocale = 'zh-CN' | 'en';
+export type AppStylePreset = 'swiss' | 'craft';
 
 export interface DocumentSummary {
   id: string;
@@ -111,6 +112,7 @@ export interface AppSettings {
   toggleWindowShortcut: string;
   quickCaptureShortcut: string;
   locale: AppLocale;
+  stylePreset: AppStylePreset;
   dataDir: string;
 }
 
@@ -242,6 +244,6 @@ export interface FolioDesktopBridge {
   getIntegrationInfo: () => Promise<IntegrationInfo>;
   exportAllArchive: () => Promise<{ exported: boolean; path?: string; count?: number }>;
   readClipboardText: () => Promise<string>;
-  setThemeColor: (theme: 'light' | 'dark') => void;
+  setThemeColor: (theme: 'light' | 'dark', stylePreset?: AppStylePreset) => void;
   onEvent: (cb: (event: DesktopEvent) => void) => () => void;
 }

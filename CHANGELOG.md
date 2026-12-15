@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [0.4.0] - 2026-12-16
 
 ### Added & Refined
-- **Tactile Craft (柔砂浮纸) Aesthetic Overhaul**: warm sand canvas (`#EDEAE4`) & deep walnut dark mode (`#141312`) framing a floating pure-white rounded reading paper sheet with caramel amber (`#C27803` / `#EAB34B`) accents and synced Windows `titleBarOverlay`.
+- **Dual Built-In Aesthetic Themes**: defaults to **Swiss Editorial Mono (瑞士编辑部)** (crisp 1px architectural grid, stark `#FFFFFF`/`#09090B` contrast, sharp `4px` corners, cobalt accents) with one-click live switching to **Tactile Craft (柔砂浮纸)** (warm sand canvas + floating rounded paper sheet + caramel amber) inside Settings, synced with native Windows `titleBarOverlay` in both light & dark modes.
 - **Version Spine Rail**: added delicate vertical timeline spine, glowing current-version node dot, and curved branch elbow (`╰`) for forked drafts.
 - **CJK-Aware Word-Level Diff**: powered by native `Intl.Segmenter` (`shared/wordDiff.ts`), supporting editorial inline word diff (`字词精读`), inline-highlighted split diff (`并排对比`), and unified diff.
 - **Collapsible Context Bar**: single-line Prompt/Note summary bar that expands on demand so long prompts never crowd the reading pane.

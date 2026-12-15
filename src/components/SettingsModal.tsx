@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { X, Settings, FolderOpen, Download, Keyboard, Globe, Plug, Copy, Check } from 'lucide-react';
-import type { AppLocale, AppSettings, IntegrationInfo } from '../types';
+import { X, Settings, FolderOpen, Download, Keyboard, Globe, Plug, Copy, Check, Palette } from 'lucide-react';
+import type { AppLocale, AppSettings, AppStylePreset, IntegrationInfo } from '../types';
 import { api, isElectronApp } from '../api';
 
 interface SettingsModalProps {
   open: boolean;
   locale: AppLocale;
+  stylePreset: AppStylePreset;
   onLocaleChange: (loc: AppLocale) => void;
+  onStylePresetChange: (preset: AppStylePreset) => void;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -14,7 +16,9 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   locale,
+  stylePreset,
   onLocaleChange,
+  onStylePresetChange,
   onClose,
   onToast,
 }) => {
@@ -69,6 +73,95 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="modal-body">
+          {/* Visual Style Preset Picker */}
+          <div className="settings-block">
+            <div className="settings-label" style={{ marginBottom: 8 }}>
+              <Palette size={13} />
+              {locale === 'en' ? 'Visual Style' : '界面美术风格'}
+            </div>
+            <div className="style-picker-grid">
+              <button
+                type="button"
+                className={`style-option-card ${stylePreset === 'swiss' ? 'active' : ''}`}
+                onClick={() => {
+                  onStylePresetChange('swiss');
+                  updatePatch({ stylePreset: 'swiss' });
+                }}
+              >
+                <div
+                  className="style-mini-preview"
+                  style={{ background: '#ffffff', border: '1px solid #d4d4d8' }}
+                >
+                  <div style={{ background: '#f6f6f6', borderRight: '1px solid #e4e4e7', padding: 6 }}>
+                    <div style={{ width: 10, height: 10, borderRadius: 2, background: '#09090b', marginBottom: 5 }} />
+                    <div style={{ height: 4, width: '100%', background: '#d4d4d8', marginBottom: 3 }} />
+                    <div style={{ height: 4, width: '70%', background: '#e4e4e7' }} />
+                  </div>
+                  <div style={{ background: '#fafafa', borderRight: '1px solid #e4e4e7', padding: 6 }}>
+                    <div style={{ height: 12, borderRadius: 2, border: '1px solid #1d4ed8', background: 'rgba(29,78,216,0.08)', marginBottom: 4 }} />
+                    <div style={{ height: 10, borderRadius: 2, background: '#f1f1f2' }} />
+                  </div>
+                  <div style={{ background: '#ffffff', padding: 6 }}>
+                    <div style={{ height: 5, width: '72%', background: '#09090b', marginBottom: 5 }} />
+                    <div style={{ height: 3, width: '100%', background: '#d4d4d8', marginBottom: 3 }} />
+                    <div style={{ height: 3, width: '82%', background: '#e4e4e7' }} />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                      {locale === 'en' ? 'Swiss Editorial' : '瑞士编辑部'}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      {locale === 'en' ? 'Crisp 1px grid · Cobalt' : '纯粹 1px 网格 · 钴蓝秩序'}
+                    </div>
+                  </div>
+                  {stylePreset === 'swiss' && <Check size={14} style={{ color: 'var(--gold)' }} />}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className={`style-option-card ${stylePreset === 'craft' ? 'active' : ''}`}
+                onClick={() => {
+                  onStylePresetChange('craft');
+                  updatePatch({ stylePreset: 'craft' });
+                }}
+              >
+                <div
+                  className="style-mini-preview"
+                  style={{ background: '#edeae4', border: '1px solid rgba(34,32,29,0.14)', padding: 4, gap: 4 }}
+                >
+                  <div style={{ background: '#edeae4', padding: 3 }}>
+                    <div style={{ width: 10, height: 10, borderRadius: 3, background: '#22201d', marginBottom: 4 }} />
+                    <div style={{ height: 4, width: '100%', borderRadius: 2, background: '#d7d1c6', marginBottom: 3 }} />
+                    <div style={{ height: 4, width: '70%', borderRadius: 2, background: '#dfd9cf' }} />
+                  </div>
+                  <div style={{ background: '#edeae4', padding: 3 }}>
+                    <div style={{ height: 12, borderRadius: 4, background: '#ffffff', border: '1px solid rgba(194,120,3,0.35)', marginBottom: 4 }} />
+                    <div style={{ height: 10, borderRadius: 4, background: '#e4e0d8' }} />
+                  </div>
+                  <div style={{ background: '#ffffff', borderRadius: 6, padding: 5, boxShadow: '0 2px 6px rgba(34,32,29,0.08)' }}>
+                    <div style={{ height: 5, width: '72%', borderRadius: 2, background: '#22201d', marginBottom: 5 }} />
+                    <div style={{ height: 3, width: '100%', borderRadius: 2, background: '#d7d1c6', marginBottom: 3 }} />
+                    <div style={{ height: 3, width: '82%', borderRadius: 2, background: '#e4e0d8' }} />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                      {locale === 'en' ? 'Tactile Craft' : '柔砂浮纸'}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      {locale === 'en' ? 'Warm sand · Floating paper' : '暖砂画布 · 浮起纸页'}
+                    </div>
+                  </div>
+                  {stylePreset === 'craft' && <Check size={14} style={{ color: 'var(--gold)' }} />}
+                </div>
+              </button>
+            </div>
+          </div>
+
           {/* Language */}
           <div className="settings-row">
             <div>

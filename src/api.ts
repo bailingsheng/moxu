@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  AppStylePreset,
   DesktopEvent,
   DocumentDetail,
   DocumentSummary,
@@ -309,8 +310,8 @@ export const api = {
     return window.folioDesktop.exportAllArchive();
   },
 
-  setThemeColor: (theme: 'light' | 'dark'): void => {
-    window.folioDesktop?.setThemeColor(theme);
+  setThemeColor: (theme: 'light' | 'dark', stylePreset?: AppStylePreset): void => {
+    window.folioDesktop?.setThemeColor(theme, stylePreset);
   },
 
   subscribeEvents: (cb: (evt: DesktopEvent) => void): (() => void) => {
