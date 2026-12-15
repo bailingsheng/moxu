@@ -609,11 +609,6 @@ export function App() {
                     await refreshAll();
                     showToast('已锁定为当前正式版 ★');
                   }}
-                  onBranchFromVersion={(ver) => {
-                    setCaptureContext({ targetDocId: activeDoc.id, parentVersion: ver, initialFile: null });
-                    setCaptureOpen(true);
-                  }}
-                  onCompareVersion={(ver) => openDiffForVersion(ver)}
                 />
               )}
 
@@ -630,15 +625,6 @@ export function App() {
                 <PreviewPane
                   version={activeVersion}
                   parentVersion={parentVersion}
-                  isCurrent={activeDoc.current_version_id === activeVersion.id}
-                  onSetCurrent={async () => {
-                    const updated = await api.updateDocument(activeDoc.id, {
-                      current_version_id: activeVersion.id,
-                    });
-                    setActiveDoc(updated);
-                    await refreshAll();
-                    showToast(`已将 ${activeVersion.version_label} 锁定为当前正式版 ★`);
-                  }}
                   onBranchFrom={() => {
                     setCaptureContext({
                       targetDocId: activeDoc.id,

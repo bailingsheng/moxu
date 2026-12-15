@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { GitBranch, Star, ArrowLeftRight, CornerDownRight, ExternalLink } from 'lucide-react';
+import { GitBranch, Star, CornerDownRight } from 'lucide-react';
 import type { VersionItem } from '../types';
 import { isElectronApp } from '../api';
 import {
@@ -16,8 +16,6 @@ interface VersionRailProps {
   onSelectVersion: (id: string) => void;
   onOpenVersionExternally?: (ver: VersionItem) => void;
   onSetCurrentVersion: (id: string) => void;
-  onBranchFromVersion: (ver: VersionItem) => void;
-  onCompareVersion: (ver: VersionItem) => void;
 }
 
 export const VersionRail: React.FC<VersionRailProps> = ({
@@ -27,8 +25,6 @@ export const VersionRail: React.FC<VersionRailProps> = ({
   onSelectVersion,
   onOpenVersionExternally,
   onSetCurrentVersion,
-  onBranchFromVersion,
-  onCompareVersion,
 }) => {
   const [orderMode, setOrderMode] = useState<'tree' | 'time'>('tree');
   const desktop = isElectronApp();
@@ -112,15 +108,6 @@ export const VersionRail: React.FC<VersionRailProps> = ({
                 </div>
 
                 <div className="version-node-actions" onClick={(e) => e.stopPropagation()}>
-                  {desktop && onOpenVersionExternally && (
-                    <button
-                      className="tiny-icon-btn"
-                      onClick={() => onOpenVersionExternally(v)}
-                      title={`直接打开 ${v.file_name || v.version_label}（保存自动生成新版）`}
-                    >
-                      <ExternalLink size={12} />
-                    </button>
-                  )}
                   <button
                     className={`tiny-icon-btn ${isCurrent ? 'starred' : ''}`}
                     onClick={() => onSetCurrentVersion(v.id)}
@@ -128,22 +115,6 @@ export const VersionRail: React.FC<VersionRailProps> = ({
                   >
                     <Star size={12} fill={isCurrent ? 'currentColor' : 'none'} />
                   </button>
-                  <button
-                    className="tiny-icon-btn"
-                    onClick={() => onBranchFromVersion(v)}
-                    title={`基于 ${v.version_label} 新建分支版本`}
-                  >
-                    <GitBranch size={12} />
-                  </button>
-                  {versions.length >= 2 && (
-                    <button
-                      className="tiny-icon-btn"
-                      onClick={() => onCompareVersion(v)}
-                      title={`将 ${v.version_label} 加入对比`}
-                    >
-                      <ArrowLeftRight size={12} />
-                    </button>
-                  )}
                 </div>
               </div>
 

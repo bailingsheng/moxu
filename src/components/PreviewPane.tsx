@@ -5,7 +5,6 @@ import {
   Copy,
   Check,
   Download,
-  Star,
   GitBranch,
   Edit3,
   Trash2,
@@ -20,7 +19,6 @@ import type { VersionItem } from '../types';
 import { api, getRawVersionUrl, isElectronApp } from '../api';
 import {
   formatBytes,
-  formatDateTime,
   getModelColor,
   isDocxExt,
   isImageExt,
@@ -32,8 +30,6 @@ import {
 interface PreviewPaneProps {
   version: VersionItem;
   parentVersion: VersionItem | null;
-  isCurrent: boolean;
-  onSetCurrent: () => void;
   onBranchFrom: () => void;
   onSaveNewVersionFromEdit: (payload: {
     contentText: string;
@@ -49,8 +45,6 @@ interface PreviewPaneProps {
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
   version,
   parentVersion,
-  isCurrent,
-  onSetCurrent,
   onBranchFrom,
   onSaveNewVersionFromEdit,
   onUpdateMeta,
@@ -166,48 +160,26 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     <div className="preview-stage">
       <div className="version-meta-bar">
         <div className="version-meta-left">
-          <span className={`ver-pill ${isCurrent ? 'current' : ''}`}>
-            {version.version_label}
-            {isCurrent ? ' ★' : ''}
-          </span>
-
-          <span className="meta-pill">
-            <span className="model-dot" style={{ background: getModelColor(version.ai_model) }} />
-            <strong style={{ fontWeight: 500, color: 'var(--text-primary)' }}>{version.ai_model}</strong>
-          </span>
-
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, color: 'var(--text-muted)' }}>
-            {formatDateTime(version.created_at)}
-          </span>
-
           {parentVersion && (
-            <span style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-              <GitBranch size={11} />
+            <span style={{ fontSize: 12, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <GitBranch size={11.5} />
               源自 {parentVersion.version_label}
             </span>
           )}
 
-          {version.file_name && (
-            <span
-              style={{
-                fontFamily: 'var(--font-mono)',
-                fontSize: 11,
-                color: 'var(--text-muted)',
-              }}
-              title={version.file_name}
-            >
-              {version.file_ext || '.md'} · {formatBytes(version.file_size)}
-            </span>
-          )}
+          <span
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: 11.5,
+              color: 'var(--text-muted)',
+            }}
+            title={version.file_name || undefined}
+          >
+            {version.file_ext || '.md'} · {formatBytes(version.file_size)}
+          </span>
         </div>
 
         <div className="version-meta-right">
-          {!isCurrent && (
-            <button className="btn-ghost" onClick={onSetCurrent} title="锁定为该文档当前正式版">
-              <Star size={13} />
-              设为当前版
-            </button>
-          )}
 
           {(isMd || isDocx) && !editingContent && (
             <button
