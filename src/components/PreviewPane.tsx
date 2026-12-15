@@ -14,6 +14,8 @@ import {
   X,
   Save,
   ExternalLink,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type { VersionItem } from '../types';
 import { api, getRawVersionUrl, isElectronApp } from '../api';
@@ -65,12 +67,14 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [metaNote, setMetaNote] = useState('');
   const [metaPrompt, setMetaPrompt] = useState('');
   const [liveTracking, setLiveTracking] = useState(false);
+  const [contextExpanded, setContextExpanded] = useState(false);
 
   useEffect(() => {
     setEditingContent(false);
     setEditingMeta(false);
     setRawMode(false);
     setLiveTracking(false);
+    setContextExpanded(false);
   }, [version.id]);
 
   const extLower = (version.file_ext || '').toLowerCase();
@@ -319,17 +323,56 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           )}
 
           {!editingMeta && (version.note || version.prompt) && (
-            <div className="context-card">
-              {version.note && (
-                <div className="context-row">
-                  <span className="context-label">说明</span>
-                  <span style={{ color: 'var(--text-primary)' }}>{version.note}</span>
-                </div>
-              )}
-              {version.prompt && (
-                <div className="context-row">
-                  <span className="context-label">Prompt</span>
-                  <span style={{ whiteSpace: 'pre-wrap' }}>{version.prompt}</span>
+            <div className="context-strip">
+              <button
+                type="button"
+                className="context-strip-toggle"
+                onClick={() => setContextExpanded((v) => !v)}
+              >
+                <span className="context-strip-summary">
+                  {version.note ? (
+                    <>
+                      <strong style={{ color: 'var(--text-primary)', fontWeight: 500 }}>说明</strong>
+                      {' · '}
+                      {version.note}
+                    </>
+                  ) : (
+                    <>
+                      <strong style={{ color: 'var(--text-primary)', fontWeight: 500 }}>Prompt</strong>
+                      {' · '}
+                      {version.prompt}
+                    </>
+                  )}
+                </span>
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    fontSize: 11.5,
+                    color: 'var(--text-muted)',
+                    flexShrink: 0,
+                  }}
+                >
+                  {contextExpanded ? '收起' : version.prompt && version.note ? '查看 Prompt' : '展开'}
+                  {contextExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                </span>
+              </button>
+
+              {contextExpanded && (
+                <div className="context-strip-body">
+                  {version.note && (
+                    <div className="context-row">
+                      <span className="context-label">说明</span>
+                      <span style={{ color: 'var(--text-primary)' }}>{version.note}</span>
+                    </div>
+                  )}
+                  {version.prompt && (
+                    <div className="context-row">
+                      <span className="context-label">Prompt</span>
+                      <span style={{ whiteSpace: 'pre-wrap' }}>{version.prompt}</span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

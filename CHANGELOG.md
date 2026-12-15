@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.0] - 2026-12-16
+
+### Added & Refined
+- **Tactile Craft (柔砂浮纸) Aesthetic Overhaul**: warm sand canvas (`#EDEAE4`) & deep walnut dark mode (`#141312`) framing a floating pure-white rounded reading paper sheet with caramel amber (`#C27803` / `#EAB34B`) accents and synced Windows `titleBarOverlay`.
+- **Version Spine Rail**: added delicate vertical timeline spine, glowing current-version node dot, and curved branch elbow (`╰`) for forked drafts.
+- **CJK-Aware Word-Level Diff**: powered by native `Intl.Segmenter` (`shared/wordDiff.ts`), supporting editorial inline word diff (`字词精读`), inline-highlighted split diff (`并排对比`), and unified diff.
+- **Collapsible Context Bar**: single-line Prompt/Note summary bar that expands on demand so long prompts never crowd the reading pane.
+- Simplified sidebar navigation labels (`时间流` / `全部文档` / `已定稿`) and decluttered list & header cards.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

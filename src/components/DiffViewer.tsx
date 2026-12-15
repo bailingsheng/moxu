@@ -4,6 +4,7 @@ import { ArrowLeftRight, X } from 'lucide-react';
 import type { VersionItem } from '../types';
 import { formatDateTime, isImageExt } from '../utils';
 import { getRawVersionUrl } from '../api';
+import { computeWordDiff } from '../../shared/wordDiff';
 
 interface DiffViewerProps {
   versions: VersionItem[];
@@ -14,6 +15,28 @@ interface DiffViewerProps {
   onClose: () => void;
 }
 
+function renderInlineMarkedLine(oldLine: string, newLine: string, side: 'left' | 'right') {
+  const res = computeWordDiff(oldLine, newLine);
+  return res.chunks.map((c, idx) => {
+    if (c.type === 'equal') return <span key={idx}>{c.text}</span>;
+    if (side === 'left' && c.type === 'del') {
+      return (
+        <span key={idx} className="inline-mark-del">
+          {c.text}
+        </span>
+      );
+    }
+    if (side === 'right' && c.type === 'add') {
+      return (
+        <span key={idx} className="inline-mark-add">
+          {c.text}
+        </span>
+      );
+    }
+    return null;
+  });
+}
+
 export const DiffViewer: React.FC<DiffViewerProps> = ({
   versions,
   leftVersionId,
@@ -22,7 +45,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   onChangeRight,
   onClose,
 }) => {
-  const [layout, setLayout] = useState<'split' | 'unified'>('split');
+  const [layout, setLayout] = useState<'word' | 'split' | 'unified'>('word');
 
   const leftVer = versions.find((v) => v.id === leftVersionId) || versions[0];
   const rightVer = versions.find((v) => v.id === rightVersionId) || versions[versions.length - 1];
@@ -31,9 +54,16 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     leftVer && rightVer && isImageExt(leftVer.file_ext) && isImageExt(rightVer.file_ext)
   );
 
-  const { unifiedRows, splitRows, addedCount, removedCount } = useMemo(() => {
+  const wordDiff = useMemo(() => {
     if (!leftVer || !rightVer || isBothImages) {
-      return { unifiedRows: [], splitRows: [], addedCount: 0, removedCount: 0 };
+      return { chunks: [], addedChars: 0, removedChars: 0 };
+    }
+    return computeWordDiff(leftVer.content_text || '', rightVer.content_text || '');
+  }, [leftVer, rightVer, isBothImages]);
+
+  const { unifiedRows, splitRows, addedLines, removedLines } = useMemo(() => {
+    if (!leftVer || !rightVer || isBothImages || layout === 'word') {
+      return { unifiedRows: [], splitRows: [], addedLines: 0, removedLines: 0 };
     }
     const changes = diffLines(leftVer.content_text || '', rightVer.content_text || '');
     const unified: { type: 'ctx' | 'add' | 'del'; lineNo: string; text: string }[] = [];
@@ -44,6 +74,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       rightNo: string;
       rightText: string;
       rightType: 'ctx' | 'add' | 'empty';
+      paired: boolean;
     }[] = [];
 
     let lNum = 1;
@@ -54,16 +85,13 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     for (let i = 0; i < changes.length; i++) {
       const part = changes[i];
       const rawLines = part.value.split(/\r?\n/);
-      if (rawLines.length > 1 && rawLines[rawLines.length - 1] === '') {
-        rawLines.pop();
-      }
+      if (rawLines.length > 1 && rawLines[rawLines.length - 1] === '') rawLines.pop();
 
       if (part.removed && i + 1 < changes.length && changes[i + 1].added) {
         const nextPart = changes[i + 1];
         const addLines = nextPart.value.split(/\r?\n/);
-        if (addLines.length > 1 && addLines[addLines.length - 1] === '') {
-          addLines.pop();
-        }
+        if (addLines.length > 1 && addLines[addLines.length - 1] === '') addLines.pop();
+
         for (const l of rawLines) {
           unified.push({ type: 'del', lineNo: String(lNum), text: l });
           lNum++;
@@ -74,7 +102,6 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
           rNum++;
           adds++;
         }
-        // Reset local counters for split alignment
         let sl = lNum - rawLines.length;
         let sr = rNum - addLines.length;
         const maxLen = Math.max(rawLines.length, addLines.length);
@@ -88,9 +115,10 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             rightNo: hasR ? String(sr++) : '',
             rightText: hasR ? addLines[k] : '',
             rightType: hasR ? 'add' : 'empty',
+            paired: hasL && hasR,
           });
         }
-        i++; // consumed nextPart
+        i++;
       } else if (part.added) {
         for (const r of rawLines) {
           unified.push({ type: 'add', lineNo: String(rNum), text: r });
@@ -101,6 +129,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             rightNo: String(rNum),
             rightText: r,
             rightType: 'add',
+            paired: false,
           });
           rNum++;
           adds++;
@@ -115,6 +144,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             rightNo: '',
             rightText: '',
             rightType: 'empty',
+            paired: false,
           });
           lNum++;
           dels++;
@@ -129,6 +159,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             rightNo: String(rNum),
             rightText: c,
             rightType: 'ctx',
+            paired: false,
           });
           lNum++;
           rNum++;
@@ -136,8 +167,8 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       }
     }
 
-    return { unifiedRows: unified, splitRows: split, addedCount: adds, removedCount: dels };
-  }, [leftVer, rightVer, isBothImages]);
+    return { unifiedRows: unified, splitRows: split, addedLines: adds, removedLines: dels };
+  }, [leftVer, rightVer, isBothImages, layout]);
 
   if (!leftVer || !rightVer) return null;
 
@@ -181,16 +212,28 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
           </select>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           {!isBothImages && (
             <div className="diff-stats">
-              <span className="stat-add">+{addedCount} 行</span>
-              <span className="stat-del">-{removedCount} 行</span>
+              {layout === 'word' ? (
+                <>
+                  <span className="stat-add">+{wordDiff.addedChars} 字</span>
+                  <span className="stat-del">-{wordDiff.removedChars} 字</span>
+                </>
+              ) : (
+                <>
+                  <span className="stat-add">+{addedLines} 行</span>
+                  <span className="stat-del">-{removedLines} 行</span>
+                </>
+              )}
             </div>
           )}
 
           {!isBothImages && (
             <div className="segmented-mini">
+              <button className={layout === 'word' ? 'active' : ''} onClick={() => setLayout('word')}>
+                字词精读
+              </button>
               <button className={layout === 'split' ? 'active' : ''} onClick={() => setLayout('split')}>
                 并排对比
               </button>
@@ -228,9 +271,29 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             <div className="empty-title">这两个版本的正文内容完全一致</div>
             <div className="empty-desc">
               {leftVer.is_binary || rightVer.is_binary
-                ? '如果对比的是 PDF 或非文本二进制文件，请切换版本直接预览或下载原文件。'
+                ? '如果对比的是 PDF 或非文本二进制文件，请切换版本直接预览或用本地程序打开。'
                 : '你可以在上方下拉菜单中选择其他版本进行差异对比。'}
             </div>
+          </div>
+        ) : layout === 'word' ? (
+          <div className="word-diff-paper">
+            {wordDiff.chunks.map((chunk, idx) => {
+              if (chunk.type === 'add') {
+                return (
+                  <ins key={idx} className="word-add">
+                    {chunk.text}
+                  </ins>
+                );
+              }
+              if (chunk.type === 'del') {
+                return (
+                  <del key={idx} className="word-del">
+                    {chunk.text}
+                  </del>
+                );
+              }
+              return <span key={idx}>{chunk.text}</span>;
+            })}
           </div>
         ) : layout === 'unified' ? (
           <div className="diff-box">
@@ -256,11 +319,19 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
               <div key={idx} className="diff-split-row">
                 <div className={`diff-split-cell left ${row.leftType}`}>
                   <span className="diff-gutter">{row.leftNo}</span>
-                  <span className="diff-code">{row.leftText || ' '}</span>
+                  <span className="diff-code">
+                    {row.paired
+                      ? renderInlineMarkedLine(row.leftText, row.rightText, 'left')
+                      : row.leftText || ' '}
+                  </span>
                 </div>
                 <div className={`diff-split-cell ${row.rightType}`}>
                   <span className="diff-gutter">{row.rightNo}</span>
-                  <span className="diff-code">{row.rightText || ' '}</span>
+                  <span className="diff-code">
+                    {row.paired
+                      ? renderInlineMarkedLine(row.leftText, row.rightText, 'right')
+                      : row.rightText || ' '}
+                  </span>
                 </div>
               </div>
             ))}

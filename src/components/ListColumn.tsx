@@ -46,9 +46,9 @@ export const ListColumn: React.FC<ListColumnProps> = ({
   onSelectTimelineItem,
 }) => {
   const titleMap: Record<NavView, string> = {
-    timeline: '全部时间轴',
-    documents: '文档主题库',
-    final: '星标与定稿',
+    timeline: '时间流',
+    documents: '全部文档',
+    final: '已定稿',
   };
 
   const hasFilters = Boolean(filterModel || filterStatus || filterCategory);

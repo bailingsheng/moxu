@@ -177,13 +177,13 @@ function createWindow(): void {
     show: false,
     title: '墨序 · Moxu',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
-    backgroundColor: '#ffffff',
+    backgroundColor: '#edeae4',
     titleBarStyle: 'hidden',
     ...(process.platform === 'win32'
       ? {
           titleBarOverlay: {
-            color: '#ffffff',
-            symbolColor: '#18181b',
+            color: '#edeae4',
+            symbolColor: '#22201d',
             height: 36,
           },
         }
@@ -483,11 +483,11 @@ function registerIpcHandlers(): void {
   ipcMain.on('desktop:setThemeColor', (_e, theme: 'light' | 'dark') => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const isDark = theme === 'dark';
-    mainWindow.setBackgroundColor(isDark ? '#0d0d0f' : '#ffffff');
+    mainWindow.setBackgroundColor(isDark ? '#141312' : '#edeae4');
     if (process.platform === 'win32') {
       mainWindow.setTitleBarOverlay({
-        color: isDark ? '#0d0d0f' : '#ffffff',
-        symbolColor: isDark ? '#e4e4e7' : '#18181b',
+        color: isDark ? '#141312' : '#edeae4',
+        symbolColor: isDark ? '#f2efe9' : '#22201d',
         height: 36,
       });
     }
