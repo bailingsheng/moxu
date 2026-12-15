@@ -21,6 +21,9 @@
 
 ## 核心特性
 
+- **AI 工具直出接入（内置 MCP Server + 直出目录 + CLI）**
+  - 内置零依赖 Stdio **MCP Server**（`dist-electron/mcp-server.cjs`），可直接接入 **Antigravity、Claude Code、Cursor、Codex** 等 AI 工具：AI 生成的 Markdown、代码、Word（`.docx`）、PDF、Excel、PPT 或图片直接输出归档进稿台，同主题自动串联为 `v1 → v2 → v3` 并实时刷新桌面端。
+  - 同时内置始终开启的「AI 直出目录 (`data/inbox`)」与 CLI 推送命令，任意脚本输出的文件都能无缝入台。
 - **双维度组织（时间序 × 版本序）**
   - **全部时间轴**：按「今天 / 昨天 / 近 7 天」倒序串联所有 AI 输出，刚产出的草稿永远触手可及。
   - **文档主题库 & 版本演进栏**：同一篇文档折叠聚合，支持切换「版本序（含分叉树 `v1 → v2 → ↳ v2.1 → v3`）」与「时间序」，并可将任意一版锁定为 **★ 当前正式版**。

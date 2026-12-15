@@ -70,12 +70,26 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [metaLabel, setMetaLabel] = useState('');
   const [metaNote, setMetaNote] = useState('');
   const [metaPrompt, setMetaPrompt] = useState('');
+  const [liveTracking, setLiveTracking] = useState(false);
 
   useEffect(() => {
     setEditingContent(false);
     setEditingMeta(false);
     setRawMode(false);
+    setLiveTracking(false);
   }, [version.id]);
+
+  const extLower = (version.file_ext || '').toLowerCase();
+  const openBtnLabel =
+    extLower === '.docx' || extLower === '.doc'
+      ? '用 Word 打开'
+      : extLower === '.xlsx' || extLower === '.xls'
+        ? '用表格打开'
+        : extLower === '.pptx' || extLower === '.ppt'
+          ? '用演示打开'
+          : extLower === '.pdf'
+            ? '用 PDF 打开'
+            : '直接打开';
 
   const isImg = isImageExt(version.file_ext);
   const isPdf = isPdfExt(version.file_ext);
@@ -225,18 +239,21 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
           {isElectronApp() && (
             <button
-              className="btn-icon"
+              className="btn-outline"
+              style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
               onClick={async () => {
                 try {
                   await api.openVersionExternally(version.id, true);
-                  onToast('已调用默认程序打开，保存 (Ctrl+S) 后将自动生成新版本');
+                  setLiveTracking(true);
+                  onToast('已用本地程序打开，保存 (Ctrl+S) 后将自动存为新版本');
                 } catch (err: unknown) {
                   onToast(err instanceof Error ? err.message : '打开失败');
                 }
               }}
-              title="用本地程序（如 Word / 编辑器）打开，Ctrl+S 保存后自动存为新版本"
+              title="直接用电脑默认软件打开原文件，改完 Ctrl+S 保存自动沉淀为新版本"
             >
-              <ExternalLink size={14} />
+              <ExternalLink size={12.5} />
+              {openBtnLabel}
             </button>
           )}
 
@@ -265,6 +282,23 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
       <div className="preview-scroll">
         <div className="preview-inner">
+          {liveTracking && (
+            <div
+              className="context-card"
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '8px 12px',
+                marginBottom: 14,
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
+                <span className="pulse-dot on" />
+                已在本地程序打开此版本，按 <code>Ctrl + S</code> 保存后稿台将自动生成下一版本
+              </span>
+            </div>
+          )}
           {editingMeta && (
             <div className="context-card" style={{ marginBottom: 20, gap: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0] - 2026-12-15
+
+### Added
+- **Built-in Stdio MCP Server (`mcp/server.ts`) & CLI (`mcp/cli.ts`)**: allows Antigravity, Claude Code, Cursor, Codex, and scripts to output drafts and files (`save_draft`, `save_file`, `list_documents`, `get_document`, `search_drafts`) directly into DraftDesk with real-time desktop UI sync (`.sync-signal`).
+- **Default Managed Output Inbox (`data/inbox/`)**: always-on smart-grouped folder watcher for zero-config drop-in outputs.
+- **Instant Direct-Open UX**: double-click any version card in the Version Rail or click the prominent `用 Word 打开` / `用 PDF 打开` / `直接打开` button in the Preview bar to open the archived file directly in its native app (with live `Ctrl+S` auto-versioning), plus expanded `.xlsx` / `.pptx` / `.doc` Office support.
+- **AI Integration Panel in Settings**: one-click copy MCP JSON config and open built-in AI Output Inbox.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

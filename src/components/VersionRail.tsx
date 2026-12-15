@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { GitBranch, Star, ArrowLeftRight, CornerDownRight } from 'lucide-react';
+import { GitBranch, Star, ArrowLeftRight, CornerDownRight, ExternalLink } from 'lucide-react';
 import type { VersionItem } from '../types';
+import { isElectronApp } from '../api';
 import {
   buildVersionTreeOrder,
   formatDateTime,
@@ -13,6 +14,7 @@ interface VersionRailProps {
   currentVersionId: string | null;
   selectedVersionId: string | null;
   onSelectVersion: (id: string) => void;
+  onOpenVersionExternally?: (ver: VersionItem) => void;
   onSetCurrentVersion: (id: string) => void;
   onBranchFromVersion: (ver: VersionItem) => void;
   onCompareVersion: (ver: VersionItem) => void;
@@ -23,11 +25,13 @@ export const VersionRail: React.FC<VersionRailProps> = ({
   currentVersionId,
   selectedVersionId,
   onSelectVersion,
+  onOpenVersionExternally,
   onSetCurrentVersion,
   onBranchFromVersion,
   onCompareVersion,
 }) => {
   const [orderMode, setOrderMode] = useState<'tree' | 'time'>('tree');
+  const desktop = isElectronApp();
 
   const items = useMemo(() => {
     if (orderMode === 'time') {
@@ -47,20 +51,12 @@ export const VersionRail: React.FC<VersionRailProps> = ({
   return (
     <aside className="version-rail">
       <div className="version-rail-header">
-        <span className="version-rail-title">
-          版本演进 ({versions.length})
-        </span>
+        <span className="version-rail-title">版本演进 ({versions.length})</span>
         <div className="segmented-mini" title="切换版本树顺序或时间倒序">
-          <button
-            className={orderMode === 'tree' ? 'active' : ''}
-            onClick={() => setOrderMode('tree')}
-          >
+          <button className={orderMode === 'tree' ? 'active' : ''} onClick={() => setOrderMode('tree')}>
             版本序
           </button>
-          <button
-            className={orderMode === 'time' ? 'active' : ''}
-            onClick={() => setOrderMode('time')}
-          >
+          <button className={orderMode === 'time' ? 'active' : ''} onClick={() => setOrderMode('time')}>
             时间序
           </button>
         </div>
@@ -79,20 +75,22 @@ export const VersionRail: React.FC<VersionRailProps> = ({
               style={{
                 marginLeft: orderMode === 'tree' ? depth * 14 : 0,
                 borderLeft:
-                  orderMode === 'tree' && depth > 0
-                    ? '2px solid var(--border-strong)'
-                    : undefined,
+                  orderMode === 'tree' && depth > 0 ? '2px solid var(--border-strong)' : undefined,
               }}
               onClick={() => onSelectVersion(v.id)}
+              onDoubleClick={() => {
+                if (desktop && onOpenVersionExternally) {
+                  onOpenVersionExternally(v);
+                }
+              }}
+              title={desktop ? '单击预览 · 双击直接用本地软件打开原文件' : undefined}
             >
               <div className="version-node-top">
                 <div className="version-node-left">
                   {orderMode === 'tree' && depth > 0 && (
                     <CornerDownRight size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
                   )}
-                  <span className={`ver-pill ${isCurrent ? 'current' : ''}`}>
-                    {v.version_label}
-                  </span>
+                  <span className={`ver-pill ${isCurrent ? 'current' : ''}`}>{v.version_label}</span>
                   {isCurrent && (
                     <span
                       style={{
@@ -114,6 +112,15 @@ export const VersionRail: React.FC<VersionRailProps> = ({
                 </div>
 
                 <div className="version-node-actions" onClick={(e) => e.stopPropagation()}>
+                  {desktop && onOpenVersionExternally && (
+                    <button
+                      className="tiny-icon-btn"
+                      onClick={() => onOpenVersionExternally(v)}
+                      title={`直接打开 ${v.file_name || v.version_label}（保存自动生成新版）`}
+                    >
+                      <ExternalLink size={12} />
+                    </button>
+                  )}
                   <button
                     className={`tiny-icon-btn ${isCurrent ? 'starred' : ''}`}
                     onClick={() => onSetCurrentVersion(v.id)}
@@ -155,6 +162,20 @@ export const VersionRail: React.FC<VersionRailProps> = ({
           );
         })}
       </div>
+
+      {desktop && (
+        <div
+          style={{
+            padding: '7px 12px',
+            borderTop: '1px solid var(--border-subtle)',
+            fontSize: 11,
+            color: 'var(--text-muted)',
+            textAlign: 'center',
+          }}
+        >
+          双击任意版本可直接打开原文件
+        </div>
+      )}
     </aside>
   );
 };

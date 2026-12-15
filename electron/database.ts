@@ -601,6 +601,30 @@ export class WorkbenchDatabase {
       | undefined;
   }
 
+  findDocumentByTitle(title: string): { id: string; title: string } | undefined {
+    const trimmed = (title || '').trim();
+    if (!trimmed) return undefined;
+    return this.db
+      .prepare('SELECT id, title FROM documents WHERE LOWER(TRIM(title)) = LOWER(?) ORDER BY updated_at DESC LIMIT 1')
+      .get(trimmed) as { id: string; title: string } | undefined;
+  }
+
+  touchSyncSignal(event: {
+    type: string;
+    documentId?: string;
+    versionId?: string;
+    title?: string;
+    versionLabel?: string;
+    source?: string;
+  }): void {
+    try {
+      const sigPath = path.join(this.dataDir, '.sync-signal');
+      fs.writeFileSync(sigPath, JSON.stringify({ ...event, ts: Date.now() }), 'utf8');
+    } catch {
+      // ignore signal write failure
+    }
+  }
+
   getLatestVersionForDocument(docId: string): VersionItem | undefined {
     return this.db
       .prepare('SELECT * FROM versions WHERE document_id = ? ORDER BY created_at DESC, version_number DESC LIMIT 1')

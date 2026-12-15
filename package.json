@@ -1,7 +1,7 @@
 {
   "name": "ai-workbench",
   "productName": "稿台",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local-first, minimalist AI draft & document version workbench (本地极简 AI 草稿与文档版本操作台)",
   "license": "MIT",
   "author": "DraftDesk Contributors",

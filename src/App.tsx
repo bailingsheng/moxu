@@ -193,6 +193,10 @@ export function App() {
       }
       if (data.type === 'live_edit_saved' && data.title) {
         showToast(`检测到外部保存，已自动生成新版本：${data.title} (${data.versionLabel || '新版'})`);
+      } else if ((data.source === 'ai-mcp' || data.source === 'ai-cli') && data.title) {
+        showToast(`AI 直出已收录：${data.title} (${data.versionLabel || '新版'})`);
+      } else if (data.source === 'ai-inbox' && data.title) {
+        showToast(`直出目录自动归档：${data.title} (${data.versionLabel || '新版'})`);
       } else if (data.source === 'watcher' && data.title) {
         showToast(`自动捕获更新：${data.title} (${data.versionLabel || '新版'})`);
       }
@@ -536,6 +540,14 @@ export function App() {
                   onSelectVersion={(verId) => {
                     setSelectedVersionId(verId);
                     if (diffMode) setDiffRightId(verId);
+                  }}
+                  onOpenVersionExternally={async (ver) => {
+                    try {
+                      await api.openVersionExternally(ver.id, true);
+                      showToast(`已直接打开 ${ver.version_label}，保存 (Ctrl+S) 后自动生成新版`);
+                    } catch (err: unknown) {
+                      showToast(err instanceof Error ? err.message : '打开失败');
+                    }
                   }}
                   onSetCurrentVersion={async (verId) => {
                     const updated = await api.updateDocument(activeDoc.id, { current_version_id: verId });

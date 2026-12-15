@@ -433,6 +433,34 @@ function registerIpcHandlers(): void {
     await shell.openPath(dbStore.dataDir);
   });
 
+  ipcMain.handle('desktop:openInboxDir', async () => {
+    fs.mkdirSync(watcherService.inboxDir, { recursive: true });
+    await shell.openPath(watcherService.inboxDir);
+  });
+
+  ipcMain.handle('desktop:getIntegrationInfo', () => {
+    const mcpServerPath = path.join(__dirname, 'mcp-server.cjs');
+    const cliPath = path.join(__dirname, 'cli.cjs');
+    const dataDir = dbStore.dataDir;
+    const inboxDir = watcherService.inboxDir;
+    const mcpConfigJson = JSON.stringify(
+      {
+        mcpServers: {
+          draftdesk: {
+            command: 'node',
+            args: [mcpServerPath],
+            env: {
+              DRAFTDESK_DATA_DIR: dataDir,
+            },
+          },
+        },
+      },
+      null,
+      2
+    );
+    return { mcpServerPath, cliPath, dataDir, inboxDir, mcpConfigJson };
+  });
+
   ipcMain.handle('desktop:exportAllArchive', async () => {
     const res = await dialog.showOpenDialog(mainWindow!, {
       properties: ['openDirectory', 'createDirectory'],

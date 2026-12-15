@@ -13,10 +13,12 @@ export const IMAGE_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp',
 ]);
 
+export const OFFICE_EXTS = new Set(['.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt']);
+
 export const SUPPORTED_WATCH_EXTS = new Set([
   ...TEXT_EXTS,
   ...IMAGE_EXTS,
-  '.docx',
+  ...OFFICE_EXTS,
   '.pdf',
 ]);
 
@@ -44,6 +46,11 @@ export function guessMimeType(ext: string): string {
     '.py': 'text/x-python; charset=utf-8',
     '.csv': 'text/csv; charset=utf-8',
     '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.doc': 'application/msword',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.xls': 'application/vnd.ms-excel',
+    '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    '.ppt': 'application/vnd.ms-powerpoint',
     '.pdf': 'application/pdf',
     '.png': 'image/png',
     '.jpg': 'image/jpeg',

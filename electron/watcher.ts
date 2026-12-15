@@ -4,6 +4,7 @@ import chokidar, { type FSWatcher } from 'chokidar';
 import type { DesktopEvent, WatcherFolder } from '../shared/types.js';
 import { WorkbenchDatabase, newId, sanitizeFileName } from './database.js';
 import { SUPPORTED_WATCH_EXTS, parseFileBuffer } from './parser.js';
+import { normalizeFileNameForGrouping } from '../shared/grouping.js';
 
 interface WatcherRow {
   id: string;
@@ -30,10 +31,14 @@ export class FolderWatcherService {
   private readonly activeWatchers = new Map<string, FSWatcher>();
   private readonly debounceTimers = new Map<string, NodeJS.Timeout>();
   private readonly liveEdits = new Map<string, LiveEditSession>(); // documentId -> session
+  private syncWatcher: FSWatcher | null = null;
+  private inboxWatcher: FSWatcher | null = null;
+  public readonly inboxDir: string;
 
   constructor(store: WorkbenchDatabase, broadcast: (evt: DesktopEvent) => void) {
     this.store = store;
     this.broadcast = broadcast;
+    this.inboxDir = path.join(store.dataDir, 'inbox');
   }
 
   private isIgnoredFile(filePath: string): boolean {
@@ -183,6 +188,130 @@ export class FolderWatcherService {
     for (const row of rows) {
       this.startWatcherForRow(row);
     }
+    this.initSyncSignalWatcher();
+    this.initDefaultOutputInbox();
+  }
+
+  private initSyncSignalWatcher(): void {
+    const sigPath = path.join(this.store.dataDir, '.sync-signal');
+    if (!fs.existsSync(sigPath)) {
+      fs.writeFileSync(sigPath, JSON.stringify({ type: 'init', ts: Date.now() }), 'utf8');
+    }
+    this.syncWatcher = chokidar.watch(sigPath, {
+      ignoreInitial: true,
+      persistent: true,
+      awaitWriteFinish: { stabilityThreshold: 120, pollInterval: 50 },
+    });
+    this.syncWatcher.on('change', () => {
+      try {
+        const raw = fs.readFileSync(sigPath, 'utf8');
+        const payload = JSON.parse(raw);
+        if (payload && payload.type && payload.type !== 'init') {
+          this.broadcast(payload);
+        }
+      } catch {
+        // ignore partial reads
+      }
+    });
+  }
+
+  private initDefaultOutputInbox(): void {
+    fs.mkdirSync(this.inboxDir, { recursive: true });
+    const ingestInboxFile = async (filePath: string) => {
+      try {
+        if (this.isIgnoredFile(filePath) || !fs.existsSync(filePath)) return;
+        const stat = fs.statSync(filePath);
+        if (!stat.isFile() || stat.size === 0 || stat.size > 35 * 1024 * 1024) return;
+
+        const normalizedPath = path.resolve(filePath);
+        const buffer = fs.readFileSync(normalizedPath);
+        const fileName = path.basename(normalizedPath);
+        const parsed = await parseFileBuffer(buffer, fileName);
+        const norm = normalizeFileNameForGrouping(fileName);
+        const title = norm.baseTitle || fileName;
+
+        const matchedDoc =
+          this.store.findDocumentBySourcePath(normalizedPath) || this.store.findDocumentByTitle(title);
+
+        if (matchedDoc) {
+          const latest = this.store.getLatestVersionForDocument(matchedDoc.id);
+          if (latest && latest.blob_hash === parsed.blobHash) return;
+          const ver = this.store.addVersionToDocument({
+            documentId: matchedDoc.id,
+            parentVersionId: latest ? latest.id : null,
+            aiModel: 'AI直出',
+            note: norm.noteHint ? `直出目录收录 · ${norm.noteHint}` : `直出目录收录 · ${fileName}`,
+            contentText: parsed.contentText,
+            renderedHtml: parsed.renderedHtml,
+            fileName,
+            fileExt: parsed.fileExt,
+            mimeType: parsed.mimeType,
+            fileBuffer: buffer,
+            isBinary: parsed.isBinary,
+            setAsCurrent: true,
+          });
+          this.broadcast({
+            type: 'version_created',
+            documentId: matchedDoc.id,
+            versionId: ver.id,
+            title: matchedDoc.title,
+            versionLabel: ver.version_label,
+            source: 'ai-inbox',
+          });
+        } else {
+          const { docId, verId } = this.store.createDocumentWithVersion({
+            title,
+            category: 'AI直出',
+            status: 'draft',
+            sourcePath: normalizedPath,
+            aiModel: 'AI直出',
+            note: norm.noteHint ? `直出目录收录 · ${norm.noteHint}` : `直出目录收录 · ${fileName}`,
+            contentText: parsed.contentText,
+            renderedHtml: parsed.renderedHtml,
+            fileName,
+            fileExt: parsed.fileExt,
+            mimeType: parsed.mimeType,
+            fileBuffer: buffer,
+            isBinary: parsed.isBinary,
+          });
+          this.broadcast({
+            type: 'document_created',
+            documentId: docId,
+            versionId: verId,
+            title,
+            versionLabel: 'v1',
+            source: 'ai-inbox',
+          });
+        }
+      } catch (err) {
+        console.error('[Inbox] ingest error:', filePath, err);
+      }
+    };
+
+    const scheduleInbox = (p: string) => {
+      if (this.isIgnoredFile(p)) return;
+      const key = `inbox:${path.resolve(p)}`;
+      const prev = this.debounceTimers.get(key);
+      if (prev) clearTimeout(prev);
+      const timer = setTimeout(() => {
+        this.debounceTimers.delete(key);
+        ingestInboxFile(p);
+      }, 900);
+      this.debounceTimers.set(key, timer);
+    };
+
+    this.inboxWatcher = chokidar.watch(this.inboxDir, {
+      ignoreInitial: true,
+      persistent: true,
+      depth: 3,
+      awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 150 },
+      ignored: (p: string) => {
+        const base = path.basename(p);
+        return base.startsWith('~$') || base.startsWith('.');
+      },
+    });
+    this.inboxWatcher.on('add', scheduleInbox);
+    this.inboxWatcher.on('change', scheduleInbox);
   }
 
   listWatchers(): WatcherFolder[] {
@@ -393,5 +522,7 @@ export class FolderWatcherService {
       session.watcher.close().catch(() => {});
     }
     this.liveEdits.clear();
+    this.syncWatcher?.close().catch(() => {});
+    this.inboxWatcher?.close().catch(() => {});
   }
 }

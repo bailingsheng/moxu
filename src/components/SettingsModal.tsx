@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { X, Settings, FolderOpen, Download, Keyboard, Globe } from 'lucide-react';
-import type { AppLocale, AppSettings } from '../types';
+import { X, Settings, FolderOpen, Download, Keyboard, Globe, Plug, Copy, Check } from 'lucide-react';
+import type { AppLocale, AppSettings, IntegrationInfo } from '../types';
 import { api, isElectronApp } from '../api';
 
 interface SettingsModalProps {
@@ -19,6 +19,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToast,
 }) => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [integration, setIntegration] = useState<IntegrationInfo | null>(null);
+  const [copiedMcp, setCopiedMcp] = useState(false);
   const [toggleKey, setToggleKey] = useState('CommandOrControl+Alt+G');
   const [captureKey, setCaptureKey] = useState('CommandOrControl+Alt+S');
   const [saving, setSaving] = useState(false);
@@ -33,6 +35,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setToggleKey(s.toggleWindowShortcut);
         setCaptureKey(s.quickCaptureShortcut);
       }
+    });
+    api.getIntegrationInfo().then((info) => {
+      if (info) setIntegration(info);
     });
   }, [open, desktop]);
 
@@ -182,6 +187,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* AI Direct Output Integration (MCP + Inbox) */}
+              {integration && (
+                <div className="settings-block">
+                  <div className="settings-label" style={{ marginBottom: 4 }}>
+                    <Plug size={13} />
+                    {locale === 'en' ? 'AI Direct Output (MCP & Output Inbox)' : 'AI 工具直出接入（MCP / 直出目录）'}
+                  </div>
+                  <div className="settings-desc" style={{ marginBottom: 10, lineHeight: 1.55 }}>
+                    {locale === 'en'
+                      ? 'Connect Antigravity, Claude Code, Cursor, or Codex via MCP, or drop generated files into the built-in Output Inbox to archive directly into DraftDesk.'
+                      : '将下方 MCP 配置接入 Antigravity / Claude Code / Cursor / Codex，或让脚本直接输出到内置「直出目录」，每次产出都会实时归档进稿台。'}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                    <button
+                      className="btn-outline"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(integration.mcpConfigJson);
+                        setCopiedMcp(true);
+                        onToast(locale === 'en' ? 'Copied MCP JSON config' : '已复制 MCP 配置 JSON');
+                        setTimeout(() => setCopiedMcp(false), 1800);
+                      }}
+                    >
+                      {copiedMcp ? <Check size={13} style={{ color: '#10b981' }} /> : <Copy size={13} />}
+                      {locale === 'en' ? 'Copy MCP JSON' : '复制 MCP 配置'}
+                    </button>
+                    <button className="btn-outline" onClick={() => api.openInboxDir()}>
+                      <FolderOpen size={13} />
+                      {locale === 'en' ? 'Open AI Output Inbox' : '打开内置直出目录'}
+                    </button>
+                  </div>
+                  <div
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 11,
+                      color: 'var(--text-muted)',
+                      wordBreak: 'break-all',
+                    }}
+                  >
+                    Inbox: {integration.inboxDir}
+                  </div>
+                </div>
+              )}
 
               {/* Local Data & Export */}
               <div className="settings-block">

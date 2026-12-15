@@ -114,6 +114,14 @@ export interface AppSettings {
   dataDir: string;
 }
 
+export interface IntegrationInfo {
+  mcpServerPath: string;
+  cliPath: string;
+  dataDir: string;
+  inboxDir: string;
+  mcpConfigJson: string;
+}
+
 export interface ListFilterParams {
   q?: string;
   aiModel?: string;
@@ -230,6 +238,8 @@ export interface FolioDesktopBridge {
   getSettings: () => Promise<AppSettings>;
   updateSettings: (patch: Partial<Omit<AppSettings, 'dataDir'>>) => Promise<AppSettings>;
   openDataDir: () => Promise<void>;
+  openInboxDir: () => Promise<void>;
+  getIntegrationInfo: () => Promise<IntegrationInfo>;
   exportAllArchive: () => Promise<{ exported: boolean; path?: string; count?: number }>;
   readClipboardText: () => Promise<string>;
   setThemeColor: (theme: 'light' | 'dark') => void;

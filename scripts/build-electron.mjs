@@ -30,6 +30,26 @@ await Promise.all([
     external: ['electron'],
     sourcemap: true,
   }),
+  esbuild.build({
+    entryPoints: [path.join(root, 'mcp', 'server.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node22',
+    outfile: path.join(outDir, 'mcp-server.cjs'),
+    external: ['node:sqlite', 'mammoth'],
+    sourcemap: true,
+  }),
+  esbuild.build({
+    entryPoints: [path.join(root, 'mcp', 'cli.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node22',
+    outfile: path.join(outDir, 'cli.cjs'),
+    external: ['node:sqlite', 'mammoth'],
+    sourcemap: true,
+  }),
 ]);
 
-console.log('✓ Built Electron main & preload bundles into dist-electron/');
+console.log('✓ Built Electron main, preload, MCP server, and CLI bundles into dist-electron/');

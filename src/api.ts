@@ -4,6 +4,7 @@ import type {
   DocumentDetail,
   DocumentSummary,
   Facets,
+  IntegrationInfo,
   ListFilterParams,
   TimelineItem,
   VersionItem,
@@ -292,6 +293,15 @@ export const api = {
 
   openDataDir: async (): Promise<void> => {
     if (window.folioDesktop) await window.folioDesktop.openDataDir();
+  },
+
+  openInboxDir: async (): Promise<void> => {
+    if (window.folioDesktop) await window.folioDesktop.openInboxDir();
+  },
+
+  getIntegrationInfo: async (): Promise<IntegrationInfo | null> => {
+    if (window.folioDesktop) return window.folioDesktop.getIntegrationInfo();
+    return null;
   },
 
   exportAllArchive: async () => {
