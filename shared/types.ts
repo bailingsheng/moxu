@@ -1,0 +1,237 @@
+export type DocStatus = 'draft' | 'iterating' | 'final';
+export type AppLocale = 'zh-CN' | 'en';
+
+export interface DocumentSummary {
+  id: string;
+  title: string;
+  category: string;
+  status: DocStatus;
+  current_version_id: string | null;
+  pinned: number;
+  source_path: string | null;
+  is_sample: number;
+  created_at: string;
+  updated_at: string;
+  version_count: number;
+  current_version_label: string | null;
+  current_ai_model: string | null;
+  current_file_ext: string | null;
+  current_note: string | null;
+  current_version_created_at: string | null;
+  current_excerpt: string | null;
+  latest_version_label: string | null;
+  latest_ai_model: string | null;
+  latest_created_at: string | null;
+}
+
+export interface VersionItem {
+  id: string;
+  document_id: string;
+  parent_version_id: string | null;
+  version_number: number;
+  version_label: string;
+  ai_model: string;
+  prompt: string;
+  note: string;
+  content_text: string;
+  rendered_html: string;
+  file_name: string;
+  file_ext: string;
+  mime_type: string;
+  file_size: number;
+  blob_hash: string;
+  is_binary: number;
+  created_at: string;
+}
+
+export interface DocumentDetail {
+  id: string;
+  title: string;
+  category: string;
+  status: DocStatus;
+  current_version_id: string | null;
+  pinned: number;
+  source_path: string | null;
+  is_sample: number;
+  created_at: string;
+  updated_at: string;
+  versions: VersionItem[];
+}
+
+export interface TimelineItem {
+  id: string;
+  document_id: string;
+  parent_version_id: string | null;
+  version_number: number;
+  version_label: string;
+  ai_model: string;
+  prompt: string;
+  note: string;
+  file_name: string;
+  file_ext: string;
+  mime_type: string;
+  file_size: number;
+  is_binary: number;
+  created_at: string;
+  excerpt: string;
+  document_title: string;
+  document_status: DocStatus;
+  document_category: string;
+  document_current_version_id: string | null;
+  document_pinned: number;
+  document_version_count: number;
+}
+
+export interface Facets {
+  models: { name: string; count: number }[];
+  categories: { name: string; count: number }[];
+  stats: {
+    total_documents: number;
+    total_versions: number;
+    final_documents: number;
+    sample_documents: number;
+  };
+}
+
+export interface WatcherFolder {
+  id: string;
+  folder_path: string;
+  ai_model_default: string;
+  category_default: string;
+  enabled: number;
+  created_at: string;
+  last_event_at: string | null;
+  exists: boolean;
+  active: boolean;
+}
+
+export interface AppSettings {
+  minimizeToTray: boolean;
+  launchAtStartup: boolean;
+  toggleWindowShortcut: string;
+  quickCaptureShortcut: string;
+  locale: AppLocale;
+  dataDir: string;
+}
+
+export interface ListFilterParams {
+  q?: string;
+  aiModel?: string;
+  status?: string;
+  category?: string;
+  pinnedOnly?: boolean;
+  limit?: number;
+}
+
+export interface DesktopEvent {
+  type:
+    | 'version_created'
+    | 'document_created'
+    | 'document_updated'
+    | 'document_deleted'
+    | 'version_updated'
+    | 'version_deleted'
+    | 'watcher_updated'
+    | 'samples_cleared'
+    | 'quick_capture_clipboard'
+    | 'live_edit_saved';
+  documentId?: string;
+  versionId?: string;
+  title?: string;
+  versionLabel?: string;
+  source?: string;
+  clipboardText?: string;
+}
+
+export interface SerializedUploadFile {
+  name: string;
+  lastModified?: number;
+  data: ArrayBuffer | Uint8Array;
+}
+
+export interface FolioDesktopBridge {
+  isElectron: true;
+  platform: string;
+  getFacets: () => Promise<Facets>;
+  getDocuments: (params?: ListFilterParams) => Promise<DocumentSummary[]>;
+  getTimeline: (params?: ListFilterParams) => Promise<TimelineItem[]>;
+  getDocument: (id: string) => Promise<DocumentDetail>;
+  createDocumentText: (payload: {
+    title?: string;
+    category?: string;
+    status?: string;
+    aiModel?: string;
+    prompt?: string;
+    note?: string;
+    contentText: string;
+    fileExt?: string;
+    createdAt?: string;
+  }) => Promise<DocumentDetail>;
+  createDocumentFile: (payload: {
+    file: SerializedUploadFile;
+    title?: string;
+    category?: string;
+    status?: string;
+    aiModel?: string;
+    prompt?: string;
+    note?: string;
+    createdAt?: string;
+  }) => Promise<DocumentDetail>;
+  updateDocument: (
+    id: string,
+    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string }>
+  ) => Promise<DocumentDetail>;
+  deleteDocument: (id: string) => Promise<{ deleted: boolean }>;
+  addVersionText: (
+    docId: string,
+    payload: {
+      parentVersionId?: string | null;
+      aiModel?: string;
+      prompt?: string;
+      note?: string;
+      contentText: string;
+      fileExt?: string;
+      setAsCurrent?: boolean;
+      createdAt?: string;
+    }
+  ) => Promise<VersionItem>;
+  addVersionFile: (
+    docId: string,
+    payload: {
+      file: SerializedUploadFile;
+      parentVersionId?: string | null;
+      aiModel?: string;
+      prompt?: string;
+      note?: string;
+      setAsCurrent?: boolean;
+      createdAt?: string;
+    }
+  ) => Promise<VersionItem>;
+  updateVersion: (
+    verId: string,
+    patch: Partial<{ ai_model: string; prompt: string; note: string; version_label: string }>
+  ) => Promise<VersionItem>;
+  deleteVersion: (
+    verId: string
+  ) => Promise<{ deleted: boolean; documentDeleted?: boolean; documentId?: string; fallbackVersionId?: string }>;
+  clearSamples: () => Promise<{ removed: number }>;
+  getWatchers: () => Promise<WatcherFolder[]>;
+  addWatcher: (payload: {
+    folderPath: string;
+    aiModelDefault?: string;
+    categoryDefault?: string;
+  }) => Promise<WatcherFolder>;
+  toggleWatcher: (id: string, enabled: boolean) => Promise<WatcherFolder>;
+  deleteWatcher: (id: string) => Promise<{ deleted: boolean }>;
+  scanWatcher: (id: string) => Promise<{ scanned: number; imported: number; updated: number }>;
+  pickFolder: () => Promise<string | null>;
+  openVersionExternally: (verId: string, trackEdits: boolean) => Promise<{ ok: boolean; editPath: string; tracking: boolean }>;
+  downloadVersion: (verId: string) => Promise<{ saved: boolean; path?: string }>;
+  getSettings: () => Promise<AppSettings>;
+  updateSettings: (patch: Partial<Omit<AppSettings, 'dataDir'>>) => Promise<AppSettings>;
+  openDataDir: () => Promise<void>;
+  exportAllArchive: () => Promise<{ exported: boolean; path?: string; count?: number }>;
+  readClipboardText: () => Promise<string>;
+  setThemeColor: (theme: 'light' | 'dark') => void;
+  onEvent: (cb: (event: DesktopEvent) => void) => () => void;
+}

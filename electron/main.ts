@@ -1,0 +1,528 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  protocol,
+  shell,
+  Tray,
+} from 'electron';
+import type { DesktopEvent, ListFilterParams, SerializedUploadFile } from '../shared/types.js';
+import { WorkbenchDatabase } from './database.js';
+import { parseFileBuffer } from './parser.js';
+import { SettingsStore } from './settings.js';
+import { FolderWatcherService } from './watcher.js';
+
+// Register custom local protocol before app is ready (zero HTTP port needed!)
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'folio',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let dbStore: WorkbenchDatabase;
+let settingsStore: SettingsStore;
+let watcherService: FolderWatcherService;
+
+function getAppRoot(): string {
+  return app.isPackaged ? app.getAppPath() : path.resolve(__dirname, '..');
+}
+
+function getIconPath(): string {
+  const candidates = [
+    path.join(getAppRoot(), 'assets', 'folio.ico'),
+    path.join(process.resourcesPath || '', 'assets', 'folio.ico'),
+  ];
+  return candidates.find((p) => p && fs.existsSync(p)) || candidates[0];
+}
+
+function resolveDataDir(): string {
+  if (!app.isPackaged) {
+    // Keep dev data cleanly inside project/data so existing drafts stay visible immediately
+    return path.join(getAppRoot(), 'data');
+  }
+  return path.join(app.getPath('userData'), 'data');
+}
+
+function broadcastEvent(evt: DesktopEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('folio:event', evt);
+  }
+}
+
+function showAndFocusWindow(): void {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function triggerQuickCaptureClipboard(): void {
+  const text = clipboard.readText() || '';
+  showAndFocusWindow();
+  broadcastEvent({
+    type: 'quick_capture_clipboard',
+    clipboardText: text,
+  });
+}
+
+function registerShortcuts(): void {
+  globalShortcut.unregisterAll();
+  const cfg = settingsStore.get();
+
+  if (cfg.toggleWindowShortcut) {
+    try {
+      globalShortcut.register(cfg.toggleWindowShortcut, () => {
+        if (!mainWindow) return;
+        if (mainWindow.isVisible() && mainWindow.isFocused()) {
+          mainWindow.hide();
+        } else {
+          showAndFocusWindow();
+        }
+      });
+    } catch (err) {
+      console.warn('[Shortcut] toggleWindowShortcut failed:', err);
+    }
+  }
+
+  if (cfg.quickCaptureShortcut) {
+    try {
+      globalShortcut.register(cfg.quickCaptureShortcut, () => {
+        triggerQuickCaptureClipboard();
+      });
+    } catch (err) {
+      console.warn('[Shortcut] quickCaptureShortcut failed:', err);
+    }
+  }
+}
+
+function applyLoginItemSetting(): void {
+  try {
+    const cfg = settingsStore.get();
+    if (app.isPackaged) {
+      app.setLoginItemSettings({ openAtLogin: cfg.launchAtStartup });
+    }
+  } catch (err) {
+    console.warn('[Startup] setLoginItemSettings skipped:', err);
+  }
+}
+
+function createTray(): void {
+  const iconPath = getIconPath();
+  if (!fs.existsSync(iconPath)) return;
+  const img = nativeImage.createFromPath(iconPath);
+  tray = new Tray(img);
+  tray.setToolTip('稿台 · AI 草稿与版本操作台');
+
+  const buildMenu = () => {
+    const cfg = settingsStore.get();
+    return Menu.buildFromTemplate([
+      { label: '打开稿台', click: () => showAndFocusWindow() },
+      {
+        label: `剪贴板一键收录 (${cfg.quickCaptureShortcut.replace('CommandOrControl', 'Ctrl')})`,
+        click: () => triggerQuickCaptureClipboard(),
+      },
+      { type: 'separator' },
+      { label: '打开本地数据目录', click: () => shell.openPath(dbStore.dataDir) },
+      { type: 'separator' },
+      {
+        label: '完全退出稿台',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+  };
+
+  tray.setContextMenu(buildMenu());
+  tray.on('click', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isVisible() && mainWindow.isFocused()) {
+      mainWindow.hide();
+    } else {
+      showAndFocusWindow();
+    }
+  });
+}
+
+function createWindow(): void {
+  const iconPath = getIconPath();
+
+  mainWindow = new BrowserWindow({
+    width: 1380,
+    height: 860,
+    minWidth: 940,
+    minHeight: 600,
+    show: false,
+    title: '稿台 · AI 输出与版本操作台',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    backgroundColor: '#ffffff',
+    titleBarStyle: 'hidden',
+    ...(process.platform === 'win32'
+      ? {
+          titleBarOverlay: {
+            color: '#ffffff',
+            symbolColor: '#18181b',
+            height: 36,
+          },
+        }
+      : {}),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+  });
+
+  mainWindow.on('close', (e) => {
+    if (!isQuitting && settingsStore.get().minimizeToTray && tray) {
+      e.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
+  // External http/https links open in the user's real default browser
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(getAppRoot(), 'dist', 'index.html'));
+  }
+}
+
+function toNodeBuffer(data: ArrayBuffer | Uint8Array): Buffer {
+  if (Buffer.isBuffer(data)) return data;
+  if (data instanceof Uint8Array) return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  return Buffer.from(new Uint8Array(data));
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('db:getFacets', () => dbStore.getFacets());
+  ipcMain.handle('db:getDocuments', (_e, params?: ListFilterParams) => dbStore.listDocuments(params));
+  ipcMain.handle('db:getTimeline', (_e, params?: ListFilterParams) => dbStore.listTimeline(params));
+  ipcMain.handle('db:getDocument', (_e, id: string) => {
+    const doc = dbStore.getDocumentWithVersions(id);
+    if (!doc) throw new Error('文档不存在');
+    return doc;
+  });
+
+  ipcMain.handle('db:createDocumentText', (_e, payload) => {
+    const contentText = String(payload?.contentText || '');
+    let title = String(payload?.title || '').trim();
+    if (!title) {
+      const firstLine = contentText.split(/\r?\n/).find((l: string) => l.trim()) || '未命名草稿';
+      title = firstLine.replace(/^#+\s*/, '').slice(0, 48).trim() || '未命名草稿';
+    }
+    const { docId, verId } = dbStore.createDocumentWithVersion({
+      title,
+      category: payload?.category,
+      status: payload?.status,
+      aiModel: payload?.aiModel,
+      prompt: payload?.prompt,
+      note: payload?.note,
+      contentText,
+      fileExt: payload?.fileExt || '.md',
+      createdAt: payload?.createdAt || null,
+    });
+    broadcastEvent({ type: 'document_created', documentId: docId, versionId: verId });
+    return dbStore.getDocumentWithVersions(docId);
+  });
+
+  ipcMain.handle('db:createDocumentFile', async (_e, payload: {
+    file: SerializedUploadFile;
+    title?: string;
+    category?: string;
+    status?: string;
+    aiModel?: string;
+    prompt?: string;
+    note?: string;
+    createdAt?: string;
+  }) => {
+    const buf = toNodeBuffer(payload.file.data);
+    const fileName = payload.file.name || '未命名草稿.md';
+    const parsed = await parseFileBuffer(buf, fileName);
+    const title =
+      (payload.title || '').trim() || path.basename(fileName, path.extname(fileName)) || fileName;
+    const createdAt =
+      payload.createdAt ||
+      (payload.file.lastModified ? new Date(payload.file.lastModified).toISOString() : null);
+
+    const { docId, verId } = dbStore.createDocumentWithVersion({
+      title,
+      category: payload.category,
+      status: payload.status,
+      aiModel: payload.aiModel,
+      prompt: payload.prompt,
+      note: payload.note,
+      contentText: parsed.contentText,
+      renderedHtml: parsed.renderedHtml,
+      fileName,
+      fileExt: parsed.fileExt,
+      mimeType: parsed.mimeType,
+      fileBuffer: buf,
+      isBinary: parsed.isBinary,
+      createdAt,
+    });
+    broadcastEvent({ type: 'document_created', documentId: docId, versionId: verId });
+    return dbStore.getDocumentWithVersions(docId);
+  });
+
+  ipcMain.handle('db:updateDocument', (_e, id: string, patch) => {
+    const updated = dbStore.updateDocument(id, patch || {});
+    if (!updated) throw new Error('文档不存在');
+    broadcastEvent({ type: 'document_updated', documentId: id });
+    return updated;
+  });
+
+  ipcMain.handle('db:deleteDocument', (_e, id: string) => {
+    const deleted = dbStore.deleteDocument(id);
+    broadcastEvent({ type: 'document_deleted', documentId: id });
+    return { deleted };
+  });
+
+  ipcMain.handle('db:addVersionText', (_e, docId: string, payload) => {
+    const ver = dbStore.addVersionToDocument({
+      documentId: docId,
+      parentVersionId: payload?.parentVersionId ?? null,
+      aiModel: payload?.aiModel,
+      prompt: payload?.prompt,
+      note: payload?.note,
+      contentText: String(payload?.contentText || ''),
+      fileExt: payload?.fileExt || '.md',
+      setAsCurrent: payload?.setAsCurrent !== false,
+      createdAt: payload?.createdAt || null,
+    });
+    broadcastEvent({ type: 'version_created', documentId: docId, versionId: ver.id });
+    return ver;
+  });
+
+  ipcMain.handle('db:addVersionFile', async (_e, docId: string, payload: {
+    file: SerializedUploadFile;
+    parentVersionId?: string | null;
+    aiModel?: string;
+    prompt?: string;
+    note?: string;
+    setAsCurrent?: boolean;
+    createdAt?: string;
+  }) => {
+    const buf = toNodeBuffer(payload.file.data);
+    const fileName = payload.file.name || '草稿.md';
+    const parsed = await parseFileBuffer(buf, fileName);
+    const createdAt =
+      payload.createdAt ||
+      (payload.file.lastModified ? new Date(payload.file.lastModified).toISOString() : null);
+
+    const ver = dbStore.addVersionToDocument({
+      documentId: docId,
+      parentVersionId: payload.parentVersionId ?? null,
+      aiModel: payload.aiModel,
+      prompt: payload.prompt,
+      note: payload.note,
+      contentText: parsed.contentText,
+      renderedHtml: parsed.renderedHtml,
+      fileName,
+      fileExt: parsed.fileExt,
+      mimeType: parsed.mimeType,
+      fileBuffer: buf,
+      isBinary: parsed.isBinary,
+      setAsCurrent: payload.setAsCurrent !== false,
+      createdAt,
+    });
+    broadcastEvent({ type: 'version_created', documentId: docId, versionId: ver.id });
+    return ver;
+  });
+
+  ipcMain.handle('db:updateVersion', (_e, verId: string, patch) => {
+    const updated = dbStore.updateVersionMeta(verId, patch || {});
+    if (!updated) throw new Error('版本不存在');
+    broadcastEvent({ type: 'version_updated', documentId: updated.document_id, versionId: updated.id });
+    return updated;
+  });
+
+  ipcMain.handle('db:deleteVersion', (_e, verId: string) => {
+    const result = dbStore.deleteVersion(verId);
+    broadcastEvent({ type: 'version_deleted', documentId: result.documentId });
+    return result;
+  });
+
+  ipcMain.handle('db:clearSamples', () => {
+    const removed = dbStore.clearSampleDocuments();
+    broadcastEvent({ type: 'samples_cleared' });
+    return { removed };
+  });
+
+  // Watchers
+  ipcMain.handle('watchers:list', () => watcherService.listWatchers());
+  ipcMain.handle('watchers:add', (_e, payload) => watcherService.addWatcher(payload));
+  ipcMain.handle('watchers:toggle', (_e, id: string, enabled: boolean) => watcherService.toggleWatcher(id, enabled));
+  ipcMain.handle('watchers:delete', (_e, id: string) => ({ deleted: watcherService.removeWatcher(id) }));
+  ipcMain.handle('watchers:scan', (_e, id: string) => watcherService.scanWatcherFolder(id));
+
+  // Native desktop features
+  ipcMain.handle('desktop:pickFolder', async () => {
+    const win = mainWindow ?? undefined;
+    const res = await dialog.showOpenDialog(win!, {
+      properties: ['openDirectory'],
+      title: '选择要自动监听的本地文件夹',
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('desktop:openVersionExternally', async (_e, verId: string, trackEdits: boolean) => {
+    const { editPath, tracking } = watcherService.prepareExternalEdit(verId, Boolean(trackEdits));
+    const errMsg = await shell.openPath(editPath);
+    if (errMsg) throw new Error(`打开文件失败：${errMsg}`);
+    return { ok: true, editPath, tracking };
+  });
+
+  ipcMain.handle('desktop:downloadVersion', async (_e, verId: string) => {
+    const ver = dbStore.getVersionById(verId);
+    if (!ver) throw new Error('版本不存在');
+    const blob = dbStore.readBlob(ver.blob_hash);
+    if (!blob) throw new Error('原始快照文件丢失');
+
+    const defaultName = ver.file_name || `${ver.document_title}_${ver.version_label}${ver.file_ext || '.md'}`;
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      title: '另存为版本原文件',
+      defaultPath: path.join(app.getPath('downloads'), defaultName),
+    });
+    if (res.canceled || !res.filePath) return { saved: false };
+    fs.writeFileSync(res.filePath, blob);
+    return { saved: true, path: res.filePath };
+  });
+
+  ipcMain.handle('settings:get', () => settingsStore.get());
+  ipcMain.handle('settings:update', (_e, patch) => {
+    const updated = settingsStore.update(patch || {});
+    registerShortcuts();
+    applyLoginItemSetting();
+    return updated;
+  });
+
+  ipcMain.handle('desktop:openDataDir', async () => {
+    await shell.openPath(dbStore.dataDir);
+  });
+
+  ipcMain.handle('desktop:exportAllArchive', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      properties: ['openDirectory', 'createDirectory'],
+      title: '选择导出归档的目标目录',
+    });
+    if (res.canceled || res.filePaths.length === 0) return { exported: false };
+    const stamp = new Date().toISOString().slice(0, 10);
+    const outDir = path.join(res.filePaths[0], `DraftDesk_Export_${stamp}`);
+    const count = dbStore.exportAllToFolder(outDir);
+    shell.openPath(outDir);
+    return { exported: true, path: outDir, count };
+  });
+
+  ipcMain.handle('desktop:readClipboardText', () => clipboard.readText() || '');
+
+  ipcMain.on('desktop:setThemeColor', (_e, theme: 'light' | 'dark') => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const isDark = theme === 'dark';
+    mainWindow.setBackgroundColor(isDark ? '#0d0d0f' : '#ffffff');
+    if (process.platform === 'win32') {
+      mainWindow.setTitleBarOverlay({
+        color: isDark ? '#0d0d0f' : '#ffffff',
+        symbolColor: isDark ? '#e4e4e7' : '#18181b',
+        height: 36,
+      });
+    }
+  });
+}
+
+// Single-instance lock
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => showAndFocusWindow());
+
+  app.whenReady().then(() => {
+    const dataDir = resolveDataDir();
+    dbStore = new WorkbenchDatabase(dataDir);
+    dbStore.seedInitialSamplesIfNeeded();
+    settingsStore = new SettingsStore(dataDir);
+    watcherService = new FolderWatcherService(dbStore, broadcastEvent);
+
+    // Custom zero-port folio://raw/:versionId handler
+    protocol.handle('folio', (request) => {
+      try {
+        const url = new URL(request.url);
+        if (url.hostname === 'raw') {
+          const verId = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+          const ver = dbStore.getVersionById(verId);
+          if (!ver) return new Response('Not found', { status: 404 });
+          const buf = dbStore.readBlob(ver.blob_hash);
+          if (!buf) return new Response('Blob missing', { status: 404 });
+          return new Response(new Uint8Array(buf), {
+            status: 200,
+            headers: {
+              'Content-Type': ver.mime_type || 'application/octet-stream',
+              'Cache-Control': 'private, max-age=3600',
+            },
+          });
+        }
+      } catch (err) {
+        console.error('[Protocol] folio:// error:', err);
+      }
+      return new Response('Bad Request', { status: 400 });
+    });
+
+    registerIpcHandlers();
+    createWindow();
+    createTray();
+    watcherService.initAll();
+    registerShortcuts();
+    applyLoginItemSetting();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      else showAndFocusWindow();
+    });
+  });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
+    globalShortcut.unregisterAll();
+    watcherService?.closeAll();
+    dbStore?.close();
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin' && (!tray || isQuitting)) {
+      app.quit();
+    }
+  });
+}

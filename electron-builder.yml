@@ -1,0 +1,40 @@
+appId: com.draftdesk.workbench
+productName: 稿台
+copyright: Copyright © 2026 DraftDesk Contributors
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - assets/**/*
+  - package.json
+asar: true
+asarUnpack:
+  - "**/node_modules/chokidar/**/*"
+win:
+  icon: assets/folio.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 稿台
+portable:
+  artifactName: "${productName}-${version}-portable.${ext}"
+mac:
+  category: public.app-category.productivity
+  target:
+    - dmg
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Office

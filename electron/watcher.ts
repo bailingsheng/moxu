@@ -1,0 +1,397 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import chokidar, { type FSWatcher } from 'chokidar';
+import type { DesktopEvent, WatcherFolder } from '../shared/types.js';
+import { WorkbenchDatabase, newId, sanitizeFileName } from './database.js';
+import { SUPPORTED_WATCH_EXTS, parseFileBuffer } from './parser.js';
+
+interface WatcherRow {
+  id: string;
+  folder_path: string;
+  ai_model_default: string;
+  category_default: string;
+  enabled: number;
+  created_at: string;
+  last_event_at: string | null;
+}
+
+interface LiveEditSession {
+  watcher: FSWatcher;
+  documentId: string;
+  lastVersionId: string;
+  lastHash: string;
+  targetFilePath: string;
+  fileName: string;
+}
+
+export class FolderWatcherService {
+  private readonly store: WorkbenchDatabase;
+  private readonly broadcast: (evt: DesktopEvent) => void;
+  private readonly activeWatchers = new Map<string, FSWatcher>();
+  private readonly debounceTimers = new Map<string, NodeJS.Timeout>();
+  private readonly liveEdits = new Map<string, LiveEditSession>(); // documentId -> session
+
+  constructor(store: WorkbenchDatabase, broadcast: (evt: DesktopEvent) => void) {
+    this.store = store;
+    this.broadcast = broadcast;
+  }
+
+  private isIgnoredFile(filePath: string): boolean {
+    const base = path.basename(filePath);
+    if (
+      !base ||
+      base.startsWith('.') ||
+      base.startsWith('~$') ||
+      base.endsWith('.tmp') ||
+      base.endsWith('.crdownload') ||
+      base.endsWith('.part')
+    ) {
+      return true;
+    }
+    const lower = filePath.toLowerCase();
+    if (lower.includes(`${path.sep}node_modules${path.sep}`) || lower.includes(`${path.sep}.git${path.sep}`)) {
+      return true;
+    }
+    const ext = path.extname(base).toLowerCase();
+    return !SUPPORTED_WATCH_EXTS.has(ext);
+  }
+
+  private async ingestFilePath(filePath: string, watcherRow: WatcherRow, isInitialScan = false) {
+    try {
+      if (this.isIgnoredFile(filePath)) return null;
+      if (!fs.existsSync(filePath)) return null;
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile() || stat.size === 0 || stat.size > 35 * 1024 * 1024) return null;
+
+      const normalizedPath = path.resolve(filePath);
+      const buffer = fs.readFileSync(normalizedPath);
+      const fileName = path.basename(normalizedPath);
+      const parsed = await parseFileBuffer(buffer, fileName);
+
+      const existingDoc = this.store.findDocumentBySourcePath(normalizedPath);
+      const now = new Date().toISOString();
+
+      if (existingDoc) {
+        const latest = this.store.getLatestVersionForDocument(existingDoc.id);
+        if (latest && latest.blob_hash === parsed.blobHash) {
+          return null;
+        }
+        const ver = this.store.addVersionToDocument({
+          documentId: existingDoc.id,
+          parentVersionId: latest ? latest.id : null,
+          aiModel: watcherRow.ai_model_default || '本地自动捕获',
+          note: isInitialScan ? '首次扫描同步' : '自动监听到文件更新并留存快照',
+          contentText: parsed.contentText,
+          renderedHtml: parsed.renderedHtml,
+          fileName,
+          fileExt: parsed.fileExt,
+          mimeType: parsed.mimeType,
+          fileBuffer: buffer,
+          isBinary: parsed.isBinary,
+          setAsCurrent: true,
+        });
+        this.store.db.prepare('UPDATE watched_folders SET last_event_at = ? WHERE id = ?').run(now, watcherRow.id);
+        this.broadcast({
+          type: 'version_created',
+          documentId: existingDoc.id,
+          versionId: ver.id,
+          title: existingDoc.title,
+          versionLabel: ver.version_label,
+          source: 'watcher',
+        });
+        return { action: 'version_added', documentId: existingDoc.id, versionId: ver.id };
+      } else {
+        const title = path.basename(fileName, path.extname(fileName)) || fileName;
+        const { docId, verId } = this.store.createDocumentWithVersion({
+          title,
+          category: watcherRow.category_default || '自动收录',
+          status: 'draft',
+          sourcePath: normalizedPath,
+          aiModel: watcherRow.ai_model_default || '本地自动捕获',
+          note: isInitialScan
+            ? `从监听目录导入：${path.basename(watcherRow.folder_path)}`
+            : `自动捕获自：${path.basename(watcherRow.folder_path)}`,
+          contentText: parsed.contentText,
+          renderedHtml: parsed.renderedHtml,
+          fileName,
+          fileExt: parsed.fileExt,
+          mimeType: parsed.mimeType,
+          fileBuffer: buffer,
+          isBinary: parsed.isBinary,
+        });
+        this.store.db.prepare('UPDATE watched_folders SET last_event_at = ? WHERE id = ?').run(now, watcherRow.id);
+        this.broadcast({
+          type: 'version_created',
+          documentId: docId,
+          versionId: verId,
+          title,
+          versionLabel: 'v1',
+          source: 'watcher',
+        });
+        return { action: 'document_created', documentId: docId, versionId: verId };
+      }
+    } catch (err: unknown) {
+      console.error('[Watcher] ingest error:', filePath, err instanceof Error ? err.message : err);
+      return null;
+    }
+  }
+
+  private scheduleIngest(filePath: string, watcherRow: WatcherRow) {
+    if (this.isIgnoredFile(filePath)) return;
+    const key = path.resolve(filePath);
+    const prev = this.debounceTimers.get(key);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this.debounceTimers.delete(key);
+      this.ingestFilePath(key, watcherRow, false);
+    }, 1100);
+    this.debounceTimers.set(key, timer);
+  }
+
+  private startWatcherForRow(row: WatcherRow) {
+    this.stopWatcherById(row.id);
+    if (!row.enabled || !fs.existsSync(row.folder_path)) return;
+
+    const watcher = chokidar.watch(row.folder_path, {
+      ignoreInitial: true,
+      persistent: true,
+      depth: 5,
+      awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 150 },
+      ignored: (p: string) => {
+        const base = path.basename(p);
+        return base === 'node_modules' || base === '.git' || base.startsWith('~$') || base.startsWith('.');
+      },
+    });
+
+    watcher.on('add', (p) => this.scheduleIngest(p, row));
+    watcher.on('change', (p) => this.scheduleIngest(p, row));
+    watcher.on('error', (err) => console.error('[Watcher] error:', err));
+
+    this.activeWatchers.set(row.id, watcher);
+  }
+
+  private stopWatcherById(id: string) {
+    const existing = this.activeWatchers.get(id);
+    if (existing) {
+      existing.close().catch(() => {});
+      this.activeWatchers.delete(id);
+    }
+  }
+
+  initAll(): void {
+    const rows = this.store.db.prepare('SELECT * FROM watched_folders WHERE enabled = 1').all() as unknown as WatcherRow[];
+    for (const row of rows) {
+      this.startWatcherForRow(row);
+    }
+  }
+
+  listWatchers(): WatcherFolder[] {
+    const rows = this.store.db
+      .prepare('SELECT * FROM watched_folders ORDER BY created_at DESC')
+      .all() as unknown as WatcherRow[];
+    return rows.map((r) => ({
+      ...r,
+      exists: fs.existsSync(r.folder_path),
+      active: this.activeWatchers.has(r.id),
+    }));
+  }
+
+  addWatcher(input: { folderPath: string; aiModelDefault?: string; categoryDefault?: string }): WatcherFolder {
+    const resolved = path.resolve(String(input.folderPath || '').trim());
+    if (!resolved || !fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      throw new Error('请输入有效的本地文件夹路径');
+    }
+    const existing = this.store.db
+      .prepare('SELECT id FROM watched_folders WHERE folder_path = ?')
+      .get(resolved);
+    if (existing) throw new Error('该文件夹已在监听列表中');
+
+    const id = newId('watch_');
+    const now = new Date().toISOString();
+    this.store.db
+      .prepare(
+        `INSERT INTO watched_folders (id, folder_path, ai_model_default, category_default, enabled, created_at)
+         VALUES (?, ?, ?, ?, 1, ?)`
+      )
+      .run(
+        id,
+        resolved,
+        (input.aiModelDefault || '本地自动捕获').trim() || '本地自动捕获',
+        (input.categoryDefault || '自动收录').trim() || '自动收录',
+        now
+      );
+
+    const row = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow;
+    this.startWatcherForRow(row);
+    this.broadcast({ type: 'watcher_updated' });
+    return { ...row, exists: true, active: this.activeWatchers.has(id) };
+  }
+
+  toggleWatcher(id: string, enabled: boolean): WatcherFolder | null {
+    const row = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow | undefined;
+    if (!row) return null;
+    this.store.db.prepare('UPDATE watched_folders SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, id);
+    const updated = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow;
+    if (updated.enabled) {
+      this.startWatcherForRow(updated);
+    } else {
+      this.stopWatcherById(id);
+    }
+    this.broadcast({ type: 'watcher_updated' });
+    return { ...updated, exists: fs.existsSync(updated.folder_path), active: this.activeWatchers.has(id) };
+  }
+
+  removeWatcher(id: string): boolean {
+    this.stopWatcherById(id);
+    const info = this.store.db.prepare('DELETE FROM watched_folders WHERE id = ?').run(id);
+    this.broadcast({ type: 'watcher_updated' });
+    return Number(info.changes) > 0;
+  }
+
+  async scanWatcherFolder(id: string): Promise<{ scanned: number; imported: number; updated: number }> {
+    const row = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow | undefined;
+    if (!row) throw new Error('监听配置不存在');
+    if (!fs.existsSync(row.folder_path)) throw new Error('该本地文件夹不存在');
+
+    const foundFiles: string[] = [];
+    const walk = (dir: string, depth: number) => {
+      if (depth > 4) return;
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (entry.name.startsWith('.') || entry.name.startsWith('~$') || entry.name === 'node_modules') continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full, depth + 1);
+        else if (entry.isFile() && !this.isIgnoredFile(full)) foundFiles.push(full);
+      }
+    };
+
+    walk(row.folder_path, 0);
+    let imported = 0;
+    let updated = 0;
+    for (const f of foundFiles.slice(0, 120)) {
+      const res = await this.ingestFilePath(f, row, true);
+      if (res?.action === 'document_created') imported++;
+      if (res?.action === 'version_added') updated++;
+    }
+    return { scanned: foundFiles.length, imported, updated };
+  }
+
+  /**
+   * Prepares a working copy for opening in an external native app (e.g., Word / WPS / VS Code).
+   * When `trackEdits` is true, watches the edit directory so any Ctrl+S save automatically
+   * creates a brand-new version (vN+1) inside the document's version tree!
+   */
+  prepareExternalEdit(versionId: string, trackEdits: boolean): { editPath: string; tracking: boolean } {
+    const ver = this.store.getVersionById(versionId);
+    if (!ver) throw new Error('版本不存在');
+    const blob = this.store.readBlob(ver.blob_hash);
+    if (!blob) throw new Error('原始快照文件丢失');
+
+    const editDir = path.join(this.store.dataDir, 'live-edits', ver.document_id);
+    fs.mkdirSync(editDir, { recursive: true });
+    const ext = ver.file_ext || '.md';
+    const baseName = sanitizeFileName(ver.document_title);
+    const fileName = `${baseName}${ext}`;
+    const targetFilePath = path.join(editDir, fileName);
+
+    // Pause any existing live-edit watcher for this document before overwriting working copy
+    const oldSession = this.liveEdits.get(ver.document_id);
+    if (oldSession) {
+      oldSession.watcher.close().catch(() => {});
+      this.liveEdits.delete(ver.document_id);
+    }
+
+    fs.writeFileSync(targetFilePath, blob);
+
+    if (!trackEdits) {
+      return { editPath: targetFilePath, tracking: false };
+    }
+
+    const session: LiveEditSession = {
+      watcher: null as unknown as FSWatcher,
+      documentId: ver.document_id,
+      lastVersionId: ver.id,
+      lastHash: ver.blob_hash,
+      targetFilePath: path.resolve(targetFilePath),
+      fileName,
+    };
+
+    const handleLiveSave = (changedPath: string) => {
+      if (path.resolve(changedPath).toLowerCase() !== session.targetFilePath.toLowerCase()) return;
+      const timerKey = `live:${session.documentId}`;
+      const prev = this.debounceTimers.get(timerKey);
+      if (prev) clearTimeout(prev);
+      const timer = setTimeout(async () => {
+        this.debounceTimers.delete(timerKey);
+        try {
+          if (!fs.existsSync(session.targetFilePath)) return;
+          const buf = fs.readFileSync(session.targetFilePath);
+          if (buf.length === 0) return;
+          const parsed = await parseFileBuffer(buf, session.fileName);
+          if (parsed.blobHash === session.lastHash) return;
+
+          const created = this.store.addVersionToDocument({
+            documentId: session.documentId,
+            parentVersionId: session.lastVersionId,
+            aiModel: '本地/手动',
+            note: '外部程序保存自动生成新版本',
+            contentText: parsed.contentText,
+            renderedHtml: parsed.renderedHtml,
+            fileName: session.fileName,
+            fileExt: parsed.fileExt,
+            mimeType: parsed.mimeType,
+            fileBuffer: buf,
+            isBinary: parsed.isBinary,
+            setAsCurrent: true,
+          });
+          session.lastHash = parsed.blobHash;
+          session.lastVersionId = created.id;
+
+          const doc = this.store.getDocumentWithVersions(session.documentId);
+          this.broadcast({
+            type: 'live_edit_saved',
+            documentId: session.documentId,
+            versionId: created.id,
+            title: doc?.title || session.fileName,
+            versionLabel: created.version_label,
+            source: 'live-edit',
+          });
+        } catch (err) {
+          console.error('[LiveEdit] capture error:', err);
+        }
+      }, 900);
+      this.debounceTimers.set(timerKey, timer);
+    };
+
+    // Watch the dedicated doc folder so Word/WPS atomic rename saves are always caught
+    const watcher = chokidar.watch(editDir, {
+      ignoreInitial: true,
+      persistent: true,
+      depth: 0,
+      awaitWriteFinish: { stabilityThreshold: 600, pollInterval: 150 },
+    });
+    watcher.on('change', handleLiveSave);
+    watcher.on('add', handleLiveSave);
+    session.watcher = watcher;
+    this.liveEdits.set(ver.document_id, session);
+
+    return { editPath: targetFilePath, tracking: true };
+  }
+
+  closeAll(): void {
+    for (const timer of this.debounceTimers.values()) clearTimeout(timer);
+    this.debounceTimers.clear();
+    for (const id of Array.from(this.activeWatchers.keys())) {
+      this.stopWatcherById(id);
+    }
+    for (const session of this.liveEdits.values()) {
+      session.watcher.close().catch(() => {});
+    }
+    this.liveEdits.clear();
+  }
+}

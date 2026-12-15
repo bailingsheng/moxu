@@ -1,0 +1,48 @@
+# DraftDesk (稿台)
+
+> **A local-first, minimalist desktop workbench for AI drafts, document versions, and diffs.**  
+> Stop drowning in `report_v2_final_claude_FINAL3.docx`.
+
+[简体中文](./README.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md)
+
+---
+
+## Why DraftDesk?
+
+Working across ChatGPT, Claude, Gemini, and DeepSeek produces dozens of fast-moving drafts every day. Regular folders turn into flat filename chaos, while Git is too heavy for `.docx`, `.pdf`, and everyday writing workflows.
+
+**DraftDesk** keeps raw file storage quietly in the background and gives you a serene, fast desktop stage organized by **chronological timeline**, **version lineage**, **AI model source**, **prompts**, and **instant side-by-side Diff**.
+
+## Highlights
+
+- **Timeline & Version Tree**: View every output chronologically across projects, or inspect a single document's version lineage (`v1 → v2 → ↳ v2.1 → v3 ★`) with branch support and a pinned "Current Official Version".
+- **Built-in Diff Viewer**: Side-by-side and unified line diffs for Markdown, plain text, code, **Word (`.docx`)**, plus side-by-side image comparison.
+- **Smart Batch Grouping**: Drag a pile of messy files (`thesis_v1.docx`, `thesis_revised.docx`, `thesis_final2.docx`) onto the window and watch DraftDesk auto-merge them into one clean version timeline sorted by timestamp.
+- **Native External Edit + Auto-Snapshot**: Open any version directly in Word / WPS / your default editor — every `Ctrl+S` save automatically captures a new `vN+1` snapshot.
+- **Folder Auto-Watcher**: Watch local directories with SHA-256 deduplication so overwrites never lose older drafts.
+- **System Tray & Global Shortcuts**: Summon/hide from anywhere (`Ctrl+Alt+G`) or capture your clipboard directly (`Ctrl+Alt+S`).
+- **100% Local-First & Zero Lock-In**: Built-in SQLite (`node:sqlite`, zero C++ native rebuilds), light & dark themes, EN/ZH UI, and one-click standard archive export.
+
+## Quick Start
+
+Requires **Node.js >= 22.15**.
+
+```bash
+npm install
+npm run start:electron
+```
+
+Run tests & typecheck:
+```bash
+npm run typecheck
+npm test
+```
+
+Build Windows installer & portable package:
+```bash
+npm run dist:win
+```
+
+## License
+
+[MIT](./LICENSE)

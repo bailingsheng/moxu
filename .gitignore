@@ -1,0 +1,15 @@
+node_modules/
+dist/
+dist-electron/
+release/
+data/
+.tmp-tests/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.local
+launch.ps1
+launch_silent.vbs
+启动AI操作台.bat
+停止AI操作台.bat

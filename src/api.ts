@@ -1,0 +1,321 @@
+import type {
+  AppSettings,
+  DesktopEvent,
+  DocumentDetail,
+  DocumentSummary,
+  Facets,
+  ListFilterParams,
+  TimelineItem,
+  VersionItem,
+  WatcherFolder,
+} from './types';
+
+export const isElectronApp = (): boolean => Boolean(window.folioDesktop?.isElectron);
+
+export function getRawVersionUrl(verId: string): string {
+  if (isElectronApp()) {
+    return `folio://raw/${encodeURIComponent(verId)}`;
+  }
+  return `/api/versions/${encodeURIComponent(verId)}/raw`;
+}
+
+async function httpRequest<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, options);
+  if (!res.ok) {
+    let msg = `请求失败 (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data?.error) msg = data.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+function toQuery(params: ListFilterParams): string {
+  const sp = new URLSearchParams();
+  if (params.q) sp.set('q', params.q);
+  if (params.aiModel) sp.set('aiModel', params.aiModel);
+  if (params.status) sp.set('status', params.status);
+  if (params.category) sp.set('category', params.category);
+  if (params.pinnedOnly) sp.set('pinnedOnly', '1');
+  if (params.limit) sp.set('limit', String(params.limit));
+  const s = sp.toString();
+  return s ? `?${s}` : '';
+}
+
+export const api = {
+  getFacets: (): Promise<Facets> => {
+    if (window.folioDesktop) return window.folioDesktop.getFacets();
+    return httpRequest<Facets>('/api/facets');
+  },
+
+  getDocuments: (params: ListFilterParams = {}): Promise<DocumentSummary[]> => {
+    if (window.folioDesktop) return window.folioDesktop.getDocuments(params);
+    return httpRequest<{ documents: DocumentSummary[] }>(`/api/documents${toQuery(params)}`).then(
+      (r) => r.documents
+    );
+  },
+
+  getTimeline: (params: ListFilterParams = {}): Promise<TimelineItem[]> => {
+    if (window.folioDesktop) return window.folioDesktop.getTimeline(params);
+    return httpRequest<{ items: TimelineItem[] }>(`/api/timeline${toQuery(params)}`).then((r) => r.items);
+  },
+
+  getDocument: (id: string): Promise<DocumentDetail> => {
+    if (window.folioDesktop) return window.folioDesktop.getDocument(id);
+    return httpRequest<DocumentDetail>(`/api/documents/${encodeURIComponent(id)}`);
+  },
+
+  createDocumentText: (payload: {
+    title?: string;
+    category?: string;
+    status?: string;
+    aiModel?: string;
+    prompt?: string;
+    note?: string;
+    contentText: string;
+    fileExt?: string;
+    createdAt?: string;
+  }): Promise<DocumentDetail> => {
+    if (window.folioDesktop) return window.folioDesktop.createDocumentText(payload);
+    return httpRequest<DocumentDetail>('/api/documents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  createDocumentFile: async (payload: {
+    file: File;
+    title?: string;
+    category?: string;
+    status?: string;
+    aiModel?: string;
+    prompt?: string;
+    note?: string;
+    createdAt?: string;
+  }): Promise<DocumentDetail> => {
+    if (window.folioDesktop) {
+      const data = await payload.file.arrayBuffer();
+      return window.folioDesktop.createDocumentFile({
+        file: { name: payload.file.name, lastModified: payload.file.lastModified, data },
+        title: payload.title,
+        category: payload.category,
+        status: payload.status,
+        aiModel: payload.aiModel,
+        prompt: payload.prompt,
+        note: payload.note,
+        createdAt: payload.createdAt,
+      });
+    }
+    const fd = new FormData();
+    fd.append('file', payload.file);
+    if (payload.title) fd.append('title', payload.title);
+    if (payload.category) fd.append('category', payload.category);
+    if (payload.status) fd.append('status', payload.status);
+    if (payload.aiModel) fd.append('aiModel', payload.aiModel);
+    if (payload.prompt) fd.append('prompt', payload.prompt);
+    if (payload.note) fd.append('note', payload.note);
+    return httpRequest<DocumentDetail>('/api/documents', { method: 'POST', body: fd });
+  },
+
+  updateDocument: (
+    id: string,
+    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string }>
+  ): Promise<DocumentDetail> => {
+    if (window.folioDesktop) return window.folioDesktop.updateDocument(id, patch);
+    return httpRequest<DocumentDetail>(`/api/documents/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteDocument: (id: string): Promise<{ deleted: boolean }> => {
+    if (window.folioDesktop) return window.folioDesktop.deleteDocument(id);
+    return httpRequest<{ deleted: boolean }>(`/api/documents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  addVersionText: (
+    docId: string,
+    payload: {
+      parentVersionId?: string | null;
+      aiModel?: string;
+      prompt?: string;
+      note?: string;
+      contentText: string;
+      fileExt?: string;
+      setAsCurrent?: boolean;
+      createdAt?: string;
+    }
+  ): Promise<VersionItem> => {
+    if (window.folioDesktop) return window.folioDesktop.addVersionText(docId, payload);
+    return httpRequest<VersionItem>(`/api/documents/${encodeURIComponent(docId)}/versions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  addVersionFile: async (
+    docId: string,
+    payload: {
+      file: File;
+      parentVersionId?: string | null;
+      aiModel?: string;
+      prompt?: string;
+      note?: string;
+      setAsCurrent?: boolean;
+      createdAt?: string;
+    }
+  ): Promise<VersionItem> => {
+    if (window.folioDesktop) {
+      const data = await payload.file.arrayBuffer();
+      return window.folioDesktop.addVersionFile(docId, {
+        file: { name: payload.file.name, lastModified: payload.file.lastModified, data },
+        parentVersionId: payload.parentVersionId,
+        aiModel: payload.aiModel,
+        prompt: payload.prompt,
+        note: payload.note,
+        setAsCurrent: payload.setAsCurrent,
+        createdAt: payload.createdAt,
+      });
+    }
+    const fd = new FormData();
+    fd.append('file', payload.file);
+    if (payload.parentVersionId) fd.append('parentVersionId', payload.parentVersionId);
+    if (payload.aiModel) fd.append('aiModel', payload.aiModel);
+    if (payload.prompt) fd.append('prompt', payload.prompt);
+    if (payload.note) fd.append('note', payload.note);
+    if (payload.setAsCurrent !== undefined) fd.append('setAsCurrent', String(payload.setAsCurrent));
+    return httpRequest<VersionItem>(`/api/documents/${encodeURIComponent(docId)}/versions`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+
+  updateVersion: (
+    verId: string,
+    patch: Partial<{ ai_model: string; prompt: string; note: string; version_label: string }>
+  ): Promise<VersionItem> => {
+    if (window.folioDesktop) return window.folioDesktop.updateVersion(verId, patch);
+    return httpRequest<VersionItem>(`/api/versions/${encodeURIComponent(verId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteVersion: (
+    verId: string
+  ): Promise<{ deleted: boolean; documentDeleted?: boolean; documentId?: string; fallbackVersionId?: string }> => {
+    if (window.folioDesktop) return window.folioDesktop.deleteVersion(verId);
+    return httpRequest(`/api/versions/${encodeURIComponent(verId)}`, { method: 'DELETE' });
+  },
+
+  clearSamples: (): Promise<{ removed: number }> => {
+    if (window.folioDesktop) return window.folioDesktop.clearSamples();
+    return httpRequest<{ removed: number }>('/api/samples/clear', { method: 'POST' });
+  },
+
+  getWatchers: (): Promise<WatcherFolder[]> => {
+    if (window.folioDesktop) return window.folioDesktop.getWatchers();
+    return httpRequest<{ watchers: WatcherFolder[] }>('/api/watchers').then((r) => r.watchers);
+  },
+
+  addWatcher: (payload: {
+    folderPath: string;
+    aiModelDefault?: string;
+    categoryDefault?: string;
+  }): Promise<WatcherFolder> => {
+    if (window.folioDesktop) return window.folioDesktop.addWatcher(payload);
+    return httpRequest<WatcherFolder>('/api/watchers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  toggleWatcher: (id: string, enabled: boolean): Promise<WatcherFolder> => {
+    if (window.folioDesktop) return window.folioDesktop.toggleWatcher(id, enabled);
+    return httpRequest<WatcherFolder>(`/api/watchers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  deleteWatcher: (id: string): Promise<{ deleted: boolean }> => {
+    if (window.folioDesktop) return window.folioDesktop.deleteWatcher(id);
+    return httpRequest<{ deleted: boolean }>(`/api/watchers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  scanWatcher: (id: string): Promise<{ scanned: number; imported: number; updated: number }> => {
+    if (window.folioDesktop) return window.folioDesktop.scanWatcher(id);
+    return httpRequest(`/api/watchers/${encodeURIComponent(id)}/scan`, { method: 'POST' });
+  },
+
+  // Desktop-native helpers
+  pickFolder: async (): Promise<string | null> => {
+    if (window.folioDesktop) return window.folioDesktop.pickFolder();
+    return null;
+  },
+
+  openVersionExternally: async (verId: string, trackEdits = true) => {
+    if (!window.folioDesktop) throw new Error('仅独立桌面端支持调用本地程序直开');
+    return window.folioDesktop.openVersionExternally(verId, trackEdits);
+  },
+
+  downloadVersion: async (verId: string): Promise<boolean> => {
+    if (window.folioDesktop) {
+      const res = await window.folioDesktop.downloadVersion(verId);
+      return res.saved;
+    }
+    const a = document.createElement('a');
+    a.href = `/api/versions/${encodeURIComponent(verId)}/raw?download=1`;
+    a.click();
+    return true;
+  },
+
+  getSettings: async (): Promise<AppSettings | null> => {
+    if (window.folioDesktop) return window.folioDesktop.getSettings();
+    return null;
+  },
+
+  updateSettings: async (patch: Partial<Omit<AppSettings, 'dataDir'>>): Promise<AppSettings | null> => {
+    if (window.folioDesktop) return window.folioDesktop.updateSettings(patch);
+    return null;
+  },
+
+  openDataDir: async (): Promise<void> => {
+    if (window.folioDesktop) await window.folioDesktop.openDataDir();
+  },
+
+  exportAllArchive: async () => {
+    if (!window.folioDesktop) return { exported: false };
+    return window.folioDesktop.exportAllArchive();
+  },
+
+  setThemeColor: (theme: 'light' | 'dark'): void => {
+    window.folioDesktop?.setThemeColor(theme);
+  },
+
+  subscribeEvents: (cb: (evt: DesktopEvent) => void): (() => void) => {
+    if (window.folioDesktop) {
+      return window.folioDesktop.onEvent(cb);
+    }
+    const es = new EventSource('/api/events');
+    es.onmessage = (evt) => {
+      try {
+        const data = JSON.parse(evt.data);
+        if (data.type && data.type !== 'connected') cb(data);
+      } catch {
+        // ignore
+      }
+    };
+    return () => es.close();
+  },
+};

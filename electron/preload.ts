@@ -1,0 +1,43 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { DesktopEvent, FolioDesktopBridge } from '../shared/types.js';
+
+const bridge: FolioDesktopBridge = {
+  isElectron: true,
+  platform: process.platform,
+  getFacets: () => ipcRenderer.invoke('db:getFacets'),
+  getDocuments: (params) => ipcRenderer.invoke('db:getDocuments', params),
+  getTimeline: (params) => ipcRenderer.invoke('db:getTimeline', params),
+  getDocument: (id) => ipcRenderer.invoke('db:getDocument', id),
+  createDocumentText: (payload) => ipcRenderer.invoke('db:createDocumentText', payload),
+  createDocumentFile: (payload) => ipcRenderer.invoke('db:createDocumentFile', payload),
+  updateDocument: (id, patch) => ipcRenderer.invoke('db:updateDocument', id, patch),
+  deleteDocument: (id) => ipcRenderer.invoke('db:deleteDocument', id),
+  addVersionText: (docId, payload) => ipcRenderer.invoke('db:addVersionText', docId, payload),
+  addVersionFile: (docId, payload) => ipcRenderer.invoke('db:addVersionFile', docId, payload),
+  updateVersion: (verId, patch) => ipcRenderer.invoke('db:updateVersion', verId, patch),
+  deleteVersion: (verId) => ipcRenderer.invoke('db:deleteVersion', verId),
+  clearSamples: () => ipcRenderer.invoke('db:clearSamples'),
+  getWatchers: () => ipcRenderer.invoke('watchers:list'),
+  addWatcher: (payload) => ipcRenderer.invoke('watchers:add', payload),
+  toggleWatcher: (id, enabled) => ipcRenderer.invoke('watchers:toggle', id, enabled),
+  deleteWatcher: (id) => ipcRenderer.invoke('watchers:delete', id),
+  scanWatcher: (id) => ipcRenderer.invoke('watchers:scan', id),
+  pickFolder: () => ipcRenderer.invoke('desktop:pickFolder'),
+  openVersionExternally: (verId, trackEdits) => ipcRenderer.invoke('desktop:openVersionExternally', verId, trackEdits),
+  downloadVersion: (verId) => ipcRenderer.invoke('desktop:downloadVersion', verId),
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),
+  openDataDir: () => ipcRenderer.invoke('desktop:openDataDir'),
+  exportAllArchive: () => ipcRenderer.invoke('desktop:exportAllArchive'),
+  readClipboardText: () => ipcRenderer.invoke('desktop:readClipboardText'),
+  setThemeColor: (theme) => ipcRenderer.send('desktop:setThemeColor', theme),
+  onEvent: (cb) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: DesktopEvent) => cb(payload);
+    ipcRenderer.on('folio:event', handler);
+    return () => {
+      ipcRenderer.removeListener('folio:event', handler);
+    };
+  },
+};
+
+contextBridge.exposeInMainWorld('folioDesktop', bridge);

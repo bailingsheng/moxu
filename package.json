@@ -1,0 +1,46 @@
+{
+  "name": "ai-workbench",
+  "productName": "稿台",
+  "version": "0.2.0",
+  "description": "Local-first, minimalist AI draft & document version workbench (本地极简 AI 草稿与文档版本操作台)",
+  "license": "MIT",
+  "author": "DraftDesk Contributors",
+  "main": "dist-electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev:web": "vite",
+    "build:web": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "npm run build:web && npm run build:electron",
+    "start:electron": "npm run build && electron .",
+    "start:web": "node server/index.js",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "node scripts/run-tests.mjs",
+    "pack:win": "npm run build && electron-builder --win --dir",
+    "dist:win": "npm run build && electron-builder --win"
+  },
+  "dependencies": {
+    "chokidar": "^4.0.3",
+    "diff": "^7.0.0",
+    "dompurify": "^3.2.4",
+    "express": "^5.1.0",
+    "lucide-react": "^0.511.0",
+    "mammoth": "^1.9.0",
+    "marked": "^15.0.11",
+    "multer": "^2.0.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/diff": "^7.0.2",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^37.2.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.5",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

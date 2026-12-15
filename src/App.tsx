@@ -1,0 +1,727 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Plus,
+  ArrowLeftRight,
+  Pin,
+  PanelLeft,
+  MoreHorizontal,
+  Trash2,
+  Tag,
+  Upload,
+  Layers,
+} from 'lucide-react';
+import type {
+  AppLocale,
+  DocStatus,
+  DocumentDetail,
+  DocumentSummary,
+  Facets,
+  TimelineItem,
+  VersionItem,
+  WatcherFolder,
+} from './types';
+import { api, isElectronApp } from './api';
+import { t } from './i18n';
+import { Sidebar, type NavView } from './components/Sidebar';
+import { ListColumn } from './components/ListColumn';
+import { VersionRail } from './components/VersionRail';
+import { PreviewPane } from './components/PreviewPane';
+import { DiffViewer } from './components/DiffViewer';
+import { CaptureModal, type CaptureContext } from './components/CaptureModal';
+import { BatchImportModal } from './components/BatchImportModal';
+import { WatcherModal } from './components/WatcherModal';
+import { SearchModal } from './components/SearchModal';
+import { SettingsModal } from './components/SettingsModal';
+
+export function App() {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    return (localStorage.getItem('folio_theme') as 'light' | 'dark') || 'light';
+  });
+  const [locale, setLocale] = useState<AppLocale>(() => {
+    return (localStorage.getItem('folio_locale') as AppLocale) || 'zh-CN';
+  });
+  const [view, setView] = useState<NavView>('timeline');
+  const [searchText, setSearchText] = useState('');
+  const [filterModel, setFilterModel] = useState('');
+  const [filterStatus, setFilterStatus] = useState('');
+  const [filterCategory, setFilterCategory] = useState('');
+
+  const [facets, setFacets] = useState<Facets | null>(null);
+  const [documents, setDocuments] = useState<DocumentSummary[]>([]);
+  const [timeline, setTimeline] = useState<TimelineItem[]>([]);
+  const [watchers, setWatchers] = useState<WatcherFolder[]>([]);
+
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [activeDoc, setActiveDoc] = useState<DocumentDetail | null>(null);
+  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState('');
+
+  const [showVersionRail, setShowVersionRail] = useState(true);
+  const [diffMode, setDiffMode] = useState(false);
+  const [diffLeftId, setDiffLeftId] = useState('');
+  const [diffRightId, setDiffRightId] = useState('');
+
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const [captureContext, setCaptureContext] = useState<CaptureContext>({});
+  const [batchFiles, setBatchFiles] = useState<File[]>([]);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [watcherOpen, setWatcherOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const dragCounterRef = useRef(0);
+  const toastTimerRef = useRef<number | null>(null);
+  const selectedDocIdRef = useRef<string | null>(null);
+  selectedDocIdRef.current = selectedDocId;
+
+  const isElectron = isElectronApp();
+  const isWinElectron = isElectron && window.folioDesktop?.platform === 'win32';
+  const isMacElectron = isElectron && window.folioDesktop?.platform === 'darwin';
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2800);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('folio_theme', theme);
+    api.setThemeColor(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem('folio_locale', locale);
+  }, [locale]);
+
+  // Sync saved desktop settings (locale) on launch
+  useEffect(() => {
+    if (!isElectron) return;
+    api.getSettings().then((s) => {
+      if (s?.locale) setLocale(s.locale);
+    });
+  }, [isElectron]);
+
+  // Global keyboard shortcuts (Ctrl+K)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    const filterParams = {
+      q: searchText,
+      aiModel: filterModel,
+      status: filterStatus,
+      category: filterCategory,
+      pinnedOnly: view === 'final',
+    };
+    const [f, docs, tl, w] = await Promise.all([
+      api.getFacets(),
+      api.getDocuments(filterParams),
+      api.getTimeline(filterParams),
+      api.getWatchers(),
+    ]);
+    setFacets(f);
+    setDocuments(docs);
+    setTimeline(tl);
+    setWatchers(w);
+    return { docs, tl };
+  }, [searchText, filterModel, filterStatus, filterCategory, view]);
+
+  const loadDocument = useCallback(async (docId: string, preferredVersionId?: string | null) => {
+    try {
+      const detail = await api.getDocument(docId);
+      setActiveDoc(detail);
+      setSelectedDocId(detail.id);
+      setTitleDraft(detail.title);
+      const targetVer =
+        (preferredVersionId && detail.versions.find((v) => v.id === preferredVersionId)?.id) ||
+        (detail.current_version_id && detail.versions.find((v) => v.id === detail.current_version_id)?.id) ||
+        detail.versions[detail.versions.length - 1]?.id ||
+        null;
+      setSelectedVersionId(targetVer);
+    } catch {
+      setActiveDoc(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const timer = setTimeout(() => {
+      refreshAll()
+        .then(({ docs, tl }) => {
+          if (!alive) return;
+          if (!selectedDocIdRef.current) {
+            if (view === 'timeline' && tl.length > 0) {
+              loadDocument(tl[0].document_id, tl[0].id);
+            } else if (docs.length > 0) {
+              loadDocument(docs[0].id);
+            }
+          }
+        })
+        .catch(() => {});
+    }, 80);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [refreshAll, loadDocument, view]);
+
+  // Subscribe to real-time desktop IPC or web SSE events
+  useEffect(() => {
+    return api.subscribeEvents((data) => {
+      if (data.type === 'quick_capture_clipboard') {
+        setCaptureContext({
+          targetDocId: selectedDocIdRef.current,
+          initialText: data.clipboardText || '',
+          sourceHint: '剪贴板一键收录',
+        });
+        setCaptureOpen(true);
+        return;
+      }
+      if (data.type === 'live_edit_saved' && data.title) {
+        showToast(`检测到外部保存，已自动生成新版本：${data.title} (${data.versionLabel || '新版'})`);
+      } else if (data.source === 'watcher' && data.title) {
+        showToast(`自动捕获更新：${data.title} (${data.versionLabel || '新版'})`);
+      }
+      refreshAll().catch(() => {});
+      if (selectedDocIdRef.current && data.documentId === selectedDocIdRef.current) {
+        if (data.type === 'document_deleted') {
+          setActiveDoc(null);
+          setSelectedDocId(null);
+          setSelectedVersionId(null);
+        } else {
+          loadDocument(selectedDocIdRef.current, data.versionId).catch(() => {});
+        }
+      }
+    });
+  }, [refreshAll, loadDocument, showToast]);
+
+  // Global file drag-and-drop (single file -> CaptureModal, 2+ files -> Smart BatchImportModal!)
+  useEffect(() => {
+    const onDragEnter = (e: DragEvent) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      dragCounterRef.current++;
+      setIsDraggingGlobal(true);
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+      if (dragCounterRef.current === 0) setIsDraggingGlobal(false);
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      dragCounterRef.current = 0;
+      setIsDraggingGlobal(false);
+      const droppedFiles = Array.from(e.dataTransfer.files || []);
+      if (droppedFiles.length > 1) {
+        setBatchFiles(droppedFiles);
+        setBatchOpen(true);
+      } else if (droppedFiles.length === 1) {
+        setCaptureContext({
+          targetDocId: selectedDocIdRef.current,
+          initialFile: droppedFiles[0],
+        });
+        setCaptureOpen(true);
+      }
+    };
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
+
+  const activeVersion = useMemo<VersionItem | null>(() => {
+    if (!activeDoc) return null;
+    return (
+      activeDoc.versions.find((v) => v.id === selectedVersionId) ||
+      activeDoc.versions.find((v) => v.id === activeDoc.current_version_id) ||
+      activeDoc.versions[activeDoc.versions.length - 1] ||
+      null
+    );
+  }, [activeDoc, selectedVersionId]);
+
+  const parentVersion = useMemo<VersionItem | null>(() => {
+    if (!activeDoc || !activeVersion?.parent_version_id) return null;
+    return activeDoc.versions.find((v) => v.id === activeVersion.parent_version_id) || null;
+  }, [activeDoc, activeVersion]);
+
+  const activeWatchersCount = watchers.filter((w) => w.enabled && w.active).length;
+
+  const openDiffForVersion = (targetVer?: VersionItem) => {
+    if (!activeDoc || activeDoc.versions.length < 2) {
+      showToast('该文档至少需要 2 个版本才能对比');
+      return;
+    }
+    const right = targetVer || activeVersion || activeDoc.versions[activeDoc.versions.length - 1];
+    const parent = right.parent_version_id
+      ? activeDoc.versions.find((v) => v.id === right.parent_version_id)
+      : null;
+    const fallbackLeft =
+      parent ||
+      activeDoc.versions.find((v) => v.id !== right.id && v.id === activeDoc.current_version_id) ||
+      activeDoc.versions.find((v) => v.id !== right.id) ||
+      activeDoc.versions[0];
+
+    setDiffLeftId(fallbackLeft.id);
+    setDiffRightId(right.id);
+    setDiffMode(true);
+  };
+
+  const handleRenameCommit = async () => {
+    if (!activeDoc) return;
+    const trimmed = titleDraft.trim();
+    if (!trimmed || trimmed === activeDoc.title) {
+      setTitleDraft(activeDoc.title);
+      return;
+    }
+    const updated = await api.updateDocument(activeDoc.id, { title: trimmed });
+    setActiveDoc(updated);
+    await refreshAll();
+    showToast('已更新文档标题');
+  };
+
+  const handleDeleteCurrentDocument = async () => {
+    if (!activeDoc) return;
+    setMenuOpen(false);
+    if (!window.confirm(`确定删除文档「${activeDoc.title}」及其全部 ${activeDoc.versions.length} 个版本？`)) {
+      return;
+    }
+    await api.deleteDocument(activeDoc.id);
+    setActiveDoc(null);
+    setSelectedDocId(null);
+    setSelectedVersionId(null);
+    setDiffMode(false);
+    const { docs } = await refreshAll();
+    if (docs.length > 0) loadDocument(docs[0].id);
+    showToast('已删除文档');
+  };
+
+  const handleDeleteSelectedVersion = async () => {
+    if (!activeDoc || !activeVersion) return;
+    const isLast = activeDoc.versions.length <= 1;
+    const msg = isLast
+      ? `这是「${activeDoc.title}」的唯一版本，删除后整个文档也会一并移除，确定继续？`
+      : `确定删除版本 ${activeVersion.version_label}？`;
+    if (!window.confirm(msg)) return;
+
+    const res = await api.deleteVersion(activeVersion.id);
+    if (res.documentDeleted) {
+      setActiveDoc(null);
+      setSelectedDocId(null);
+      setSelectedVersionId(null);
+      setDiffMode(false);
+      const { docs } = await refreshAll();
+      if (docs.length > 0) loadDocument(docs[0].id);
+    } else {
+      await loadDocument(activeDoc.id, res.fallbackVersionId);
+      await refreshAll();
+    }
+    showToast('已删除版本');
+  };
+
+  const handleEditCategory = async () => {
+    if (!activeDoc) return;
+    setMenuOpen(false);
+    const next = window.prompt('修改轻量标签：', activeDoc.category);
+    if (next === null) return;
+    const updated = await api.updateDocument(activeDoc.id, { category: next.trim() || '默认' });
+    setActiveDoc(updated);
+    await refreshAll();
+    showToast('已更新标签');
+  };
+
+  const shellClasses = [
+    'app-shell',
+    isWinElectron ? 'electron-win' : '',
+    isMacElectron ? 'electron-mac' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return (
+    <div className={shellClasses} onClick={() => menuOpen && setMenuOpen(false)}>
+      <Sidebar
+        locale={locale}
+        view={view}
+        onViewChange={(v) => {
+          setView(v);
+          setDiffMode(false);
+        }}
+        facets={facets}
+        filterModel={filterModel}
+        onFilterModel={setFilterModel}
+        filterStatus={filterStatus}
+        onFilterStatus={setFilterStatus}
+        filterCategory={filterCategory}
+        onFilterCategory={setFilterCategory}
+        activeWatchersCount={activeWatchersCount}
+        theme={theme}
+        onToggleTheme={() => setTheme((cur) => (cur === 'light' ? 'dark' : 'light'))}
+        onOpenCapture={() => {
+          setCaptureContext({ targetDocId: null, parentVersion: null, initialFile: null });
+          setCaptureOpen(true);
+        }}
+        onOpenSearch={() => setSearchOpen(true)}
+        onOpenWatchers={() => setWatcherOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      <ListColumn
+        view={view}
+        documents={documents}
+        timeline={timeline}
+        selectedDocId={selectedDocId}
+        selectedVersionId={selectedVersionId}
+        searchText={searchText}
+        onSearchTextChange={setSearchText}
+        filterModel={filterModel}
+        filterStatus={filterStatus}
+        filterCategory={filterCategory}
+        onClearFilters={() => {
+          setFilterModel('');
+          setFilterStatus('');
+          setFilterCategory('');
+        }}
+        sampleCount={facets?.stats.sample_documents || 0}
+        onClearSamples={async () => {
+          if (!window.confirm('清空内置示例文档？你自行收录的内容不会受影响。')) return;
+          const res = await api.clearSamples();
+          setDiffMode(false);
+          const { docs } = await refreshAll();
+          if (activeDoc?.is_sample) {
+            if (docs.length > 0) loadDocument(docs[0].id);
+            else {
+              setActiveDoc(null);
+              setSelectedDocId(null);
+              setSelectedVersionId(null);
+            }
+          }
+          showToast(`已清空 ${res.removed} 份示例文档`);
+        }}
+        onSelectDocument={(docId) => {
+          setDiffMode(false);
+          loadDocument(docId);
+        }}
+        onSelectTimelineItem={(item) => {
+          setDiffMode(false);
+          loadDocument(item.document_id, item.id);
+        }}
+      />
+
+      <main className="workspace-column">
+        {activeDoc && activeVersion ? (
+          <>
+            <header className="workspace-header app-drag">
+              <div className="workspace-title-area">
+                <input
+                  className="doc-title-input app-no-drag"
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onBlur={handleRenameCommit}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                  }}
+                  title="点击可直接重命名文档主题"
+                />
+
+                <select
+                  className="status-select app-no-drag"
+                  value={activeDoc.status}
+                  onChange={async (e) => {
+                    const updated = await api.updateDocument(activeDoc.id, {
+                      status: e.target.value as DocStatus,
+                    });
+                    setActiveDoc(updated);
+                    await refreshAll();
+                  }}
+                >
+                  <option value="draft">{t(locale, 'draft')}</option>
+                  <option value="iterating">{t(locale, 'iterating')}</option>
+                  <option value="final">{t(locale, 'final')}</option>
+                </select>
+              </div>
+
+              <div className="workspace-actions app-no-drag">
+                <button
+                  className="btn-solid"
+                  onClick={() => {
+                    setCaptureContext({ targetDocId: activeDoc.id, parentVersion: null, initialFile: null });
+                    setCaptureOpen(true);
+                  }}
+                >
+                  <Plus size={14} />
+                  {t(locale, 'newVersion')}
+                </button>
+
+                <button
+                  className={`btn-outline ${diffMode ? 'active' : ''}`}
+                  disabled={activeDoc.versions.length < 2}
+                  onClick={() => (diffMode ? setDiffMode(false) : openDiffForVersion())}
+                  title={activeDoc.versions.length < 2 ? '至少需要 2 个版本才可对比' : '对比任意两个版本差异'}
+                >
+                  <ArrowLeftRight size={13} />
+                  {diffMode ? t(locale, 'exitDiff') : t(locale, 'compareDiff')}
+                </button>
+
+                <button
+                  className={`btn-icon ${activeDoc.pinned ? 'active' : ''}`}
+                  onClick={async () => {
+                    const updated = await api.updateDocument(activeDoc.id, { pinned: !activeDoc.pinned });
+                    setActiveDoc(updated);
+                    await refreshAll();
+                    showToast(updated.pinned ? '已置顶文档' : '已取消置顶');
+                  }}
+                  title={activeDoc.pinned ? '取消置顶' : '置顶此文档'}
+                >
+                  <Pin size={14} style={{ color: activeDoc.pinned ? 'var(--gold)' : undefined }} />
+                </button>
+
+                <button
+                  className={`btn-icon ${showVersionRail ? 'active' : ''}`}
+                  onClick={() => setShowVersionRail((v) => !v)}
+                  title={showVersionRail ? '收起版本演进栏' : '展开版本演进栏'}
+                >
+                  <PanelLeft size={15} />
+                </button>
+
+                <div className="popover-wrap" onClick={(e) => e.stopPropagation()}>
+                  <button className="btn-icon" onClick={() => setMenuOpen((v) => !v)} title="更多操作">
+                    <MoreHorizontal size={15} />
+                  </button>
+                  {menuOpen && (
+                    <div className="popover-menu">
+                      <button className="popover-item" onClick={handleEditCategory}>
+                        <Tag size={13} />
+                        标签：{activeDoc.category}
+                      </button>
+                      <button className="popover-item danger" onClick={handleDeleteCurrentDocument}>
+                        <Trash2 size={13} />
+                        删除整篇文档
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </header>
+
+            <div className="workspace-body">
+              {showVersionRail && (
+                <VersionRail
+                  versions={activeDoc.versions}
+                  currentVersionId={activeDoc.current_version_id}
+                  selectedVersionId={activeVersion.id}
+                  onSelectVersion={(verId) => {
+                    setSelectedVersionId(verId);
+                    if (diffMode) setDiffRightId(verId);
+                  }}
+                  onSetCurrentVersion={async (verId) => {
+                    const updated = await api.updateDocument(activeDoc.id, { current_version_id: verId });
+                    setActiveDoc(updated);
+                    await refreshAll();
+                    showToast('已锁定为当前正式版 ★');
+                  }}
+                  onBranchFromVersion={(ver) => {
+                    setCaptureContext({ targetDocId: activeDoc.id, parentVersion: ver, initialFile: null });
+                    setCaptureOpen(true);
+                  }}
+                  onCompareVersion={(ver) => openDiffForVersion(ver)}
+                />
+              )}
+
+              {diffMode && activeDoc.versions.length >= 2 ? (
+                <DiffViewer
+                  versions={activeDoc.versions}
+                  leftVersionId={diffLeftId}
+                  rightVersionId={diffRightId}
+                  onChangeLeft={setDiffLeftId}
+                  onChangeRight={setDiffRightId}
+                  onClose={() => setDiffMode(false)}
+                />
+              ) : (
+                <PreviewPane
+                  version={activeVersion}
+                  parentVersion={parentVersion}
+                  isCurrent={activeDoc.current_version_id === activeVersion.id}
+                  onSetCurrent={async () => {
+                    const updated = await api.updateDocument(activeDoc.id, {
+                      current_version_id: activeVersion.id,
+                    });
+                    setActiveDoc(updated);
+                    await refreshAll();
+                    showToast(`已将 ${activeVersion.version_label} 锁定为当前正式版 ★`);
+                  }}
+                  onBranchFrom={() => {
+                    setCaptureContext({
+                      targetDocId: activeDoc.id,
+                      parentVersion: activeVersion,
+                      initialFile: null,
+                    });
+                    setCaptureOpen(true);
+                  }}
+                  onSaveNewVersionFromEdit={async ({ contentText, aiModel, note, setAsCurrent }) => {
+                    const created = await api.addVersionText(activeDoc.id, {
+                      parentVersionId: activeVersion.id,
+                      aiModel,
+                      note,
+                      contentText,
+                      fileExt: activeVersion.file_ext || '.md',
+                      setAsCurrent,
+                    });
+                    await loadDocument(activeDoc.id, created.id);
+                    await refreshAll();
+                    showToast(`已保存为新版本 ${created.version_label}`);
+                  }}
+                  onUpdateMeta={async (patch) => {
+                    await api.updateVersion(activeVersion.id, patch);
+                    await loadDocument(activeDoc.id, activeVersion.id);
+                    await refreshAll();
+                    showToast('已更新版本信息');
+                  }}
+                  onDeleteVersion={handleDeleteSelectedVersion}
+                  onToast={showToast}
+                />
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="empty-state app-drag">
+            <div className="empty-icon">
+              <Layers size={20} />
+            </div>
+            <div className="empty-title">把 AI 的每一份草稿放在台面上</div>
+            <div className="empty-desc">
+              按时间顺序与版本演进自动归档，告别混乱的文件夹与“最终版_v3”。支持批量拖入散乱文件智能归并。
+            </div>
+            <button
+              className="btn-solid app-no-drag"
+              style={{ marginTop: 8 }}
+              onClick={() => {
+                setCaptureContext({});
+                setCaptureOpen(true);
+              }}
+            >
+              <Plus size={14} />
+              收录第一份草稿
+            </button>
+          </div>
+        )}
+      </main>
+
+      <CaptureModal
+        open={captureOpen}
+        context={captureContext}
+        documents={documents}
+        existingModels={facets?.models.map((m) => m.name) || []}
+        onClose={() => setCaptureOpen(false)}
+        onHandOffBatchFiles={(picked) => {
+          setBatchFiles(picked);
+          setBatchOpen(true);
+        }}
+        onSubmitNewDocText={async (payload) => {
+          const doc = await api.createDocumentText(payload);
+          setDiffMode(false);
+          await refreshAll();
+          await loadDocument(doc.id, doc.current_version_id);
+          showToast(`已收录新文档「${doc.title}」`);
+        }}
+        onSubmitNewDocFile={async (payload) => {
+          const doc = await api.createDocumentFile(payload);
+          setDiffMode(false);
+          await refreshAll();
+          await loadDocument(doc.id, doc.current_version_id);
+          showToast(`已导入文件「${doc.title}」`);
+        }}
+        onSubmitAddVersionText={async (docId, payload) => {
+          const ver = await api.addVersionText(docId, payload);
+          setDiffMode(false);
+          await refreshAll();
+          await loadDocument(docId, ver.id);
+          showToast(`已追加新版本 ${ver.version_label}`);
+        }}
+        onSubmitAddVersionFile={async (docId, payload) => {
+          const ver = await api.addVersionFile(docId, payload);
+          setDiffMode(false);
+          await refreshAll();
+          await loadDocument(docId, ver.id);
+          showToast(`已导入为新版本 ${ver.version_label}`);
+        }}
+      />
+
+      <BatchImportModal
+        open={batchOpen}
+        files={batchFiles}
+        onClose={() => setBatchOpen(false)}
+        onImported={async (firstDocId, summary) => {
+          setDiffMode(false);
+          await refreshAll();
+          if (firstDocId) await loadDocument(firstDocId);
+          showToast(`批量归并完成：导入 ${summary.docs} 篇文档，共 ${summary.versions} 个版本`);
+        }}
+      />
+
+      <WatcherModal
+        open={watcherOpen}
+        watchers={watchers}
+        onClose={() => setWatcherOpen(false)}
+        onRefresh={async () => {
+          await refreshAll();
+        }}
+        onToast={showToast}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        locale={locale}
+        onLocaleChange={setLocale}
+        onClose={() => setSettingsOpen(false)}
+        onToast={showToast}
+      />
+
+      <SearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onPickResult={(item) => {
+          setDiffMode(false);
+          loadDocument(item.document_id, item.id);
+        }}
+      />
+
+      {isDraggingGlobal && (
+        <div className="global-drop-overlay">
+          <Upload size={28} />
+          <div style={{ fontSize: 15, fontWeight: 600 }}>{t(locale, 'dropTitle')}</div>
+          <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+            {t(locale, 'dropMultiDesc')}
+          </div>
+        </div>
+      )}
+
+      {toastMsg && <div className="toast">{toastMsg}</div>}
+    </div>
+  );
+}
+
+export default App;
