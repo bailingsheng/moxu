@@ -8,7 +8,6 @@ import {
   getDateGroupLabel,
   getModelColor,
   STATUS_META,
-  stripMarkdownPreview,
 } from '../utils';
 
 interface ListColumnProps {
@@ -151,12 +150,11 @@ export const ListColumn: React.FC<ListColumnProps> = ({
                 {group.items.map((item) => {
                   const isCurrent = item.document_current_version_id === item.id;
                   const isActive = selectedVersionId === item.id;
-                  const summary = item.note || stripMarkdownPreview(item.excerpt) || item.file_name;
 
                   return (
                     <button
                       key={item.id}
-                      className={`list-card ${isActive ? 'active' : ''}`}
+                      className={`list-card compact ${isActive ? 'active' : ''}`}
                       onClick={() => onSelectTimelineItem(item)}
                     >
                       <div className="list-card-top">
@@ -182,8 +180,6 @@ export const ListColumn: React.FC<ListColumnProps> = ({
                           </span>
                         )}
                       </div>
-
-                      {summary && <div className="list-card-excerpt">{summary}</div>}
                     </button>
                   );
                 })}
@@ -206,13 +202,11 @@ export const ListColumn: React.FC<ListColumnProps> = ({
           documents.map((doc) => {
             const isActive = selectedDocId === doc.id;
             const st = STATUS_META[doc.status] || STATUS_META.draft;
-            const summary =
-              doc.current_note || stripMarkdownPreview(doc.current_excerpt) || '无正文预览';
 
             return (
               <button
                 key={doc.id}
-                className={`list-card ${isActive ? 'active' : ''}`}
+                className={`list-card compact ${isActive ? 'active' : ''}`}
                 onClick={() => onSelectDocument(doc.id)}
               >
                 <div className="list-card-top">
@@ -248,8 +242,6 @@ export const ListColumn: React.FC<ListColumnProps> = ({
                     {st.label}
                   </span>
                 </div>
-
-                <div className="list-card-excerpt">{summary}</div>
               </button>
             );
           })

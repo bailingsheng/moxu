@@ -9,6 +9,9 @@ import {
   Tag,
   Upload,
   Layers,
+  ChevronDown,
+  Check,
+  Star,
 } from 'lucide-react';
 import type {
   AppLocale,
@@ -22,6 +25,7 @@ import type {
 } from './types';
 import { api, isElectronApp } from './api';
 import { t } from './i18n';
+import { STATUS_META } from './utils';
 import { Sidebar, type NavView } from './components/Sidebar';
 import { ListColumn } from './components/ListColumn';
 import { VersionRail } from './components/VersionRail';
@@ -69,6 +73,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -113,6 +118,7 @@ export function App() {
         setSearchOpen((v) => !v);
       } else if (e.key === 'Escape') {
         setMenuOpen(false);
+        setStatusMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -366,7 +372,13 @@ export function App() {
     .join(' ');
 
   return (
-    <div className={shellClasses} onClick={() => menuOpen && setMenuOpen(false)}>
+    <div
+      className={shellClasses}
+      onClick={() => {
+        if (menuOpen) setMenuOpen(false);
+        if (statusMenuOpen) setStatusMenuOpen(false);
+      }}
+    >
       <Sidebar
         locale={locale}
         view={view}
@@ -451,21 +463,63 @@ export function App() {
                   title="点击可直接重命名文档主题"
                 />
 
-                <select
-                  className="status-select app-no-drag"
-                  value={activeDoc.status}
-                  onChange={async (e) => {
-                    const updated = await api.updateDocument(activeDoc.id, {
-                      status: e.target.value as DocStatus,
-                    });
-                    setActiveDoc(updated);
-                    await refreshAll();
-                  }}
-                >
-                  <option value="draft">{t(locale, 'draft')}</option>
-                  <option value="iterating">{t(locale, 'iterating')}</option>
-                  <option value="final">{t(locale, 'final')}</option>
-                </select>
+                <div className="popover-wrap app-no-drag" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className={`status-trigger ${statusMenuOpen ? 'open' : ''}`}
+                    onClick={() => {
+                      setStatusMenuOpen((v) => !v);
+                      setMenuOpen(false);
+                    }}
+                    title="切换文档状态"
+                  >
+                    {activeDoc.status === 'final' ? (
+                      <Star size={11} style={{ color: 'var(--gold)', flexShrink: 0 }} fill="var(--gold)" />
+                    ) : (
+                      <span
+                        className="model-dot"
+                        style={{ background: STATUS_META[activeDoc.status]?.dot || '#A1A1AA' }}
+                      />
+                    )}
+                    <span>{t(locale, activeDoc.status)}</span>
+                    <ChevronDown size={11} style={{ opacity: 0.55 }} />
+                  </button>
+
+                  {statusMenuOpen && (
+                    <div className="popover-menu status-popover">
+                      {(['draft', 'iterating', 'final'] as DocStatus[]).map((st) => {
+                        const isSelected = activeDoc.status === st;
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            className={`popover-item ${isSelected ? 'selected' : ''}`}
+                            onClick={async () => {
+                              setStatusMenuOpen(false);
+                              if (st === activeDoc.status) return;
+                              const updated = await api.updateDocument(activeDoc.id, { status: st });
+                              setActiveDoc(updated);
+                              await refreshAll();
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 1 }}>
+                              {st === 'final' ? (
+                                <Star size={11} style={{ color: 'var(--gold)' }} fill="var(--gold)" />
+                              ) : (
+                                <span
+                                  className="model-dot"
+                                  style={{ background: STATUS_META[st].dot }}
+                                />
+                              )}
+                              <span>{t(locale, st)}</span>
+                            </span>
+                            {isSelected && <Check size={12} style={{ color: 'var(--text-muted)' }} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="workspace-actions app-no-drag">

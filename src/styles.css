@@ -568,6 +568,11 @@ select {
   transition: background 120ms ease, border-color 120ms ease;
 }
 
+.list-card.compact {
+  padding: 9px 10px;
+  gap: 6px;
+}
+
 .list-card:hover {
   background: var(--bg-hover);
 }
@@ -708,22 +713,39 @@ select {
   border-color: var(--border-strong);
 }
 
-.status-select {
+.status-trigger {
   height: 26px;
-  padding: 0 8px;
-  border-radius: 99px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
+  padding: 0 8px 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 450;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
-  outline: none;
   flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.status-select:hover {
-  border-color: var(--border-strong);
+.status-trigger:hover,
+.status-trigger.open {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
   color: var(--text-primary);
+}
+
+.status-popover {
+  left: 0;
+  right: auto;
+  min-width: 132px;
+}
+
+.popover-item.selected {
+  background: var(--bg-subtle);
+  font-weight: 500;
 }
 
 .workspace-actions {
