@@ -43,7 +43,7 @@ test('MCP stdio server saves drafts, versions, files, searches, and emits sync s
 
   try {
     const init = await rpc('initialize', { protocolVersion: '2025-03-26' });
-    assert.equal((init.result as { serverInfo: { name: string } }).serverInfo.name, 'draftdesk-workbench');
+    assert.equal((init.result as { serverInfo: { name: string } }).serverInfo.name, 'moxu-workbench');
 
     const toolsRes = await rpc('tools/list');
     const toolNames = ((toolsRes.result as { tools: { name: string }[] }).tools).map((t) => t.name);

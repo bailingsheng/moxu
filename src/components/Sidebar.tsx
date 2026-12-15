@@ -61,7 +61,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside className="sidebar">
       <div className="sidebar-header app-drag">
-        <div className="brand" title="稿台 · DraftDesk">
+        <div className="brand" title="墨序 · Moxu">
           <span className="brand-mark">
             <Layers size={13} strokeWidth={2.2} />
             <span className="brand-dot" />

@@ -1,10 +1,10 @@
 {
-  "name": "ai-workbench",
-  "productName": "稿台",
+  "name": "moxu",
+  "productName": "墨序",
   "version": "0.3.0",
-  "description": "Local-first, minimalist AI draft & document version workbench (本地极简 AI 草稿与文档版本操作台)",
+  "description": "墨序 (Moxu) — Local-first, minimalist AI draft & document version workbench (本地极简 AI 草稿与文档版本操作台)",
   "license": "MIT",
-  "author": "DraftDesk Contributors",
+  "author": "Moxu Contributors",
   "main": "dist-electron/main.cjs",
   "type": "module",
   "scripts": {

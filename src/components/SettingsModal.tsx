@@ -151,7 +151,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   <div className="field">
                     <label className="field-label">
-                      {locale === 'en' ? 'Summon / Hide Window' : '呼出 / 隐藏稿台'}
+                      {locale === 'en' ? 'Summon / Hide Window' : '呼出 / 隐藏墨序'}
                     </label>
                     <input
                       className="input"
@@ -197,8 +197,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <div className="settings-desc" style={{ marginBottom: 10, lineHeight: 1.55 }}>
                     {locale === 'en'
-                      ? 'Connect Antigravity, Claude Code, Cursor, or Codex via MCP, or drop generated files into the built-in Output Inbox to archive directly into DraftDesk.'
-                      : '将下方 MCP 配置接入 Antigravity / Claude Code / Cursor / Codex，或让脚本直接输出到内置「直出目录」，每次产出都会实时归档进稿台。'}
+                      ? 'Connect Antigravity, Claude Code, Cursor, or Codex via MCP, or drop generated files into the built-in Output Inbox to archive directly into Moxu.'
+                      : '将下方 MCP 配置接入 Antigravity / Claude Code / Cursor / Codex，或让脚本直接输出到内置「直出目录」，每次产出都会实时归档进墨序。'}
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
                     <button

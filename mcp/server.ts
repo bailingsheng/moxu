@@ -6,17 +6,18 @@ import { parseFileBuffer } from '../electron/parser.js';
 import { normalizeFileNameForGrouping } from '../shared/grouping.js';
 
 /**
- * DraftDesk (稿台) Built-in Model Context Protocol (MCP) Stdio Server.
+ * Moxu (墨序) Built-in Model Context Protocol (MCP) Stdio Server.
  * Zero external MCP SDK dependencies — speaks JSON-RPC 2.0 (MCP 2024-11-05 / 2025-03-26).
  *
  * Allows Antigravity, Claude Code, Cursor, Codex, and any MCP-compatible AI agent
  * to output drafts and binary files (.docx, .pdf, .xlsx, .pptx, .md, images, code)
- * directly into DraftDesk's managed version vault with real-time desktop UI sync.
+ * directly into Moxu's managed version vault with real-time desktop UI sync.
  */
 
 function resolveDataDir(): string {
-  if (process.env.DRAFTDESK_DATA_DIR) {
-    return path.resolve(process.env.DRAFTDESK_DATA_DIR);
+  const envDir = process.env.MOXU_DATA_DIR || process.env.DRAFTDESK_DATA_DIR;
+  if (envDir) {
+    return path.resolve(envDir);
   }
   const argIdx = process.argv.indexOf('--data-dir');
   if (argIdx >= 0 && process.argv[argIdx + 1]) {
@@ -29,7 +30,7 @@ const DATA_DIR = resolveDataDir();
 const store = new WorkbenchDatabase(DATA_DIR);
 
 const SERVER_INFO = {
-  name: 'draftdesk-workbench',
+  name: 'moxu-workbench',
   version: '0.3.0',
 };
 
@@ -37,7 +38,7 @@ const TOOLS = [
   {
     name: 'save_draft',
     description:
-      'Directly output a text/Markdown/code AI draft into DraftDesk (稿台). If a document with the same title or document_id already exists, automatically appends it as the next version (v2, v3, or branch).',
+      'Directly output a text/Markdown/code AI draft into Moxu (墨序). If a document with the same title or document_id already exists, automatically appends it as the next version (v2, v3, or branch).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -45,7 +46,7 @@ const TOOLS = [
         content: { type: 'string', description: 'Full text, Markdown, or code content to save.' },
         ai_model: {
           type: 'string',
-          description: 'AI source label shown in DraftDesk (e.g. "Antigravity", "Gemini", "Claude", "ChatGPT").',
+          description: 'AI source label shown in Moxu (e.g. "Antigravity", "Gemini", "Claude", "ChatGPT").',
           default: 'Antigravity',
         },
         note: { type: 'string', description: 'Short 1-line summary of changes in this version.' },
@@ -69,11 +70,11 @@ const TOOLS = [
   {
     name: 'save_file',
     description:
-      'Directly save/archive any generated local file (.docx, .pdf, .xlsx, .pptx, .md, images, code) into DraftDesk (稿台). Automatically extracts .docx content for in-app preview & Diff, groups by normalized document title, and syncs live to the desktop client.',
+      'Directly save/archive any generated local file (.docx, .pdf, .xlsx, .pptx, .md, images, code) into Moxu (墨序). Automatically extracts .docx content for in-app preview & Diff, groups by normalized document title, and syncs live to the desktop client.',
     inputSchema: {
       type: 'object',
       properties: {
-        file_path: { type: 'string', description: 'Absolute path of the local file to save into DraftDesk.' },
+        file_path: { type: 'string', description: 'Absolute path of the local file to save into Moxu.' },
         title: {
           type: 'string',
           description: 'Optional document title. If omitted, smartly derived from the filename (stripping v1/最终版 suffixes).',
@@ -87,7 +88,7 @@ const TOOLS = [
         set_as_current: { type: 'boolean', default: true },
         remove_source: {
           type: 'boolean',
-          description: 'If true, removes the temporary source file after safely archiving it inside DraftDesk.',
+          description: 'If true, removes the temporary source file after safely archiving it inside Moxu.',
           default: false,
         },
       },
@@ -96,7 +97,7 @@ const TOOLS = [
   },
   {
     name: 'list_documents',
-    description: 'List documents currently on the DraftDesk workbench, including version counts and current version IDs.',
+    description: 'List documents currently on the Moxu workbench, including version counts and current version IDs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -109,7 +110,7 @@ const TOOLS = [
   {
     name: 'get_document',
     description:
-      'Inspect a document and its full version tree inside DraftDesk, optionally including the text content of a specific or current version.',
+      'Inspect a document and its full version tree inside Moxu, optionally including the text content of a specific or current version.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -122,7 +123,7 @@ const TOOLS = [
   },
   {
     name: 'search_drafts',
-    description: 'Search across all historical versions, notes, prompts, and document titles in DraftDesk.',
+    description: 'Search across all historical versions, notes, prompts, and document titles in Moxu.',
     inputSchema: {
       type: 'object',
       properties: {

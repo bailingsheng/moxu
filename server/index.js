@@ -342,7 +342,7 @@ seedInitialSamplesIfNeeded();
 initAllWatchers();
 
 const server = app.listen(PORT, '127.0.0.1', () => {
-  console.log(`\n  ✦ 稿台 (AI Workbench) 已启动: http://127.0.0.1:${PORT}\n`);
+  console.log(`\n  ✦ 墨序 (Moxu) 已启动: http://127.0.0.1:${PORT}\n`);
 });
 
 process.on('SIGINT', () => {

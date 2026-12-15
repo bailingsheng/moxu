@@ -1,6 +1,6 @@
-appId: com.draftdesk.workbench
-productName: 稿台
-copyright: Copyright © 2026 DraftDesk Contributors
+appId: com.moxu.app
+productName: 墨序
+copyright: Copyright © 2026 Moxu Contributors
 directories:
   output: release
 files:
@@ -26,7 +26,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: 稿台
+  shortcutName: 墨序
 portable:
   artifactName: "${productName}-${version}-portable.${ext}"
 mac:

@@ -5,7 +5,7 @@ import { parseFileBuffer } from '../electron/parser.js';
 import { normalizeFileNameForGrouping } from '../shared/grouping.js';
 
 /**
- * Lightweight CLI for pushing local AI outputs directly into DraftDesk (稿台).
+ * Lightweight CLI for pushing local AI outputs directly into Moxu (墨序).
  *
  * Usage:
  *   node dist-electron/cli.cjs push <filePath> [--title "标题"] [--model "Gemini"] [--note "说明"] [--category "AI直出"] [--remove-source]
@@ -42,11 +42,12 @@ async function main() {
     process.exit(cmd ? 1 : 0);
   }
 
+  const envDir = process.env.MOXU_DATA_DIR || process.env.DRAFTDESK_DATA_DIR;
   const dataDir =
     typeof flags['data-dir'] === 'string'
       ? path.resolve(flags['data-dir'])
-      : process.env.DRAFTDESK_DATA_DIR
-        ? path.resolve(process.env.DRAFTDESK_DATA_DIR)
+      : envDir
+        ? path.resolve(envDir)
         : path.resolve(__dirname, '..', 'data');
 
   const filePath = path.resolve(positional[1]);

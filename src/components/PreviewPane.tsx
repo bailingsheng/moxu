@@ -295,7 +295,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
                 <span className="pulse-dot on" />
-                已在本地程序打开此版本，按 <code>Ctrl + S</code> 保存后稿台将自动生成下一版本
+                已在本地程序打开此版本，按 <code>Ctrl + S</code> 保存后墨序将自动生成下一版本
               </span>
             </div>
           )}

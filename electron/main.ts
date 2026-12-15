@@ -132,12 +132,12 @@ function createTray(): void {
   if (!fs.existsSync(iconPath)) return;
   const img = nativeImage.createFromPath(iconPath);
   tray = new Tray(img);
-  tray.setToolTip('稿台 · AI 草稿与版本操作台');
+  tray.setToolTip('墨序 · Moxu');
 
   const buildMenu = () => {
     const cfg = settingsStore.get();
     return Menu.buildFromTemplate([
-      { label: '打开稿台', click: () => showAndFocusWindow() },
+      { label: '打开墨序', click: () => showAndFocusWindow() },
       {
         label: `剪贴板一键收录 (${cfg.quickCaptureShortcut.replace('CommandOrControl', 'Ctrl')})`,
         click: () => triggerQuickCaptureClipboard(),
@@ -146,7 +146,7 @@ function createTray(): void {
       { label: '打开本地数据目录', click: () => shell.openPath(dbStore.dataDir) },
       { type: 'separator' },
       {
-        label: '完全退出稿台',
+        label: '完全退出墨序',
         click: () => {
           isQuitting = true;
           app.quit();
@@ -175,7 +175,7 @@ function createWindow(): void {
     minWidth: 940,
     minHeight: 600,
     show: false,
-    title: '稿台 · AI 输出与版本操作台',
+    title: '墨序 · Moxu',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: '#ffffff',
     titleBarStyle: 'hidden',
@@ -450,11 +450,11 @@ function registerIpcHandlers(): void {
     const mcpConfigJson = JSON.stringify(
       {
         mcpServers: {
-          draftdesk: {
+          moxu: {
             command: 'node',
             args: [mcpServerPath],
             env: {
-              DRAFTDESK_DATA_DIR: dataDir,
+              MOXU_DATA_DIR: dataDir,
             },
           },
         },
@@ -472,7 +472,7 @@ function registerIpcHandlers(): void {
     });
     if (res.canceled || res.filePaths.length === 0) return { exported: false };
     const stamp = new Date().toISOString().slice(0, 10);
-    const outDir = path.join(res.filePaths[0], `DraftDesk_Export_${stamp}`);
+    const outDir = path.join(res.filePaths[0], `Moxu_Export_${stamp}`);
     const count = dbStore.exportAllToFolder(outDir);
     shell.openPath(outDir);
     return { exported: true, path: outDir, count };

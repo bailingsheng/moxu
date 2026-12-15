@@ -90,7 +90,7 @@ export const WatcherModal: React.FC<WatcherModalProps> = ({
               border: '1px solid var(--border-subtle)',
             }}
           >
-            绑定任意本地工作目录后，每当 AI 工具或你在该目录新建或覆盖保存 <code>.md</code>、<code>.docx</code>、<code>.pdf</code>、代码或图片时，稿台会在后台自动留存一份不可覆盖的历史版本快照（<code>v1 → v2 → v3</code>）。
+            绑定任意本地工作目录后，每当 AI 工具或你在该目录新建或覆盖保存 <code>.md</code>、<code>.docx</code>、<code>.pdf</code>、代码或图片时，墨序会在后台自动留存一份不可覆盖的历史版本快照（<code>v1 → v2 → v3</code>）。
           </div>
 
           <form onSubmit={handleAdd} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

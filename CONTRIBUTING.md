@@ -1,6 +1,6 @@
 # 参与贡献 · Contributing
 
-感谢你对 **稿台 (DraftDesk)** 的兴趣！我们欢迎各种形式的贡献：Bug 反馈、功能建议、界面打磨、翻译改进或 Pull Request。
+感谢你对 **墨序 (Moxu)** 的兴趣！我们欢迎各种形式的贡献：Bug 反馈、功能建议、界面打磨、翻译改进或 Pull Request。
 
 ## 本地开发环境
 
