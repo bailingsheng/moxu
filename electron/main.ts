@@ -67,10 +67,14 @@ function broadcastEvent(evt: DesktopEvent): void {
 }
 
 function showAndFocusWindow(): void {
-  if (!mainWindow) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
+  // Punch through Windows foreground lock when waking from tray or second-instance launch
+  mainWindow.setAlwaysOnTop(true);
   mainWindow.focus();
+  mainWindow.moveTop();
+  mainWindow.setAlwaysOnTop(false);
 }
 
 function triggerQuickCaptureClipboard(): void {
@@ -193,7 +197,7 @@ function createWindow(): void {
   });
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow?.show();
+    showAndFocusWindow();
   });
 
   mainWindow.on('close', (e) => {
