@@ -1,9 +1,20 @@
-# Moxu (墨序)
+<p align="center">
+  <img src="./assets/moxu-icon.png" width="88" alt="Moxu" />
+</p>
 
-> **Ink in Order — A local-first, minimalist desktop workbench for AI drafts, document versions, and diffs.**  
-> Stop drowning in `report_v2_final_claude_FINAL3.docx`.
+<h1 align="center">Moxu · 墨序</h1>
 
-[简体中文](./README.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md)
+<p align="center">
+  <strong>Ink in Order — A local-first, minimalist desktop workbench for AI drafts, document versions, and diffs.</strong><br/>
+  Stop drowning in <code>report_v2_final_claude_FINAL3.docx</code>.
+</p>
+
+<p align="center">
+  <a href="./README.md">简体中文</a> ·
+  <a href="./CHANGELOG.md">Changelog</a> ·
+  <a href="./CONTRIBUTING.md">Contributing</a> ·
+  <a href="./LICENSE">MIT License</a>
+</p>
 
 ---
 

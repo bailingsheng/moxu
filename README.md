@@ -1,9 +1,20 @@
-# 墨序 · Moxu
+<p align="center">
+  <img src="./assets/moxu-icon.png" width="88" alt="墨序 Moxu" />
+</p>
 
-> **落笔成墨，版本有序 —— 本地优先、极简美观的 AI 草稿与文档版本操作台**  
-> 告别 `论文_v2_最终版_Claude改_真的最终提交版.docx` 的文件夹灾难。
+<h1 align="center">墨序 · Moxu</h1>
 
-[English](./README.en.md) · [更新日志](./CHANGELOG.md) · [参与贡献](./CONTRIBUTING.md)
+<p align="center">
+  <strong>落笔成墨，版本有序 —— 本地优先、极简美观的 AI 草稿与文档版本操作台</strong><br/>
+  告别 <code>论文_v2_最终版_Claude改_真的最终提交版.docx</code> 的文件夹灾难。
+</p>
+
+<p align="center">
+  <a href="./README.en.md">English</a> ·
+  <a href="./CHANGELOG.md">更新日志</a> ·
+  <a href="./CONTRIBUTING.md">参与贡献</a> ·
+  <a href="./LICENSE">MIT License</a>
+</p>
 
 ---
 

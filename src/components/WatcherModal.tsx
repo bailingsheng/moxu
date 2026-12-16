@@ -101,7 +101,7 @@ export const WatcherModal: React.FC<WatcherModalProps> = ({
                   className="input"
                   value={folderPath}
                   onChange={(e) => setFolderPath(e.target.value)}
-                  placeholder="例如：C:\Users\123\Desktop\AI草稿"
+                  placeholder="例如：C:\Users\YourName\Documents\AI草稿"
                   style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, flex: 1 }}
                 />
                 {isElectronApp() && (
