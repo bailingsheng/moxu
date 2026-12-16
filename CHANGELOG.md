@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.1] - 2026-12-16
+
+### Added & Fixed
+- **Word OMML & Markdown Math Rendering (Offline KaTeX)**: added a namespace-agnostic Office Math (`<m:oMath>` / `<m:oMathPara>`) to LaTeX converter (`shared/ommlToLatex.ts`) and offline KaTeX renderer (`src/mathRender.ts`), so Word native equations and Markdown LaTeX formulas render cleanly in preview and stay searchable/diffable in plain text. Previously archived Office documents automatically re-parse on first launch.
+- **Built-In Excel (`.xlsx`) & PowerPoint (`.pptx`) Preview**: added zero-bloat OpenXML parsers (`shared/officeParser.ts`) for multi-sheet HTML tables and slide-by-slide cards (with embedded equations & tables), enabling full-text search and version Diff across Word, Excel, and PowerPoint.
+- **One-Click Export to PDF (`导出 PDF`)**: added a native multi-engine PDF exporter (`electron/pdfExport.ts`) right in the preview toolbar — uses Microsoft Word / WPS / Excel / PowerPoint COM on Windows or LibreOffice cross-platform for pixel-identical printable pagination, with an A4 Electron Chromium + KaTeX fallback for Markdown and text drafts, automatically revealing the exported PDF in Explorer for instant printing/copying.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added
