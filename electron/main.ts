@@ -498,8 +498,9 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('desktop:getIntegrationInfo', () => {
-    const mcpServerPath = path.join(__dirname, 'mcp-server.cjs');
-    const cliPath = path.join(__dirname, 'cli.cjs');
+    const unpackedDir = __dirname.replace('app.asar', 'app.asar.unpacked');
+    const mcpServerPath = path.join(unpackedDir, 'mcp-server.cjs');
+    const cliPath = path.join(unpackedDir, 'cli.cjs');
     const dataDir = dbStore.dataDir;
     const inboxDir = watcherService.inboxDir;
     const mcpConfigJson = JSON.stringify(

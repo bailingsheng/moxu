@@ -10,7 +10,10 @@ files:
   - package.json
 asar: true
 asarUnpack:
+  - "dist-electron/mcp-server.cjs"
+  - "dist-electron/cli.cjs"
   - "**/node_modules/chokidar/**/*"
+  - "**/node_modules/mammoth/**/*"
 win:
   icon: assets/moxu.ico
   target:
@@ -27,13 +30,17 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: 墨序
+  artifactName: "Moxu-${version}-win-x64-setup.${ext}"
 portable:
-  artifactName: "${productName}-${version}-portable.${ext}"
+  artifactName: "Moxu-${version}-win-x64-portable.${ext}"
 mac:
+  icon: assets/moxu-icon.png
   category: public.app-category.productivity
+  artifactName: "Moxu-${version}-mac-${arch}.${ext}"
   target:
     - dmg
 linux:
+  icon: assets/moxu-icon.png
   target:
     - AppImage
     - deb
