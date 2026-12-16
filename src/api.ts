@@ -288,6 +288,14 @@ export const api = {
     return true;
   },
 
+  exportVersionPdf: async (
+    verId: string,
+    renderedHtmlSnapshot?: string
+  ): Promise<{ saved: boolean; path?: string; fileName?: string; engineLabel?: string }> => {
+    if (!window.folioDesktop) throw new Error('仅独立桌面端支持一键导出 PDF');
+    return window.folioDesktop.exportVersionPdf(verId, renderedHtmlSnapshot);
+  },
+
   getSettings: async (): Promise<AppSettings | null> => {
     if (window.folioDesktop) return window.folioDesktop.getSettings();
     return null;

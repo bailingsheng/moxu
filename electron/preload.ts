@@ -26,6 +26,8 @@ const bridge: FolioDesktopBridge = {
   openVersionExternally: (verId, trackEdits) => ipcRenderer.invoke('desktop:openVersionExternally', verId, trackEdits),
   startDragVersion: (verId) => ipcRenderer.send('desktop:startDrag', verId),
   downloadVersion: (verId) => ipcRenderer.invoke('desktop:downloadVersion', verId),
+  exportVersionPdf: (verId, renderedHtmlSnapshot) =>
+    ipcRenderer.invoke('desktop:exportVersionPdf', verId, renderedHtmlSnapshot),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),
   openDataDir: () => ipcRenderer.invoke('desktop:openDataDir'),

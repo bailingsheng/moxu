@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   app,
   BrowserWindow,
@@ -16,6 +17,7 @@ import {
 import type { DesktopEvent, ListFilterParams, SerializedUploadFile } from '../shared/types.js';
 import { WorkbenchDatabase, sanitizeFileName } from './database.js';
 import { parseFileBuffer } from './parser.js';
+import { exportDocumentToPdf } from './pdfExport.js';
 import { SettingsStore } from './settings.js';
 import { FolderWatcherService } from './watcher.js';
 
@@ -478,6 +480,56 @@ function registerIpcHandlers(): void {
     if (res.canceled || !res.filePath) return { saved: false };
     fs.writeFileSync(res.filePath, blob);
     return { saved: true, path: res.filePath };
+  });
+
+  ipcMain.handle('desktop:exportVersionPdf', async (_e, verId: string, renderedHtmlSnapshot?: string) => {
+    const ver = dbStore.getVersionById(verId);
+    if (!ver) throw new Error('版本不存在');
+    const blob = dbStore.readBlob(ver.blob_hash);
+    if (!blob) throw new Error('原始快照文件丢失');
+
+    const rawBase = ver.file_name
+      ? path.basename(ver.file_name, path.extname(ver.file_name))
+      : ver.document_title || '未命名文档';
+    const cleanBase = sanitizeFileName(rawBase);
+    const hasVerSuffix = cleanBase.toLowerCase().endsWith(`_${(ver.version_label || '').toLowerCase()}`);
+    const defaultPdfName = `${hasVerSuffix ? cleanBase : `${cleanBase}_${ver.version_label}`}.pdf`;
+
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      title: '导出为 PDF（可直接打印/复印）',
+      defaultPath: path.join(app.getPath('desktop'), defaultPdfName),
+      filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+    });
+    if (res.canceled || !res.filePath) return { saved: false };
+
+    let cssHref = '';
+    try {
+      const assetsDir = path.join(getAppRoot(), 'dist', 'assets');
+      if (fs.existsSync(assetsDir)) {
+        const cssFile = fs.readdirSync(assetsDir).find((f) => f.endsWith('.css'));
+        if (cssFile) cssHref = pathToFileURL(path.join(assetsDir, cssFile)).href;
+      }
+    } catch {
+      // ignore
+    }
+
+    const result = await exportDocumentToPdf({
+      buffer: blob,
+      fileExt: ver.file_ext || '.md',
+      fileName: ver.file_name || defaultPdfName,
+      renderedHtml: renderedHtmlSnapshot || ver.rendered_html || '',
+      contentText: ver.content_text || '',
+      outputPdfPath: res.filePath,
+      cssHref,
+    });
+
+    shell.showItemInFolder(res.filePath);
+    return {
+      saved: true,
+      path: res.filePath,
+      fileName: path.basename(res.filePath),
+      engineLabel: result.engineLabel,
+    };
   });
 
   ipcMain.handle('settings:get', () => settingsStore.get());

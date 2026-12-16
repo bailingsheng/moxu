@@ -238,6 +238,10 @@ export interface FolioDesktopBridge {
   openVersionExternally: (verId: string, trackEdits: boolean) => Promise<{ ok: boolean; editPath: string; tracking: boolean }>;
   startDragVersion: (verId: string) => void;
   downloadVersion: (verId: string) => Promise<{ saved: boolean; path?: string }>;
+  exportVersionPdf: (
+    verId: string,
+    renderedHtmlSnapshot?: string
+  ) => Promise<{ saved: boolean; path?: string; fileName?: string; engineLabel?: string }>;
   getSettings: () => Promise<AppSettings>;
   updateSettings: (patch: Partial<Omit<AppSettings, 'dataDir'>>) => Promise<AppSettings>;
   openDataDir: () => Promise<void>;

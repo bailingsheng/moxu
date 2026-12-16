@@ -3,6 +3,7 @@ import {
   Copy,
   Check,
   Download,
+  FileDown,
   GitBranch,
   Edit3,
   Trash2,
@@ -70,6 +71,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [metaPrompt, setMetaPrompt] = useState('');
   const [liveTracking, setLiveTracking] = useState(false);
   const [contextExpanded, setContextExpanded] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   useEffect(() => {
     setEditingContent(false);
@@ -77,6 +79,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     setRawMode(false);
     setLiveTracking(false);
     setContextExpanded(false);
+    setExportingPdf(false);
   }, [version.id]);
 
   const extLower = (version.file_ext || '').toLowerCase();
@@ -226,6 +229,31 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           >
             <SlidersHorizontal size={14} />
           </button>
+
+          {isElectronApp() && !isPdf && !isImg && (
+            <button
+              className="btn-outline"
+              style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
+              disabled={exportingPdf}
+              onClick={async () => {
+                setExportingPdf(true);
+                try {
+                  const res = await api.exportVersionPdf(version.id, renderedHtml || undefined);
+                  if (res.saved) {
+                    onToast(`已导出 PDF（${res.engineLabel || '完成'}）：${res.fileName || ''}`);
+                  }
+                } catch (err: unknown) {
+                  onToast(err instanceof Error ? err.message : '导出 PDF 失败');
+                } finally {
+                  setExportingPdf(false);
+                }
+              }}
+              title="一键转为原排版 PDF 并定位文件，方便直接打印或复印"
+            >
+              <FileDown size={12.5} />
+              {exportingPdf ? '转换中...' : '导出 PDF'}
+            </button>
+          )}
 
           {isElectronApp() && (
             <button
