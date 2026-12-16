@@ -873,4 +873,49 @@ export class WorkbenchDatabase {
 
     this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded_v1', '1')").run();
   }
+
+  /**
+   * Re-parses previously archived Office (.docx / .xlsx / .pptx) versions once when the
+   * built-in parser gains new capabilities (e.g. Word OMML equation rendering, Excel/PPT preview),
+   * reading from untouched original blobs so existing documents immediately upgrade without re-importing.
+   */
+  async reparseStoredOfficeVersionsIfNeeded(
+    parseFn: (buffer: Buffer, fileName: string) => Promise<{ contentText: string; renderedHtml: string }>
+  ): Promise<number> {
+    const TARGET_PARSER_VERSION = 2;
+    const row = this.db.prepare("SELECT value FROM meta WHERE key = 'parser_version'").get() as
+      | { value: string }
+      | undefined;
+    if (row && Number(row.value) >= TARGET_PARSER_VERSION) {
+      return 0;
+    }
+
+    const targets = this.db
+      .prepare(
+        "SELECT id, file_name, file_ext, blob_hash FROM versions WHERE LOWER(file_ext) IN ('.docx', '.xlsx', '.pptx')"
+      )
+      .all() as { id: string; file_name: string; file_ext: string; blob_hash: string }[];
+
+    const updateStmt = this.db.prepare(
+      'UPDATE versions SET content_text = ?, rendered_html = ? WHERE id = ?'
+    );
+
+    let updated = 0;
+    for (const item of targets) {
+      const buf = this.readBlob(item.blob_hash);
+      if (!buf) continue;
+      try {
+        const parsed = await parseFn(buf, item.file_name || `document${item.file_ext}`);
+        updateStmt.run(parsed.contentText, parsed.renderedHtml, item.id);
+        updated++;
+      } catch (err) {
+        console.warn('[ParserUpgrade] skipped version', item.id, err);
+      }
+    }
+
+    this.db
+      .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('parser_version', ?)")
+      .run(String(TARGET_PARSER_VERSION));
+    return updated;
+  }
 }

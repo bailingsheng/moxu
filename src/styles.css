@@ -2443,3 +2443,95 @@ select {
 [data-style="swiss"][data-theme="dark"] .global-drop-overlay {
   background: rgba(9, 9, 11, 0.9);
 }
+
+/* ==================== KATEX MATH & OFFICE (XLSX / PPTX) PREVIEW ==================== */
+.prose-content .moxu-math-block {
+  margin: 14px 0;
+  padding: 6px 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+
+.prose-content .moxu-math-block .katex-display {
+  margin: 0.2em 0;
+}
+
+.prose-content .moxu-math-inline .katex {
+  font-size: 1.04em;
+}
+
+.prose-content .katex {
+  color: var(--text-primary);
+}
+
+.prose-content .moxu-sheet-block {
+  margin: 0 0 28px;
+}
+
+.prose-content .moxu-sheet-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.prose-content .moxu-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.prose-content .moxu-table-wrap table {
+  margin: 0;
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font-size: 13px;
+}
+
+.prose-content .moxu-table-wrap th,
+.prose-content .moxu-table-wrap td {
+  white-space: nowrap;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prose-content .moxu-sheet-note,
+.prose-content .moxu-sheet-empty {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.prose-content .moxu-slide-card {
+  margin: 0 0 18px;
+  padding: 18px 22px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.prose-content .moxu-slide-badge {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+  letter-spacing: 0.02em;
+}
+
+.prose-content .moxu-slide-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0 0 10px;
+}
+
+.prose-content .moxu-slide-card p:last-child {
+  margin-bottom: 0;
+}

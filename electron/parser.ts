@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import mammoth from 'mammoth';
+import { parseDocxBuffer, parsePptxBuffer, parseXlsxBuffer } from '../shared/officeParser.js';
 
 export const TEXT_EXTS = new Set([
   '.md', '.markdown', '.txt', '.json', '.js', '.mjs', '.cjs',
@@ -88,15 +88,56 @@ export async function parseFileBuffer(buffer: Buffer, fileName: string): Promise
     let contentText = '';
     let renderedHtml = '';
     try {
-      const [htmlRes, textRes] = await Promise.all([
-        mammoth.convertToHtml({ buffer }),
-        mammoth.extractRawText({ buffer }),
-      ]);
-      renderedHtml = htmlRes.value || '';
-      contentText = (textRes.value || '').trim();
+      const parsed = await parseDocxBuffer(buffer);
+      renderedHtml = parsed.renderedHtml;
+      contentText = parsed.contentText;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       contentText = `[Word 文档解析提示: ${msg}]`;
+    }
+    return {
+      contentText,
+      renderedHtml,
+      fileExt: ext,
+      mimeType,
+      fileSize: size,
+      blobHash: hash,
+      isBinary: 1,
+    };
+  }
+
+  if (ext === '.xlsx') {
+    let contentText = '';
+    let renderedHtml = '';
+    try {
+      const parsed = await parseXlsxBuffer(buffer);
+      renderedHtml = parsed.renderedHtml;
+      contentText = parsed.contentText;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      contentText = `[Excel 表格解析提示: ${msg}]`;
+    }
+    return {
+      contentText,
+      renderedHtml,
+      fileExt: ext,
+      mimeType,
+      fileSize: size,
+      blobHash: hash,
+      isBinary: 1,
+    };
+  }
+
+  if (ext === '.pptx') {
+    let contentText = '';
+    let renderedHtml = '';
+    try {
+      const parsed = await parsePptxBuffer(buffer);
+      renderedHtml = parsed.renderedHtml;
+      contentText = parsed.contentText;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      contentText = `[PPT 演示文稿解析提示: ${msg}]`;
     }
     return {
       contentText,

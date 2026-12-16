@@ -28,7 +28,7 @@ try {
       format: 'esm',
       target: 'node22',
       outfile: outFile,
-      external: ['node:sqlite', 'node:test', 'node:assert/strict', 'mammoth', 'chokidar'],
+      external: ['node:sqlite', 'node:test', 'node:assert/strict', 'mammoth', 'chokidar', 'jszip', 'katex'],
     });
     builtFiles.push(outFile);
   }

@@ -417,7 +417,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
                       点击选择文件，或拖放到此处（支持多选批量归并）
                     </span>
                     <span style={{ fontSize: 11.5 }}>
-                      Word 文档将自动解析正文用于预览、全文搜索和版本 Diff
+                      支持 Markdown、Word、Excel、PPT、PDF、图片及代码/文本文件，自动解析预览与 Diff
                     </span>
                   </>
                 )}

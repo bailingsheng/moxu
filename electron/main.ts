@@ -596,6 +596,16 @@ if (!gotLock) {
     registerShortcuts();
     applyLoginItemSetting();
 
+    // Seamlessly upgrade already-archived Word/Excel/PPT previews (e.g. OMML equations)
+    dbStore
+      .reparseStoredOfficeVersionsIfNeeded(parseFileBuffer)
+      .then((updated) => {
+        if (updated > 0) {
+          broadcastEvent({ type: 'version_updated', source: 'parser_upgrade' });
+        }
+      })
+      .catch((err) => console.warn('[ParserUpgrade] failed:', err));
+
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
       else showAndFocusWindow();

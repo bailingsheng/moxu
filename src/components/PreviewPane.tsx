@@ -1,6 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { marked } from 'marked';
-import DOMPurify from 'dompurify';
 import {
   Copy,
   Check,
@@ -20,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { VersionItem } from '../types';
 import { api, getRawVersionUrl, isElectronApp } from '../api';
+import { renderMarkdownWithMath, renderRichHtmlWithMath } from '../mathRender';
 import {
   formatBytes,
   getModelColor,
@@ -96,18 +95,18 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const isPdf = isPdfExt(version.file_ext);
   const isDocx = isDocxExt(version.file_ext);
   const isMd = isMarkdownExt(version.file_ext) || (!version.is_binary && !version.file_ext);
-  const canEditText = !isImg && !isPdf && !isDocx;
+  const hasRichHtml = Boolean(version.rendered_html);
+  const canEditText = !isImg && !isPdf && !isDocx && !version.is_binary;
 
   const renderedHtml = useMemo(() => {
-    if (isDocx && version.rendered_html) {
-      return DOMPurify.sanitize(version.rendered_html);
+    if (hasRichHtml && version.rendered_html) {
+      return renderRichHtmlWithMath(version.rendered_html);
     }
     if (isMd && version.content_text) {
-      const html = marked.parse(version.content_text, { async: false, gfm: true, breaks: true }) as string;
-      return DOMPurify.sanitize(html);
+      return renderMarkdownWithMath(version.content_text);
     }
     return '';
-  }, [isDocx, isMd, version.rendered_html, version.content_text]);
+  }, [hasRichHtml, isMd, version.rendered_html, version.content_text]);
 
   const handleCopy = async () => {
     if (!version.content_text) return;
@@ -200,7 +199,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
         <div className="version-meta-right">
 
-          {(isMd || isDocx) && !editingContent && (
+          {(isMd || hasRichHtml) && !editingContent && (
             <button
               className={`btn-icon ${rawMode ? 'active' : ''}`}
               onClick={() => setRawMode((v) => !v)}
@@ -447,7 +446,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               src={getRawVersionUrl(version.id)}
               title={version.file_name}
             />
-          ) : (isMd || isDocx) && !rawMode && renderedHtml ? (
+          ) : (isMd || hasRichHtml) && !rawMode && renderedHtml ? (
             <article
               className="prose-content"
               dangerouslySetInnerHTML={{ __html: renderedHtml }}

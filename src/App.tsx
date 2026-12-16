@@ -226,7 +226,7 @@ export function App() {
         showToast(`自动捕获更新：${data.title} (${data.versionLabel || '新版'})`);
       }
       refreshAll().catch(() => {});
-      if (selectedDocIdRef.current && data.documentId === selectedDocIdRef.current) {
+      if (selectedDocIdRef.current && (!data.documentId || data.documentId === selectedDocIdRef.current)) {
         if (data.type === 'document_deleted') {
           setActiveDoc(null);
           setSelectedDocId(null);
