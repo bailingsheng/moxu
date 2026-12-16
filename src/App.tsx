@@ -12,6 +12,7 @@ import {
   ChevronDown,
   Check,
   Star,
+  GitFork,
 } from 'lucide-react';
 import type {
   AppLocale,
@@ -32,6 +33,7 @@ import { ListColumn } from './components/ListColumn';
 import { VersionRail } from './components/VersionRail';
 import { PreviewPane } from './components/PreviewPane';
 import { DiffViewer } from './components/DiffViewer';
+import { GraphView } from './components/GraphView';
 import { CaptureModal, type CaptureContext } from './components/CaptureModal';
 import { BatchImportModal } from './components/BatchImportModal';
 import { WatcherModal } from './components/WatcherModal';
@@ -66,6 +68,7 @@ export function App() {
 
   const [showVersionRail, setShowVersionRail] = useState(true);
   const [diffMode, setDiffMode] = useState(false);
+  const [graphMode, setGraphMode] = useState(false);
   const [diffLeftId, setDiffLeftId] = useState('');
   const [diffRightId, setDiffRightId] = useState('');
 
@@ -82,9 +85,18 @@ export function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const dragCounterRef = useRef(0);
+  const dragOutGuardUntilRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
   const selectedDocIdRef = useRef<string | null>(null);
   selectedDocIdRef.current = selectedDocId;
+
+  const handleStartDragOut = useCallback((verId: string) => {
+    // Prevent Moxu's own global file-drop overlay from flashing during an outgoing drag
+    dragOutGuardUntilRef.current = Date.now() + 1800;
+    dragCounterRef.current = 0;
+    setIsDraggingGlobal(false);
+    api.startDragVersion(verId);
+  }, []);
 
   const isElectron = isElectronApp();
   const isWinElectron = isElectron && window.folioDesktop?.platform === 'win32';
@@ -229,19 +241,27 @@ export function App() {
   // Global file drag-and-drop (single file -> CaptureModal, 2+ files -> Smart BatchImportModal!)
   useEffect(() => {
     const onDragEnter = (e: DragEvent) => {
+      if (Date.now() < dragOutGuardUntilRef.current) return;
       if (!e.dataTransfer?.types?.includes('Files')) return;
       dragCounterRef.current++;
       setIsDraggingGlobal(true);
     };
     const onDragLeave = (e: DragEvent) => {
+      if (Date.now() < dragOutGuardUntilRef.current) return;
       if (!e.dataTransfer?.types?.includes('Files')) return;
       dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
       if (dragCounterRef.current === 0) setIsDraggingGlobal(false);
     };
     const onDragOver = (e: DragEvent) => {
+      if (Date.now() < dragOutGuardUntilRef.current) return;
       if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
     };
     const onDrop = (e: DragEvent) => {
+      if (Date.now() < dragOutGuardUntilRef.current) {
+        dragCounterRef.current = 0;
+        setIsDraggingGlobal(false);
+        return;
+      }
       if (!e.dataTransfer?.types?.includes('Files')) return;
       e.preventDefault();
       dragCounterRef.current = 0;
@@ -304,6 +324,7 @@ export function App() {
 
     setDiffLeftId(fallbackLeft.id);
     setDiffRightId(right.id);
+    setGraphMode(false);
     setDiffMode(true);
   };
 
@@ -552,6 +573,18 @@ export function App() {
                 </button>
 
                 <button
+                  className={`btn-outline ${graphMode ? 'active' : ''}`}
+                  onClick={() => {
+                    setDiffMode(false);
+                    setGraphMode((v) => !v);
+                  }}
+                  title="查看单文档演进脉络图（横向版本 × 纵向 AI 泳道）"
+                >
+                  <GitFork size={13} />
+                  {graphMode ? '返回阅读' : '脉络图'}
+                </button>
+
+                <button
                   className={`btn-icon ${activeDoc.pinned ? 'active' : ''}`}
                   onClick={async () => {
                     const updated = await api.updateDocument(activeDoc.id, { pinned: !activeDoc.pinned });
@@ -593,7 +626,7 @@ export function App() {
             </header>
 
             <div className="workspace-body">
-              {showVersionRail && (
+              {showVersionRail && !graphMode && (
                 <VersionRail
                   versions={activeDoc.versions}
                   currentVersionId={activeDoc.current_version_id}
@@ -610,6 +643,7 @@ export function App() {
                       showToast(err instanceof Error ? err.message : '打开失败');
                     }
                   }}
+                  onDragOutVersion={handleStartDragOut}
                   onSetCurrentVersion={async (verId) => {
                     const updated = await api.updateDocument(activeDoc.id, { current_version_id: verId });
                     setActiveDoc(updated);
@@ -619,7 +653,32 @@ export function App() {
                 />
               )}
 
-              {diffMode && activeDoc.versions.length >= 2 ? (
+              {graphMode ? (
+                <GraphView
+                  versions={activeDoc.versions}
+                  currentVersionId={activeDoc.current_version_id}
+                  selectedVersionId={activeVersion.id}
+                  onOpenVersion={(verId) => {
+                    setSelectedVersionId(verId);
+                    setGraphMode(false);
+                    setDiffMode(false);
+                  }}
+                  onSetCurrentVersion={async (verId) => {
+                    const updated = await api.updateDocument(activeDoc.id, { current_version_id: verId });
+                    setActiveDoc(updated);
+                    await refreshAll();
+                    showToast('已锁定为当前正式版 ★');
+                  }}
+                  onComparePair={(leftId, rightId) => {
+                    setDiffLeftId(leftId);
+                    setDiffRightId(rightId);
+                    setGraphMode(false);
+                    setDiffMode(true);
+                  }}
+                  onDragOutVersion={handleStartDragOut}
+                  onClose={() => setGraphMode(false)}
+                />
+              ) : diffMode && activeDoc.versions.length >= 2 ? (
                 <DiffViewer
                   versions={activeDoc.versions}
                   leftVersionId={diffLeftId}
@@ -640,6 +699,7 @@ export function App() {
                     });
                     setCaptureOpen(true);
                   }}
+                  onDragOutVersion={handleStartDragOut}
                   onSaveNewVersionFromEdit={async ({ contentText, aiModel, note, setAsCurrent }) => {
                     const created = await api.addVersionText(activeDoc.id, {
                       parentVersionId: activeVersion.id,

@@ -16,6 +16,7 @@ import {
   ExternalLink,
   ChevronDown,
   ChevronUp,
+  GripVertical,
 } from 'lucide-react';
 import type { VersionItem } from '../types';
 import { api, getRawVersionUrl, isElectronApp } from '../api';
@@ -33,6 +34,7 @@ interface PreviewPaneProps {
   version: VersionItem;
   parentVersion: VersionItem | null;
   onBranchFrom: () => void;
+  onDragOutVersion?: (verId: string) => void;
   onSaveNewVersionFromEdit: (payload: {
     contentText: string;
     aiModel: string;
@@ -48,6 +50,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   version,
   parentVersion,
   onBranchFrom,
+  onDragOutVersion,
   onSaveNewVersionFromEdit,
   onUpdateMeta,
   onDeleteVersion,
@@ -172,13 +175,25 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           )}
 
           <span
+            className={isElectronApp() ? 'drag-file-chip' : undefined}
+            draggable={isElectronApp()}
+            onDragStart={(e) => {
+              if (!isElectronApp() || !onDragOutVersion) return;
+              e.preventDefault();
+              onDragOutVersion(version.id);
+            }}
             style={{
               fontFamily: 'var(--font-mono)',
               fontSize: 11.5,
               color: 'var(--text-muted)',
             }}
-            title={version.file_name || undefined}
+            title={
+              isElectronApp()
+                ? `按住直接将 ${version.file_name || '此文件'} 拖到微信 / 邮箱 / 网页提交框`
+                : version.file_name || undefined
+            }
           >
+            {isElectronApp() && <GripVertical size={11} style={{ opacity: 0.55 }} />}
             {version.file_ext || '.md'} · {formatBytes(version.file_size)}
           </span>
         </div>

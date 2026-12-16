@@ -14,7 +14,7 @@ import {
   Tray,
 } from 'electron';
 import type { DesktopEvent, ListFilterParams, SerializedUploadFile } from '../shared/types.js';
-import { WorkbenchDatabase } from './database.js';
+import { WorkbenchDatabase, sanitizeFileName } from './database.js';
 import { parseFileBuffer } from './parser.js';
 import { SettingsStore } from './settings.js';
 import { FolderWatcherService } from './watcher.js';
@@ -420,6 +420,46 @@ function registerIpcHandlers(): void {
     const errMsg = await shell.openPath(editPath);
     if (errMsg) throw new Error(`打开文件失败：${errMsg}`);
     return { ok: true, editPath, tracking };
+  });
+
+  // Synchronous native file Drag-Out (drag any version straight to WeChat / Email / Browser / Desktop!)
+  ipcMain.on('desktop:startDrag', (event, verId: string) => {
+    try {
+      const ver = dbStore.getVersionById(verId);
+      if (!ver) return;
+      const blob = dbStore.readBlob(ver.blob_hash);
+      if (!blob) return;
+
+      const dragDir = path.join(dbStore.dataDir, 'drag-out', ver.id);
+      fs.mkdirSync(dragDir, { recursive: true });
+      const ext = ver.file_ext || '.md';
+      const fallbackName = `${sanitizeFileName(ver.document_title)}_${sanitizeFileName(ver.version_label)}${ext}`;
+      const cleanName = ver.file_name ? sanitizeFileName(ver.file_name) : fallbackName;
+      const fileName = path.extname(cleanName) ? cleanName : `${cleanName}${ext}`;
+      const targetPath = path.join(dragDir, fileName);
+
+      if (!fs.existsSync(targetPath) || fs.statSync(targetPath).size !== blob.length) {
+        fs.writeFileSync(targetPath, blob);
+      }
+
+      const iconPath = getIconPath();
+      let dragIcon = fs.existsSync(iconPath)
+        ? nativeImage.createFromPath(iconPath).resize({ width: 32, height: 32 })
+        : nativeImage.createEmpty();
+      if (dragIcon.isEmpty()) {
+        // Minimal 1x1 fallback PNG so Windows startDrag never fails on missing icon
+        dragIcon = nativeImage.createFromDataURL(
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+        );
+      }
+
+      event.sender.startDrag({
+        file: targetPath,
+        icon: dragIcon,
+      });
+    } catch (err) {
+      console.error('[DragOut] startDrag error:', err);
+    }
   });
 
   ipcMain.handle('desktop:downloadVersion', async (_e, verId: string) => {

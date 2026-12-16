@@ -15,6 +15,7 @@ interface VersionRailProps {
   selectedVersionId: string | null;
   onSelectVersion: (id: string) => void;
   onOpenVersionExternally?: (ver: VersionItem) => void;
+  onDragOutVersion?: (verId: string) => void;
   onSetCurrentVersion: (id: string) => void;
 }
 
@@ -24,6 +25,7 @@ export const VersionRail: React.FC<VersionRailProps> = ({
   selectedVersionId,
   onSelectVersion,
   onOpenVersionExternally,
+  onDragOutVersion,
   onSetCurrentVersion,
 }) => {
   const [orderMode, setOrderMode] = useState<'tree' | 'time'>('tree');
@@ -83,13 +85,19 @@ export const VersionRail: React.FC<VersionRailProps> = ({
 
                 <div
                   className={`version-node ${isSelected ? 'active' : ''}`}
+                  draggable={desktop}
+                  onDragStart={(e) => {
+                    if (!desktop || !onDragOutVersion) return;
+                    e.preventDefault();
+                    onDragOutVersion(v.id);
+                  }}
                   onClick={() => onSelectVersion(v.id)}
                   onDoubleClick={() => {
                     if (desktop && onOpenVersionExternally) {
                       onOpenVersionExternally(v);
                     }
                   }}
-                  title={desktop ? '单击预览 · 双击直接用本地软件打开原文件' : undefined}
+                  title={desktop ? '单击预览 · 双击打开 · 按住拖出可直接发微信/提交网页' : undefined}
                 >
                   <div className="version-node-top">
                     <div className="version-node-left">
@@ -156,7 +164,7 @@ export const VersionRail: React.FC<VersionRailProps> = ({
             opacity: 0.75,
           }}
         >
-          双击任意版本直接打开原文件
+          双击打开 · 按住拖出可发微信/交作业
         </div>
       )}
     </aside>

@@ -236,6 +236,7 @@ export interface FolioDesktopBridge {
   scanWatcher: (id: string) => Promise<{ scanned: number; imported: number; updated: number }>;
   pickFolder: () => Promise<string | null>;
   openVersionExternally: (verId: string, trackEdits: boolean) => Promise<{ ok: boolean; editPath: string; tracking: boolean }>;
+  startDragVersion: (verId: string) => void;
   downloadVersion: (verId: string) => Promise<{ saved: boolean; path?: string }>;
   getSettings: () => Promise<AppSettings>;
   updateSettings: (patch: Partial<Omit<AppSettings, 'dataDir'>>) => Promise<AppSettings>;

@@ -24,6 +24,7 @@ const bridge: FolioDesktopBridge = {
   scanWatcher: (id) => ipcRenderer.invoke('watchers:scan', id),
   pickFolder: () => ipcRenderer.invoke('desktop:pickFolder'),
   openVersionExternally: (verId, trackEdits) => ipcRenderer.invoke('desktop:openVersionExternally', verId, trackEdits),
+  startDragVersion: (verId) => ipcRenderer.send('desktop:startDrag', verId),
   downloadVersion: (verId) => ipcRenderer.invoke('desktop:downloadVersion', verId),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),

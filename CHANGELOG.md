@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.0] - 2026-12-16
+
+### Added
+- **Single-Document Evolution Canvas (`脉络图`)**: interactive pan & zoom visual graph (`shared/graphLayout.ts`, `src/components/GraphView.tsx`) supporting both **AI Swimlanes (`按 AI 泳道`)** (horizontal evolution × vertical AI models) and **Branch Tree (`按分支树`)** layouts, active ancestry highlighting, and 2-node quick selection straight into Word-Level Diff.
+- **Native File Drag-Out (`startDrag`)**: drag any historical version card (from the Version Rail, Evolution Canvas, or Preview file badge) directly out of Moxu into WeChat, Email, Explorer, or browser submission forms without saving intermediate copies.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added & Refined

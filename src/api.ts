@@ -271,6 +271,12 @@ export const api = {
     return window.folioDesktop.openVersionExternally(verId, trackEdits);
   },
 
+  startDragVersion: (verId: string): boolean => {
+    if (!window.folioDesktop) return false;
+    window.folioDesktop.startDragVersion(verId);
+    return true;
+  },
+
   downloadVersion: async (verId: string): Promise<boolean> => {
     if (window.folioDesktop) {
       const res = await window.folioDesktop.downloadVersion(verId);
