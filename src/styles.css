@@ -191,6 +191,15 @@ select {
   color: var(--text-primary);
 }
 
+.brand-icon-img {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
+}
+
 .brand-mark {
   width: 24px;
   height: 24px;

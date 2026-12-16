@@ -12,7 +12,7 @@ asar: true
 asarUnpack:
   - "**/node_modules/chokidar/**/*"
 win:
-  icon: assets/folio.ico
+  icon: assets/moxu.ico
   target:
     - target: nsis
       arch:

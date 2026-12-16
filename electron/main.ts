@@ -46,6 +46,8 @@ function getAppRoot(): string {
 
 function getIconPath(): string {
   const candidates = [
+    path.join(getAppRoot(), 'assets', 'moxu.ico'),
+    path.join(process.resourcesPath || '', 'assets', 'moxu.ico'),
     path.join(getAppRoot(), 'assets', 'folio.ico'),
     path.join(process.resourcesPath || '', 'assets', 'folio.ico'),
   ];

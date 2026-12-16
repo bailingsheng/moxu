@@ -14,6 +14,7 @@ import {
 import type { AppLocale, DocStatus, Facets } from '../types';
 import { getModelColor, STATUS_META } from '../utils';
 import { t } from '../i18n';
+import moxuIcon from '../assets/moxu-icon.png';
 
 export type NavView = 'timeline' | 'documents' | 'final';
 
@@ -62,10 +63,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <aside className="sidebar">
       <div className="sidebar-header app-drag">
         <div className="brand" title="墨序 · Moxu">
-          <span className="brand-mark">
-            <Layers size={13} strokeWidth={2.2} />
-            <span className="brand-dot" />
-          </span>
+          <img src={moxuIcon} alt="墨序" className="brand-icon-img" />
           <span>{t(locale, 'brand')}</span>
         </div>
         <button
