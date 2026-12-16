@@ -21,6 +21,13 @@ export function getRawVersionUrl(verId: string): string {
   return `/api/versions/${encodeURIComponent(verId)}/raw`;
 }
 
+export function getVersionPdfUrl(verId: string): string {
+  if (isElectronApp()) {
+    return `folio://pdf/${encodeURIComponent(verId)}`;
+  }
+  return `/api/versions/${encodeURIComponent(verId)}/pdf`;
+}
+
 async function httpRequest<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options);
   if (!res.ok) {
@@ -277,6 +284,12 @@ export const api = {
     return true;
   },
 
+  startDragVersionPdf: (verId: string): boolean => {
+    if (!window.folioDesktop) return false;
+    window.folioDesktop.startDragVersionPdf(verId);
+    return true;
+  },
+
   downloadVersion: async (verId: string): Promise<boolean> => {
     if (window.folioDesktop) {
       const res = await window.folioDesktop.downloadVersion(verId);
@@ -288,12 +301,38 @@ export const api = {
     return true;
   },
 
-  exportVersionPdf: async (
+  downloadVersionPdf: async (verId: string): Promise<boolean> => {
+    if (window.folioDesktop) {
+      const res = await window.folioDesktop.downloadVersionPdf(verId);
+      return res.saved;
+    }
+    const a = document.createElement('a');
+    a.href = `/api/versions/${encodeURIComponent(verId)}/pdf?download=1`;
+    a.click();
+    return true;
+  },
+
+  generateVersionPdf: async (
     verId: string,
     renderedHtmlSnapshot?: string
-  ): Promise<{ saved: boolean; path?: string; fileName?: string; engineLabel?: string }> => {
-    if (!window.folioDesktop) throw new Error('仅独立桌面端支持一键导出 PDF');
-    return window.folioDesktop.exportVersionPdf(verId, renderedHtmlSnapshot);
+  ): Promise<{ version: VersionItem; engineLabel: string }> => {
+    if (!window.folioDesktop) throw new Error('仅独立桌面端支持生成 PDF');
+    return window.folioDesktop.generateVersionPdf(verId, renderedHtmlSnapshot);
+  },
+
+  removeVersionPdf: async (verId: string): Promise<VersionItem> => {
+    if (!window.folioDesktop) throw new Error('仅独立桌面端支持移除 PDF');
+    return window.folioDesktop.removeVersionPdf(verId);
+  },
+
+  copyVersionPdfToClipboard: async (verId: string): Promise<{ ok: boolean; fileName: string }> => {
+    if (!window.folioDesktop) throw new Error('仅独立桌面端支持复制 PDF 文件');
+    return window.folioDesktop.copyVersionPdfToClipboard(verId);
+  },
+
+  openVersionPdfExternally: async (verId: string): Promise<{ ok: boolean; path: string }> => {
+    if (!window.folioDesktop) throw new Error('仅独立桌面端支持用本地软件打开 PDF');
+    return window.folioDesktop.openVersionPdfExternally(verId);
   },
 
   getSettings: async (): Promise<AppSettings | null> => {

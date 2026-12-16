@@ -102,3 +102,48 @@ test('supports Chinese substring search, fallback on version deletion, and stand
     cleanup();
   }
 });
+
+test('attaches and removes optional PDF deliverable on an individual version without affecting other versions', () => {
+  const { store, cleanup } = createTempDb();
+  try {
+    const { docId, verId: v1Id } = store.createDocumentWithVersion({
+      title: '核工程实验报告',
+      aiModel: 'Antigravity',
+      fileExt: '.docx',
+      fileName: '核工程实验报告.docx',
+      contentText: 'v1 content',
+    });
+    const v2 = store.addVersionToDocument({
+      documentId: docId,
+      parentVersionId: v1Id,
+      aiModel: 'Antigravity',
+      fileExt: '.docx',
+      fileName: '核工程实验报告.docx',
+      contentText: 'v2 content',
+    });
+
+    assert.equal(v2.pdf_blob_hash ?? null, null);
+    assert.equal(v2.pdf_size ?? 0, 0);
+
+    const fakePdf = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'utf8');
+    const attached = store.attachPdfToVersion(v2.id, fakePdf);
+    assert.ok(attached?.pdf_blob_hash);
+    assert.equal(attached?.pdf_size, fakePdf.length);
+
+    // v1 must remain completely clean without a PDF attachment
+    const detail = store.getDocumentWithVersions(docId)!;
+    const v1After = detail.versions.find((v) => v.id === v1Id)!;
+    const v2After = detail.versions.find((v) => v.id === v2.id)!;
+    assert.equal(v1After.pdf_blob_hash ?? null, null);
+    assert.equal(v2After.pdf_blob_hash, attached?.pdf_blob_hash);
+    assert.deepEqual(store.readBlob(v2After.pdf_blob_hash!), fakePdf);
+
+    // Removing attached PDF keeps the version intact
+    const detached = store.removePdfFromVersion(v2.id)!;
+    assert.equal(detached.pdf_blob_hash ?? null, null);
+    assert.equal(detached.pdf_size ?? 0, 0);
+    assert.equal(store.getDocumentWithVersions(docId)!.versions.length, 2);
+  } finally {
+    cleanup();
+  }
+});

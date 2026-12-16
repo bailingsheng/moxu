@@ -69,6 +69,7 @@ export function App() {
   const [showVersionRail, setShowVersionRail] = useState(true);
   const [diffMode, setDiffMode] = useState(false);
   const [graphMode, setGraphMode] = useState(false);
+  const [previewFormat, setPreviewFormat] = useState<'source' | 'pdf'>('source');
   const [diffLeftId, setDiffLeftId] = useState('');
   const [diffRightId, setDiffRightId] = useState('');
 
@@ -96,6 +97,13 @@ export function App() {
     dragCounterRef.current = 0;
     setIsDraggingGlobal(false);
     api.startDragVersion(verId);
+  }, []);
+
+  const handleStartDragOutPdf = useCallback((verId: string) => {
+    dragOutGuardUntilRef.current = Date.now() + 1800;
+    dragCounterRef.current = 0;
+    setIsDraggingGlobal(false);
+    api.startDragVersionPdf(verId);
   }, []);
 
   const isElectron = isElectronApp();
@@ -177,6 +185,7 @@ export function App() {
         detail.versions[detail.versions.length - 1]?.id ||
         null;
       setSelectedVersionId(targetVer);
+      setPreviewFormat('source');
     } catch {
       setActiveDoc(null);
     }
@@ -231,6 +240,11 @@ export function App() {
           setActiveDoc(null);
           setSelectedDocId(null);
           setSelectedVersionId(null);
+        } else if (data.source === 'pdf_generated' || data.source === 'pdf_removed') {
+          api
+            .getDocument(selectedDocIdRef.current)
+            .then((detail) => setActiveDoc(detail))
+            .catch(() => {});
         } else {
           loadDocument(selectedDocIdRef.current, data.versionId).catch(() => {});
         }
@@ -631,9 +645,17 @@ export function App() {
                   versions={activeDoc.versions}
                   currentVersionId={activeDoc.current_version_id}
                   selectedVersionId={activeVersion.id}
+                  previewFormat={previewFormat}
                   onSelectVersion={(verId) => {
                     setSelectedVersionId(verId);
+                    setPreviewFormat('source');
                     if (diffMode) setDiffRightId(verId);
+                  }}
+                  onSelectVersionPdf={(verId) => {
+                    setSelectedVersionId(verId);
+                    setDiffMode(false);
+                    setGraphMode(false);
+                    setPreviewFormat('pdf');
                   }}
                   onOpenVersionExternally={async (ver) => {
                     try {
@@ -643,7 +665,23 @@ export function App() {
                       showToast(err instanceof Error ? err.message : '打开失败');
                     }
                   }}
+                  onOpenVersionPdfExternally={async (verId) => {
+                    try {
+                      await api.openVersionPdfExternally(verId);
+                    } catch (err: unknown) {
+                      showToast(err instanceof Error ? err.message : '打开 PDF 失败');
+                    }
+                  }}
+                  onCopyVersionPdf={async (verId) => {
+                    try {
+                      await api.copyVersionPdfToClipboard(verId);
+                      showToast('已复制 PDF 文件，切到微信按 Ctrl+V 即可直接发送');
+                    } catch (err: unknown) {
+                      showToast(err instanceof Error ? err.message : '复制 PDF 失败');
+                    }
+                  }}
                   onDragOutVersion={handleStartDragOut}
+                  onDragOutVersionPdf={handleStartDragOutPdf}
                   onSetCurrentVersion={async (verId) => {
                     const updated = await api.updateDocument(activeDoc.id, { current_version_id: verId });
                     setActiveDoc(updated);
@@ -691,6 +729,8 @@ export function App() {
                 <PreviewPane
                   version={activeVersion}
                   parentVersion={parentVersion}
+                  previewFormat={previewFormat}
+                  onChangePreviewFormat={setPreviewFormat}
                   onBranchFrom={() => {
                     setCaptureContext({
                       targetDocId: activeDoc.id,
@@ -700,6 +740,17 @@ export function App() {
                     setCaptureOpen(true);
                   }}
                   onDragOutVersion={handleStartDragOut}
+                  onDragOutVersionPdf={handleStartDragOutPdf}
+                  onVersionPdfChanged={(updatedVer) => {
+                    setActiveDoc((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            versions: prev.versions.map((v) => (v.id === updatedVer.id ? updatedVer : v)),
+                          }
+                        : prev
+                    );
+                  }}
                   onSaveNewVersionFromEdit={async ({ contentText, aiModel, note, setAsCurrent }) => {
                     const created = await api.addVersionText(activeDoc.id, {
                       parentVersionId: activeVersion.id,

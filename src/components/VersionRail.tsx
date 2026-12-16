@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { GitBranch, Star } from 'lucide-react';
+import { Copy, ExternalLink, GitBranch, GripVertical, Star } from 'lucide-react';
 import type { VersionItem } from '../types';
 import { isElectronApp } from '../api';
 import {
   buildVersionTreeOrder,
+  formatBytes,
   formatDateTime,
   getModelColor,
   stripMarkdownPreview,
@@ -13,9 +14,14 @@ interface VersionRailProps {
   versions: VersionItem[];
   currentVersionId: string | null;
   selectedVersionId: string | null;
+  previewFormat?: 'source' | 'pdf';
   onSelectVersion: (id: string) => void;
+  onSelectVersionPdf?: (id: string) => void;
   onOpenVersionExternally?: (ver: VersionItem) => void;
+  onOpenVersionPdfExternally?: (verId: string) => void;
+  onCopyVersionPdf?: (verId: string) => void;
   onDragOutVersion?: (verId: string) => void;
+  onDragOutVersionPdf?: (verId: string) => void;
   onSetCurrentVersion: (id: string) => void;
 }
 
@@ -23,9 +29,14 @@ export const VersionRail: React.FC<VersionRailProps> = ({
   versions,
   currentVersionId,
   selectedVersionId,
+  previewFormat = 'source',
   onSelectVersion,
+  onSelectVersionPdf,
   onOpenVersionExternally,
+  onOpenVersionPdfExternally,
+  onCopyVersionPdf,
   onDragOutVersion,
+  onDragOutVersionPdf,
   onSetCurrentVersion,
 }) => {
   const [orderMode, setOrderMode] = useState<'tree' | 'time'>('tree');
@@ -147,6 +158,58 @@ export const VersionRail: React.FC<VersionRailProps> = ({
                   </div>
 
                   {previewNote && <div className="version-node-note">{previewNote}</div>}
+
+                  {Boolean(v.pdf_blob_hash) && (
+                    <div
+                      className={`version-pdf-strip ${isSelected && previewFormat === 'pdf' ? 'active' : ''}`}
+                      draggable={desktop}
+                      onDragStart={(e) => {
+                        e.stopPropagation();
+                        if (!desktop || !onDragOutVersionPdf) return;
+                        e.preventDefault();
+                        onDragOutVersionPdf(v.id);
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectVersionPdf?.(v.id);
+                      }}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        if (desktop) onOpenVersionPdfExternally?.(v.id);
+                      }}
+                      title={
+                        desktop
+                          ? '单击预览 PDF · 双击打开打印 · 按住拖出直发微信'
+                          : '单击预览已生成的 PDF'
+                      }
+                    >
+                      <span className="version-pdf-label">
+                        <GripVertical size={10.5} className="version-pdf-grip" />
+                        <span>PDF</span>
+                        {v.pdf_size ? <span className="version-pdf-size">· {formatBytes(v.pdf_size)}</span> : null}
+                      </span>
+                      {desktop && (
+                        <span className="version-pdf-actions" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            className="tiny-icon-btn"
+                            onClick={() => onCopyVersionPdf?.(v.id)}
+                            title="复制 PDF 文件（切微信 Ctrl+V 直接发送）"
+                          >
+                            <Copy size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            className="tiny-icon-btn"
+                            onClick={() => onOpenVersionPdfExternally?.(v.id)}
+                            title="用本地 PDF 软件打开 / 打印"
+                          >
+                            <ExternalLink size={11} />
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             );

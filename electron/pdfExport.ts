@@ -351,3 +351,44 @@ export async function exportDocumentToPdf(input: PdfExportInput): Promise<PdfExp
   await renderHtmlToPdfViaChromium(bodyHtml, input.fileName || '墨序导出', input.outputPdfPath, input.cssHref || '');
   return { engine: 'chromium', engineLabel: '内置打印排版引擎' };
 }
+
+/**
+ * Copies a local file to the OS file clipboard (CF_HDROP on Windows, POSIX file on macOS)
+ * so the user can press Ctrl+V directly inside WeChat, QQ, Explorer, or email clients
+ * without ever saving a copy to the Desktop.
+ */
+export async function copyFileToSystemClipboard(filePath: string): Promise<void> {
+  if (process.platform === 'win32') {
+    const script = `
+$ErrorActionPreference = 'Stop'
+$p = $env:MOXU_CLIP_FILE
+if (-not (Test-Path -LiteralPath $p)) { throw 'File not found' }
+Add-Type -AssemblyName System.Windows.Forms
+$col = New-Object System.Collections.Specialized.StringCollection
+[void]$col.Add($p)
+[System.Windows.Forms.Clipboard]::SetFileDropList($col)
+`;
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    await execFileAsync(
+      'powershell.exe',
+      ['-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+      {
+        timeout: 12000,
+        windowsHide: true,
+        env: { ...process.env, MOXU_CLIP_FILE: filePath },
+      }
+    );
+    return;
+  }
+
+  if (process.platform === 'darwin') {
+    await execFileAsync(
+      'osascript',
+      ['-e', `set the clipboard to POSIX file ${JSON.stringify(filePath)}`],
+      { timeout: 10000 }
+    );
+    return;
+  }
+
+  throw new Error('当前系统暂不支持复制文件到剪贴板，请使用拖出或另存为');
+}

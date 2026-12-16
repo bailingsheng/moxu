@@ -18,7 +18,7 @@ import {
   GripVertical,
 } from 'lucide-react';
 import type { VersionItem } from '../types';
-import { api, getRawVersionUrl, isElectronApp } from '../api';
+import { api, getRawVersionUrl, getVersionPdfUrl, isElectronApp } from '../api';
 import { renderMarkdownWithMath, renderRichHtmlWithMath } from '../mathRender';
 import {
   formatBytes,
@@ -33,8 +33,12 @@ import {
 interface PreviewPaneProps {
   version: VersionItem;
   parentVersion: VersionItem | null;
+  previewFormat?: 'source' | 'pdf';
+  onChangePreviewFormat?: (fmt: 'source' | 'pdf') => void;
   onBranchFrom: () => void;
   onDragOutVersion?: (verId: string) => void;
+  onDragOutVersionPdf?: (verId: string) => void;
+  onVersionPdfChanged?: (updated: VersionItem) => void;
   onSaveNewVersionFromEdit: (payload: {
     contentText: string;
     aiModel: string;
@@ -49,8 +53,12 @@ interface PreviewPaneProps {
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
   version,
   parentVersion,
+  previewFormat = 'source',
+  onChangePreviewFormat,
   onBranchFrom,
   onDragOutVersion,
+  onDragOutVersionPdf,
+  onVersionPdfChanged,
   onSaveNewVersionFromEdit,
   onUpdateMeta,
   onDeleteVersion,
@@ -99,6 +107,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const isDocx = isDocxExt(version.file_ext);
   const isMd = isMarkdownExt(version.file_ext) || (!version.is_binary && !version.file_ext);
   const hasRichHtml = Boolean(version.rendered_html);
+  const hasAttachedPdf = Boolean(version.pdf_blob_hash) && !isPdf;
+  const viewingAttachedPdf = hasAttachedPdf && previewFormat === 'pdf';
   const canEditText = !isImg && !isPdf && !isDocx && !version.is_binary;
 
   const renderedHtml = useMemo(() => {
@@ -176,125 +186,242 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             </span>
           )}
 
-          <span
-            className={isElectronApp() ? 'drag-file-chip' : undefined}
-            draggable={isElectronApp()}
-            onDragStart={(e) => {
-              if (!isElectronApp() || !onDragOutVersion) return;
-              e.preventDefault();
-              onDragOutVersion(version.id);
-            }}
-            style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: 11.5,
-              color: 'var(--text-muted)',
-            }}
-            title={
-              isElectronApp()
-                ? `按住直接将 ${version.file_name || '此文件'} 拖到微信 / 邮箱 / 网页提交框`
-                : version.file_name || undefined
-            }
-          >
-            {isElectronApp() && <GripVertical size={11} style={{ opacity: 0.55 }} />}
-            {version.file_ext || '.md'} · {formatBytes(version.file_size)}
-          </span>
+          {hasAttachedPdf ? (
+            <div className="format-switch-group">
+              <button
+                type="button"
+                className={`format-switch-btn ${!viewingAttachedPdf ? 'active' : ''}`}
+                draggable={isElectronApp()}
+                onDragStart={(e) => {
+                  if (!isElectronApp() || !onDragOutVersion) return;
+                  e.preventDefault();
+                  onDragOutVersion(version.id);
+                }}
+                onClick={() => onChangePreviewFormat?.('source')}
+                title={
+                  isElectronApp()
+                    ? `单击查看原文件 · 按住拖出 ${version.file_name || '原文件'}`
+                    : '查看原文件'
+                }
+              >
+                {isElectronApp() && <GripVertical size={10.5} style={{ opacity: 0.5 }} />}
+                {version.file_ext || '.md'} · {formatBytes(version.file_size)}
+              </button>
+              <button
+                type="button"
+                className={`format-switch-btn ${viewingAttachedPdf ? 'active' : ''}`}
+                draggable={isElectronApp()}
+                onDragStart={(e) => {
+                  if (!isElectronApp() || !onDragOutVersionPdf) return;
+                  e.preventDefault();
+                  onDragOutVersionPdf(version.id);
+                }}
+                onClick={() => onChangePreviewFormat?.('pdf')}
+                title={
+                  isElectronApp()
+                    ? '单击核对 PDF 分页 · 按住直接拖进微信/打印店/网页'
+                    : '预览已生成的 PDF'
+                }
+              >
+                {isElectronApp() && <GripVertical size={10.5} style={{ opacity: 0.5 }} />}
+                PDF · {formatBytes(version.pdf_size || 0)}
+              </button>
+            </div>
+          ) : (
+            <span
+              className={isElectronApp() ? 'drag-file-chip' : undefined}
+              draggable={isElectronApp()}
+              onDragStart={(e) => {
+                if (!isElectronApp() || !onDragOutVersion) return;
+                e.preventDefault();
+                onDragOutVersion(version.id);
+              }}
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: 11.5,
+                color: 'var(--text-muted)',
+              }}
+              title={
+                isElectronApp()
+                  ? `按住直接将 ${version.file_name || '此文件'} 拖到微信 / 邮箱 / 网页提交框`
+                  : version.file_name || undefined
+              }
+            >
+              {isElectronApp() && <GripVertical size={11} style={{ opacity: 0.55 }} />}
+              {version.file_ext || '.md'} · {formatBytes(version.file_size)}
+            </span>
+          )}
         </div>
 
         <div className="version-meta-right">
+          {viewingAttachedPdf ? (
+            <>
+              {isElectronApp() && (
+                <>
+                  <button
+                    className="btn-outline"
+                    style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
+                    onClick={async () => {
+                      try {
+                        await api.copyVersionPdfToClipboard(version.id);
+                        onToast('已复制 PDF 文件，切到微信按 Ctrl+V 即可直接发送');
+                      } catch (err: unknown) {
+                        onToast(err instanceof Error ? err.message : '复制 PDF 失败');
+                      }
+                    }}
+                    title="复制 PDF 文件到系统剪贴板，切微信按 Ctrl+V 直接发送（零桌面中转）"
+                  >
+                    <Copy size={12.5} />
+                    复制 PDF
+                  </button>
+                  <button
+                    className="btn-outline"
+                    style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
+                    onClick={async () => {
+                      try {
+                        await api.openVersionPdfExternally(version.id);
+                      } catch (err: unknown) {
+                        onToast(err instanceof Error ? err.message : '打开 PDF 失败');
+                      }
+                    }}
+                    title="用系统默认 PDF 软件打开（可直接 Ctrl+P 打印）"
+                  >
+                    <ExternalLink size={12.5} />
+                    打开打印
+                  </button>
+                </>
+              )}
 
-          {(isMd || hasRichHtml) && !editingContent && (
-            <button
-              className={`btn-icon ${rawMode ? 'active' : ''}`}
-              onClick={() => setRawMode((v) => !v)}
-              title={rawMode ? '切换渲染预览' : '查看源码 / 纯文本'}
-            >
-              {rawMode ? <Eye size={14} /> : <Code2 size={14} />}
-            </button>
+              <button
+                className="btn-icon"
+                onClick={async () => {
+                  const ok = await api.downloadVersionPdf(version.id);
+                  if (ok) onToast('已另存 PDF 文件');
+                }}
+                title="另存 PDF 副本到指定文件夹"
+              >
+                <Download size={14} />
+              </button>
+
+              {isElectronApp() && (
+                <button
+                  className="btn-icon danger"
+                  onClick={async () => {
+                    if (!window.confirm(`移除 ${version.version_label} 附属的 PDF 文件？（原文件不受影响）`)) {
+                      return;
+                    }
+                    try {
+                      const updated = await api.removeVersionPdf(version.id);
+                      onChangePreviewFormat?.('source');
+                      onVersionPdfChanged?.(updated);
+                      onToast('已移除该版本的 PDF 附属件');
+                    } catch (err: unknown) {
+                      onToast(err instanceof Error ? err.message : '移除 PDF 失败');
+                    }
+                  }}
+                  title="仅移除此版本的 PDF 附属件（保留原文件）"
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              {(isMd || hasRichHtml) && !editingContent && (
+                <button
+                  className={`btn-icon ${rawMode ? 'active' : ''}`}
+                  onClick={() => setRawMode((v) => !v)}
+                  title={rawMode ? '切换渲染预览' : '查看源码 / 纯文本'}
+                >
+                  {rawMode ? <Eye size={14} /> : <Code2 size={14} />}
+                </button>
+              )}
+
+              {canEditText && !editingContent && (
+                <button className="btn-icon" onClick={startInlineEdit} title="基于此版本直接编辑并存为新版">
+                  <Edit3 size={14} />
+                </button>
+              )}
+
+              <button className="btn-icon" onClick={onBranchFrom} title={`从 ${version.version_label} 分叉新建版本`}>
+                <GitBranch size={14} />
+              </button>
+
+              <button
+                className={`btn-icon ${editingMeta ? 'active' : ''}`}
+                onClick={() => (editingMeta ? setEditingMeta(false) : startEditMeta())}
+                title="编辑该版本的模型/备注/提示词"
+              >
+                <SlidersHorizontal size={14} />
+              </button>
+
+              {isElectronApp() && !isPdf && !isImg && !hasAttachedPdf && (
+                <button
+                  className="btn-outline"
+                  style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
+                  disabled={exportingPdf}
+                  onClick={async () => {
+                    setExportingPdf(true);
+                    try {
+                      const res = await api.generateVersionPdf(version.id, renderedHtml || undefined);
+                      onVersionPdfChanged?.(res.version);
+                      onChangePreviewFormat?.('pdf');
+                      onToast(`已生成 PDF（${res.engineLabel}），可直接拖出或复制发微信`);
+                    } catch (err: unknown) {
+                      onToast(err instanceof Error ? err.message : '生成 PDF 失败');
+                    } finally {
+                      setExportingPdf(false);
+                    }
+                  }}
+                  title="静默转为原排版 PDF 并保存在当前版本（不落桌面，可直接拖出或复制发送）"
+                >
+                  <FileDown size={12.5} />
+                  {exportingPdf ? '生成中...' : '生成 PDF'}
+                </button>
+              )}
+
+              {isElectronApp() && (
+                <button
+                  className="btn-outline"
+                  style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
+                  onClick={async () => {
+                    try {
+                      await api.openVersionExternally(version.id, true);
+                      setLiveTracking(true);
+                      onToast('已用本地程序打开，保存 (Ctrl+S) 后将自动存为新版本');
+                    } catch (err: unknown) {
+                      onToast(err instanceof Error ? err.message : '打开失败');
+                    }
+                  }}
+                  title="直接用电脑默认软件打开原文件，改完 Ctrl+S 保存自动沉淀为新版本"
+                >
+                  <ExternalLink size={12.5} />
+                  {openBtnLabel}
+                </button>
+              )}
+
+              {version.content_text && (
+                <button className="btn-icon" onClick={handleCopy} title="复制正文">
+                  {copied ? <Check size={14} style={{ color: '#10b981' }} /> : <Copy size={14} />}
+                </button>
+              )}
+
+              <button
+                className="btn-icon"
+                onClick={async () => {
+                  const ok = await api.downloadVersion(version.id);
+                  if (ok) onToast('已保存原文件');
+                }}
+                title="另存为该版本原文件"
+              >
+                <Download size={14} />
+              </button>
+
+              <button className="btn-icon danger" onClick={onDeleteVersion} title="删除此版本">
+                <Trash2 size={14} />
+              </button>
+            </>
           )}
-
-          {canEditText && !editingContent && (
-            <button className="btn-icon" onClick={startInlineEdit} title="基于此版本直接编辑并存为新版">
-              <Edit3 size={14} />
-            </button>
-          )}
-
-          <button className="btn-icon" onClick={onBranchFrom} title={`从 ${version.version_label} 分叉新建版本`}>
-            <GitBranch size={14} />
-          </button>
-
-          <button
-            className={`btn-icon ${editingMeta ? 'active' : ''}`}
-            onClick={() => (editingMeta ? setEditingMeta(false) : startEditMeta())}
-            title="编辑该版本的模型/备注/提示词"
-          >
-            <SlidersHorizontal size={14} />
-          </button>
-
-          {isElectronApp() && !isPdf && !isImg && (
-            <button
-              className="btn-outline"
-              style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-              disabled={exportingPdf}
-              onClick={async () => {
-                setExportingPdf(true);
-                try {
-                  const res = await api.exportVersionPdf(version.id, renderedHtml || undefined);
-                  if (res.saved) {
-                    onToast(`已导出 PDF（${res.engineLabel || '完成'}）：${res.fileName || ''}`);
-                  }
-                } catch (err: unknown) {
-                  onToast(err instanceof Error ? err.message : '导出 PDF 失败');
-                } finally {
-                  setExportingPdf(false);
-                }
-              }}
-              title="一键转为原排版 PDF 并定位文件，方便直接打印或复印"
-            >
-              <FileDown size={12.5} />
-              {exportingPdf ? '转换中...' : '导出 PDF'}
-            </button>
-          )}
-
-          {isElectronApp() && (
-            <button
-              className="btn-outline"
-              style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-              onClick={async () => {
-                try {
-                  await api.openVersionExternally(version.id, true);
-                  setLiveTracking(true);
-                  onToast('已用本地程序打开，保存 (Ctrl+S) 后将自动存为新版本');
-                } catch (err: unknown) {
-                  onToast(err instanceof Error ? err.message : '打开失败');
-                }
-              }}
-              title="直接用电脑默认软件打开原文件，改完 Ctrl+S 保存自动沉淀为新版本"
-            >
-              <ExternalLink size={12.5} />
-              {openBtnLabel}
-            </button>
-          )}
-
-          {version.content_text && (
-            <button className="btn-icon" onClick={handleCopy} title="复制正文">
-              {copied ? <Check size={14} style={{ color: '#10b981' }} /> : <Copy size={14} />}
-            </button>
-          )}
-
-          <button
-            className="btn-icon"
-            onClick={async () => {
-              const ok = await api.downloadVersion(version.id);
-              if (ok) onToast('已保存原文件');
-            }}
-            title="另存为该版本原文件"
-          >
-            <Download size={14} />
-          </button>
-
-          <button className="btn-icon danger" onClick={onDeleteVersion} title="删除此版本">
-            <Trash2 size={14} />
-          </button>
         </div>
       </div>
 
@@ -364,7 +491,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             </div>
           )}
 
-          {!editingMeta && (version.note || version.prompt) && (
+          {!editingMeta && !viewingAttachedPdf && (version.note || version.prompt) && (
             <div className="context-strip">
               <button
                 type="button"
@@ -461,6 +588,12 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 autoFocus
               />
             </div>
+          ) : viewingAttachedPdf ? (
+            <iframe
+              className="pdf-frame"
+              src={getVersionPdfUrl(version.id)}
+              title={`${version.file_name || version.version_label} (PDF)`}
+            />
           ) : isImg ? (
             <div className="image-stage">
               <img src={getRawVersionUrl(version.id)} alt={version.file_name} />

@@ -49,7 +49,7 @@ export interface AddVersionInput {
   versionLabelOverride?: string | null;
 }
 
-const CURRENT_SCHEMA_VERSION = 1;
+const CURRENT_SCHEMA_VERSION = 2;
 
 export function newId(prefix = ''): string {
   return `${prefix}${crypto.randomBytes(8).toString('hex')}`;
@@ -117,6 +117,8 @@ export class WorkbenchDatabase {
         mime_type TEXT NOT NULL DEFAULT 'text/markdown; charset=utf-8',
         file_size INTEGER NOT NULL DEFAULT 0,
         blob_hash TEXT NOT NULL,
+        pdf_blob_hash TEXT,
+        pdf_size INTEGER NOT NULL DEFAULT 0,
         is_binary INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
@@ -137,6 +139,17 @@ export class WorkbenchDatabase {
       CREATE INDEX IF NOT EXISTS idx_documents_updated ON documents(updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_path);
     `);
+
+    // Safe idempotent column migrations for existing databases
+    const verCols = new Set(
+      (this.db.prepare('PRAGMA table_info(versions)').all() as { name: string }[]).map((c) => c.name)
+    );
+    if (!verCols.has('pdf_blob_hash')) {
+      this.db.exec('ALTER TABLE versions ADD COLUMN pdf_blob_hash TEXT;');
+    }
+    if (!verCols.has('pdf_size')) {
+      this.db.exec('ALTER TABLE versions ADD COLUMN pdf_size INTEGER NOT NULL DEFAULT 0;');
+    }
 
     const row = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as
       | { value: string }
@@ -516,6 +529,25 @@ export class WorkbenchDatabase {
       .prepare('UPDATE versions SET ai_model = ?, prompt = ?, note = ?, version_label = ? WHERE id = ?')
       .run(aiModel, prompt, note, versionLabel, verId);
 
+    return this.getVersionById(verId);
+  }
+
+  attachPdfToVersion(verId: string, pdfBuffer: Buffer): VersionItem | null {
+    const existing = this.getVersionById(verId);
+    if (!existing) return null;
+    const pdfHash = this.saveBlob(pdfBuffer);
+    this.db
+      .prepare('UPDATE versions SET pdf_blob_hash = ?, pdf_size = ? WHERE id = ?')
+      .run(pdfHash, pdfBuffer.length, verId);
+    return this.getVersionById(verId);
+  }
+
+  removePdfFromVersion(verId: string): VersionItem | null {
+    const existing = this.getVersionById(verId);
+    if (!existing) return null;
+    this.db
+      .prepare('UPDATE versions SET pdf_blob_hash = NULL, pdf_size = 0 WHERE id = ?')
+      .run(verId);
     return this.getVersionById(verId);
   }
 

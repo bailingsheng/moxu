@@ -72,6 +72,14 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_path);
 `);
 
+const verCols = new Set(db.prepare('PRAGMA table_info(versions)').all().map((c) => c.name));
+if (!verCols.has('pdf_blob_hash')) {
+  db.exec('ALTER TABLE versions ADD COLUMN pdf_blob_hash TEXT;');
+}
+if (!verCols.has('pdf_size')) {
+  db.exec('ALTER TABLE versions ADD COLUMN pdf_size INTEGER NOT NULL DEFAULT 0;');
+}
+
 export function newId(prefix = '') {
   return `${prefix}${crypto.randomBytes(8).toString('hex')}`;
 }

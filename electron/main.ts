@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import {
   app,
@@ -17,7 +19,7 @@ import {
 import type { DesktopEvent, ListFilterParams, SerializedUploadFile } from '../shared/types.js';
 import { WorkbenchDatabase, sanitizeFileName } from './database.js';
 import { parseFileBuffer } from './parser.js';
-import { exportDocumentToPdf } from './pdfExport.js';
+import { copyFileToSystemClipboard, exportDocumentToPdf } from './pdfExport.js';
 import { SettingsStore } from './settings.js';
 import { FolderWatcherService } from './watcher.js';
 
@@ -426,6 +428,45 @@ function registerIpcHandlers(): void {
     return { ok: true, editPath, tracking };
   });
 
+  const buildDragIcon = () => {
+    const iconPath = getIconPath();
+    let dragIcon = fs.existsSync(iconPath)
+      ? nativeImage.createFromPath(iconPath).resize({ width: 32, height: 32 })
+      : nativeImage.createEmpty();
+    if (dragIcon.isEmpty()) {
+      dragIcon = nativeImage.createFromDataURL(
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+      );
+    }
+    return dragIcon;
+  };
+
+  const buildVersionPdfFileName = (ver: { file_name: string; document_title: string; version_label: string }) => {
+    const rawBase = ver.file_name
+      ? path.basename(ver.file_name, path.extname(ver.file_name))
+      : ver.document_title || '未命名文档';
+    const cleanBase = sanitizeFileName(rawBase);
+    const hasVerSuffix = cleanBase.toLowerCase().endsWith(`_${(ver.version_label || '').toLowerCase()}`);
+    return `${hasVerSuffix ? cleanBase : `${cleanBase}_${ver.version_label}`}.pdf`;
+  };
+
+  const ensureCachedVersionPdf = (verId: string) => {
+    const ver = dbStore.getVersionById(verId);
+    if (!ver) throw new Error('版本不存在');
+    if (!ver.pdf_blob_hash) throw new Error('该版本尚未生成 PDF');
+    const pdfBlob = dbStore.readBlob(ver.pdf_blob_hash);
+    if (!pdfBlob) throw new Error('PDF 快照文件丢失');
+
+    const cacheDir = path.join(dbStore.dataDir, 'drag-out', `${ver.id}_pdf`);
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const pdfFileName = buildVersionPdfFileName(ver);
+    const pdfPath = path.join(cacheDir, pdfFileName);
+    if (!fs.existsSync(pdfPath) || fs.statSync(pdfPath).size !== pdfBlob.length) {
+      fs.writeFileSync(pdfPath, pdfBlob);
+    }
+    return { ver, pdfPath, pdfFileName, pdfBlob };
+  };
+
   // Synchronous native file Drag-Out (drag any version straight to WeChat / Email / Browser / Desktop!)
   ipcMain.on('desktop:startDrag', (event, verId: string) => {
     try {
@@ -446,23 +487,25 @@ function registerIpcHandlers(): void {
         fs.writeFileSync(targetPath, blob);
       }
 
-      const iconPath = getIconPath();
-      let dragIcon = fs.existsSync(iconPath)
-        ? nativeImage.createFromPath(iconPath).resize({ width: 32, height: 32 })
-        : nativeImage.createEmpty();
-      if (dragIcon.isEmpty()) {
-        // Minimal 1x1 fallback PNG so Windows startDrag never fails on missing icon
-        dragIcon = nativeImage.createFromDataURL(
-          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
-        );
-      }
-
       event.sender.startDrag({
         file: targetPath,
-        icon: dragIcon,
+        icon: buildDragIcon(),
       });
     } catch (err) {
       console.error('[DragOut] startDrag error:', err);
+    }
+  });
+
+  // Synchronous native Drag-Out for a version's attached PDF deliverable
+  ipcMain.on('desktop:startDragPdf', (event, verId: string) => {
+    try {
+      const { pdfPath } = ensureCachedVersionPdf(verId);
+      event.sender.startDrag({
+        file: pdfPath,
+        icon: buildDragIcon(),
+      });
+    } catch (err) {
+      console.error('[DragOut] startDragPdf error:', err);
     }
   });
 
@@ -482,25 +525,25 @@ function registerIpcHandlers(): void {
     return { saved: true, path: res.filePath };
   });
 
-  ipcMain.handle('desktop:exportVersionPdf', async (_e, verId: string, renderedHtmlSnapshot?: string) => {
+  ipcMain.handle('desktop:downloadVersionPdf', async (_e, verId: string) => {
+    const { pdfFileName, pdfBlob } = ensureCachedVersionPdf(verId);
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      title: '另存为 PDF',
+      defaultPath: path.join(app.getPath('desktop'), pdfFileName),
+      filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+    });
+    if (res.canceled || !res.filePath) return { saved: false };
+    fs.writeFileSync(res.filePath, pdfBlob);
+    shell.showItemInFolder(res.filePath);
+    return { saved: true, path: res.filePath };
+  });
+
+  // Silently generate & store PDF inside Moxu attached to this version (zero Desktop clutter!)
+  ipcMain.handle('desktop:generateVersionPdf', async (_e, verId: string, renderedHtmlSnapshot?: string) => {
     const ver = dbStore.getVersionById(verId);
     if (!ver) throw new Error('版本不存在');
     const blob = dbStore.readBlob(ver.blob_hash);
     if (!blob) throw new Error('原始快照文件丢失');
-
-    const rawBase = ver.file_name
-      ? path.basename(ver.file_name, path.extname(ver.file_name))
-      : ver.document_title || '未命名文档';
-    const cleanBase = sanitizeFileName(rawBase);
-    const hasVerSuffix = cleanBase.toLowerCase().endsWith(`_${(ver.version_label || '').toLowerCase()}`);
-    const defaultPdfName = `${hasVerSuffix ? cleanBase : `${cleanBase}_${ver.version_label}`}.pdf`;
-
-    const res = await dialog.showSaveDialog(mainWindow!, {
-      title: '导出为 PDF（可直接打印/复印）',
-      defaultPath: path.join(app.getPath('desktop'), defaultPdfName),
-      filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
-    });
-    if (res.canceled || !res.filePath) return { saved: false };
 
     let cssHref = '';
     try {
@@ -513,23 +556,61 @@ function registerIpcHandlers(): void {
       // ignore
     }
 
-    const result = await exportDocumentToPdf({
-      buffer: blob,
-      fileExt: ver.file_ext || '.md',
-      fileName: ver.file_name || defaultPdfName,
-      renderedHtml: renderedHtmlSnapshot || ver.rendered_html || '',
-      contentText: ver.content_text || '',
-      outputPdfPath: res.filePath,
-      cssHref,
-    });
+    const tmpPdfPath = path.join(os.tmpdir(), `moxu_attached_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.pdf`);
+    try {
+      const result = await exportDocumentToPdf({
+        buffer: blob,
+        fileExt: ver.file_ext || '.md',
+        fileName: ver.file_name || buildVersionPdfFileName(ver),
+        renderedHtml: renderedHtmlSnapshot || ver.rendered_html || '',
+        contentText: ver.content_text || '',
+        outputPdfPath: tmpPdfPath,
+        cssHref,
+      });
 
-    shell.showItemInFolder(res.filePath);
-    return {
-      saved: true,
-      path: res.filePath,
-      fileName: path.basename(res.filePath),
-      engineLabel: result.engineLabel,
-    };
+      const pdfBuffer = fs.readFileSync(tmpPdfPath);
+      const updated = dbStore.attachPdfToVersion(verId, pdfBuffer);
+      if (!updated) throw new Error('保存 PDF 到当前版本失败');
+
+      broadcastEvent({
+        type: 'version_updated',
+        documentId: updated.document_id,
+        versionId: updated.id,
+        source: 'pdf_generated',
+      });
+      return { version: updated, engineLabel: result.engineLabel };
+    } finally {
+      try {
+        if (fs.existsSync(tmpPdfPath)) fs.unlinkSync(tmpPdfPath);
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  ipcMain.handle('desktop:removeVersionPdf', async (_e, verId: string) => {
+    const updated = dbStore.removePdfFromVersion(verId);
+    if (!updated) throw new Error('版本不存在');
+    broadcastEvent({
+      type: 'version_updated',
+      documentId: updated.document_id,
+      versionId: updated.id,
+      source: 'pdf_removed',
+    });
+    return updated;
+  });
+
+  ipcMain.handle('desktop:copyVersionPdf', async (_e, verId: string) => {
+    const { pdfPath, pdfFileName } = ensureCachedVersionPdf(verId);
+    await copyFileToSystemClipboard(pdfPath);
+    return { ok: true, fileName: pdfFileName };
+  });
+
+  ipcMain.handle('desktop:openVersionPdfExternally', async (_e, verId: string) => {
+    const { pdfPath } = ensureCachedVersionPdf(verId);
+    const errMsg = await shell.openPath(pdfPath);
+    if (errMsg) throw new Error(`打开 PDF 失败：${errMsg}`);
+    return { ok: true, path: pdfPath };
   });
 
   ipcMain.handle('settings:get', () => settingsStore.get());
@@ -631,6 +712,20 @@ if (!gotLock) {
             status: 200,
             headers: {
               'Content-Type': ver.mime_type || 'application/octet-stream',
+              'Cache-Control': 'private, max-age=3600',
+            },
+          });
+        }
+        if (url.hostname === 'pdf') {
+          const verId = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+          const ver = dbStore.getVersionById(verId);
+          if (!ver || !ver.pdf_blob_hash) return new Response('Not found', { status: 404 });
+          const buf = dbStore.readBlob(ver.pdf_blob_hash);
+          if (!buf) return new Response('PDF blob missing', { status: 404 });
+          return new Response(new Uint8Array(buf), {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/pdf',
               'Cache-Control': 'private, max-age=3600',
             },
           });

@@ -41,6 +41,8 @@ export interface VersionItem {
   mime_type: string;
   file_size: number;
   blob_hash: string;
+  pdf_blob_hash?: string | null;
+  pdf_size?: number;
   is_binary: number;
   created_at: string;
 }
@@ -237,11 +239,16 @@ export interface FolioDesktopBridge {
   pickFolder: () => Promise<string | null>;
   openVersionExternally: (verId: string, trackEdits: boolean) => Promise<{ ok: boolean; editPath: string; tracking: boolean }>;
   startDragVersion: (verId: string) => void;
+  startDragVersionPdf: (verId: string) => void;
   downloadVersion: (verId: string) => Promise<{ saved: boolean; path?: string }>;
-  exportVersionPdf: (
+  downloadVersionPdf: (verId: string) => Promise<{ saved: boolean; path?: string }>;
+  generateVersionPdf: (
     verId: string,
     renderedHtmlSnapshot?: string
-  ) => Promise<{ saved: boolean; path?: string; fileName?: string; engineLabel?: string }>;
+  ) => Promise<{ version: VersionItem; engineLabel: string }>;
+  removeVersionPdf: (verId: string) => Promise<VersionItem>;
+  copyVersionPdfToClipboard: (verId: string) => Promise<{ ok: boolean; fileName: string }>;
+  openVersionPdfExternally: (verId: string) => Promise<{ ok: boolean; path: string }>;
   getSettings: () => Promise<AppSettings>;
   updateSettings: (patch: Partial<Omit<AppSettings, 'dataDir'>>) => Promise<AppSettings>;
   openDataDir: () => Promise<void>;

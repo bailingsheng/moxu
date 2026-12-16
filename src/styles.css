@@ -2535,3 +2535,117 @@ select {
 .prose-content .moxu-slide-card p:last-child {
   margin-bottom: 0;
 }
+
+/* ==================== ATTACHED VERSION PDF STRIP & FORMAT SWITCHER ==================== */
+.version-pdf-strip {
+  margin-top: 7px;
+  padding: 5px 4px 1px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  cursor: grab;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.version-pdf-strip:active {
+  cursor: grabbing;
+}
+
+.version-pdf-strip:hover {
+  color: var(--text-primary);
+}
+
+.version-pdf-strip.active {
+  color: var(--gold);
+}
+
+.version-pdf-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.version-pdf-grip {
+  opacity: 0.42;
+  flex-shrink: 0;
+  transition: opacity 120ms ease;
+}
+
+.version-pdf-strip:hover .version-pdf-grip,
+.version-pdf-strip.active .version-pdf-grip {
+  opacity: 0.85;
+}
+
+.version-pdf-size {
+  opacity: 0.78;
+}
+
+.version-pdf-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.version-pdf-strip:hover .version-pdf-actions,
+.version-pdf-strip.active .version-pdf-actions {
+  opacity: 1;
+}
+
+.version-pdf-strip .tiny-icon-btn {
+  width: 20px;
+  height: 20px;
+}
+
+.format-switch-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+
+.format-switch-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.format-switch-btn:hover {
+  color: var(--text-primary);
+}
+
+.format-switch-btn.active {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+[data-style="swiss"] .format-switch-group {
+  border-radius: 4px;
+}
+
+[data-style="swiss"] .format-switch-btn {
+  border-radius: 3px;
+}

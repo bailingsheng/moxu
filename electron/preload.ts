@@ -25,9 +25,14 @@ const bridge: FolioDesktopBridge = {
   pickFolder: () => ipcRenderer.invoke('desktop:pickFolder'),
   openVersionExternally: (verId, trackEdits) => ipcRenderer.invoke('desktop:openVersionExternally', verId, trackEdits),
   startDragVersion: (verId) => ipcRenderer.send('desktop:startDrag', verId),
+  startDragVersionPdf: (verId) => ipcRenderer.send('desktop:startDragPdf', verId),
   downloadVersion: (verId) => ipcRenderer.invoke('desktop:downloadVersion', verId),
-  exportVersionPdf: (verId, renderedHtmlSnapshot) =>
-    ipcRenderer.invoke('desktop:exportVersionPdf', verId, renderedHtmlSnapshot),
+  downloadVersionPdf: (verId) => ipcRenderer.invoke('desktop:downloadVersionPdf', verId),
+  generateVersionPdf: (verId, renderedHtmlSnapshot) =>
+    ipcRenderer.invoke('desktop:generateVersionPdf', verId, renderedHtmlSnapshot),
+  removeVersionPdf: (verId) => ipcRenderer.invoke('desktop:removeVersionPdf', verId),
+  copyVersionPdfToClipboard: (verId) => ipcRenderer.invoke('desktop:copyVersionPdf', verId),
+  openVersionPdfExternally: (verId) => ipcRenderer.invoke('desktop:openVersionPdfExternally', verId),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),
   openDataDir: () => ipcRenderer.invoke('desktop:openDataDir'),

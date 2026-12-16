@@ -282,6 +282,27 @@ app.get('/api/versions/:id/raw', (req, res) => {
   res.send(buf);
 });
 
+// Attached PDF deliverable preview / download
+app.get('/api/versions/:id/pdf', (req, res) => {
+  const ver = getVersionById(req.params.id);
+  if (!ver || !ver.pdf_blob_hash) return res.status(404).json({ error: '该版本尚未生成 PDF' });
+  const buf = readBlob(ver.pdf_blob_hash);
+  if (!buf) return res.status(404).json({ error: 'PDF 快照文件丢失' });
+
+  const baseName = ver.file_name
+    ? path.basename(ver.file_name, path.extname(ver.file_name))
+    : ver.document_title || 'document';
+  const pdfName = `${baseName}_${ver.version_label}.pdf`;
+  const encodedName = encodeURIComponent(pdfName);
+  res.setHeader('Content-Type', 'application/pdf');
+  if (req.query.download === '1' || req.query.download === 'true') {
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodedName}`);
+  } else {
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodedName}`);
+  }
+  res.send(buf);
+});
+
 // Clear initial sample documents
 app.post('/api/samples/clear', (_req, res) => {
   const removed = clearSampleDocuments();
