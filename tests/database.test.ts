@@ -147,3 +147,43 @@ test('attaches and removes optional PDF deliverable on an individual version wit
     cleanup();
   }
 });
+
+test('listDocuments orders distinct earlier AI models ahead of the last-modified AI', () => {
+  const { store, cleanup } = createTempDb();
+  try {
+    const { docId, verId: v1 } = store.createDocumentWithVersion({
+      title: '多 AI 协同方案',
+      aiModel: 'ChatGPT',
+      contentText: 'v1',
+      createdAt: '2026-12-15T10:00:00.000Z',
+    });
+    const v2 = store.addVersionToDocument({
+      documentId: docId,
+      parentVersionId: v1,
+      aiModel: 'Claude',
+      contentText: 'v2',
+      createdAt: '2026-12-15T11:00:00.000Z',
+    });
+    store.addVersionToDocument({
+      documentId: docId,
+      parentVersionId: v2.id,
+      aiModel: 'Gemini',
+      contentText: 'v2.1',
+      setAsCurrent: false,
+      createdAt: '2026-12-15T12:00:00.000Z',
+    });
+    store.addVersionToDocument({
+      documentId: docId,
+      parentVersionId: v2.id,
+      aiModel: 'Claude',
+      contentText: 'v3',
+      createdAt: '2026-12-15T13:00:00.000Z',
+    });
+
+    const docs = store.listDocuments();
+    assert.equal(docs.length, 1);
+    assert.deepEqual(docs[0].ai_models, ['ChatGPT', 'Gemini', 'Claude']);
+  } finally {
+    cleanup();
+  }
+});

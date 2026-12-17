@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Search, X, Star, Pin, FileText } from 'lucide-react';
+import { Search, X, Pin, FileText } from 'lucide-react';
 import type { DocumentSummary, TimelineItem } from '../types';
 import type { NavView } from './Sidebar';
 import {
@@ -28,12 +28,18 @@ interface ListColumnProps {
   onSelectTimelineItem: (item: TimelineItem) => void;
 }
 
+function getOrderedAiModels(doc: DocumentSummary): string[] {
+  if (doc.ai_models && doc.ai_models.length > 0) {
+    return doc.ai_models;
+  }
+  const latest = (doc.latest_ai_model || doc.current_ai_model || '未指定').trim() || '未指定';
+  return [latest];
+}
+
 export const ListColumn: React.FC<ListColumnProps> = ({
   view,
   documents,
-  timeline,
   selectedDocId,
-  selectedVersionId,
   searchText,
   onSearchTextChange,
   filterModel,
@@ -43,7 +49,6 @@ export const ListColumn: React.FC<ListColumnProps> = ({
   sampleCount,
   onClearSamples,
   onSelectDocument,
-  onSelectTimelineItem,
 }) => {
   const titleMap: Record<NavView, string> = {
     timeline: '时间流',
@@ -53,22 +58,84 @@ export const ListColumn: React.FC<ListColumnProps> = ({
 
   const hasFilters = Boolean(filterModel || filterStatus || filterCategory);
 
-  const groupedTimeline = useMemo(() => {
-    const groups: { label: string; items: TimelineItem[] }[] = [];
-    for (const item of timeline) {
-      const label = getDateGroupLabel(item.created_at);
+  // Deduplicated chronological document timeline: each document appears once at its latest edit time
+  const groupedTimelineDocs = useMemo(() => {
+    const sorted = [...documents].sort((a, b) => {
+      const ta = new Date(a.latest_created_at || a.updated_at).getTime();
+      const tb = new Date(b.latest_created_at || b.updated_at).getTime();
+      return tb - ta;
+    });
+
+    const groups: { label: string; items: DocumentSummary[] }[] = [];
+    for (const doc of sorted) {
+      const ts = doc.latest_created_at || doc.updated_at;
+      const label = getDateGroupLabel(ts);
       const last = groups[groups.length - 1];
       if (!last || last.label !== label) {
-        groups.push({ label, items: [item] });
+        groups.push({ label, items: [doc] });
       } else {
-        last.items.push(item);
+        last.items.push(doc);
       }
     }
     return groups;
-  }, [timeline]);
+  }, [documents]);
 
-  const countText =
-    view === 'timeline' ? `${timeline.length} 次输出` : `${documents.length} 篇文档`;
+  const countText = `${documents.length} 篇文档`;
+
+  const renderDocCard = (doc: DocumentSummary, mode: 'timeline' | 'list') => {
+    const isActive = selectedDocId === doc.id;
+    const ts = doc.latest_created_at || doc.updated_at;
+    const models = getOrderedAiModels(doc);
+    const lastModel = models[models.length - 1];
+    const fileExt = doc.latest_file_ext || doc.current_file_ext || '';
+    const aiTooltip =
+      models.length > 1
+        ? `参与 AI：${models.slice(0, -1).join('、')} → 最后修改：${lastModel}`
+        : `来源 AI：${lastModel}`;
+
+    return (
+      <button
+        key={doc.id}
+        className={`list-card compact ${isActive ? 'active' : ''}`}
+        onClick={() => onSelectDocument(doc.id)}
+      >
+        <div className="list-card-top">
+          <span className="list-card-title" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            {mode === 'list' && doc.pinned ? (
+              <Pin size={11} style={{ color: 'var(--gold)', flexShrink: 0 }} />
+            ) : null}
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {doc.title}
+            </span>
+          </span>
+          <span className="list-card-time">
+            {mode === 'timeline' ? formatShortClock(ts) : formatRelativeTime(ts)}
+          </span>
+        </div>
+
+        <div className="list-card-meta">
+          <span className="meta-pill" title={aiTooltip}>
+            <span className="ai-dot-stack">
+              {models.map((m) => (
+                <span
+                  key={m}
+                  className="model-dot"
+                  style={{ background: getModelColor(m) }}
+                />
+              ))}
+            </span>
+            <span>{lastModel}</span>
+          </span>
+
+          {fileExt && fileExt !== '.md' && (
+            <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+              {fileExt}
+            </span>
+          )}
+        </div>
+      </button>
+    );
+  };
 
   return (
     <section className="list-column">
@@ -133,7 +200,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
 
       <div className="list-scroll">
         {view === 'timeline' ? (
-          groupedTimeline.length === 0 ? (
+          groupedTimelineDocs.length === 0 ? (
             <div className="empty-state" style={{ padding: '48px 16px' }}>
               <div className="empty-icon">
                 <FileText size={18} />
@@ -144,45 +211,10 @@ export const ListColumn: React.FC<ListColumnProps> = ({
               </div>
             </div>
           ) : (
-            groupedTimeline.map((group) => (
+            groupedTimelineDocs.map((group) => (
               <div key={group.label}>
                 <div className="date-group-header">{group.label}</div>
-                {group.items.map((item) => {
-                  const isCurrent = item.document_current_version_id === item.id;
-                  const isActive = selectedVersionId === item.id;
-
-                  return (
-                    <button
-                      key={item.id}
-                      className={`list-card compact ${isActive ? 'active' : ''}`}
-                      onClick={() => onSelectTimelineItem(item)}
-                    >
-                      <div className="list-card-top">
-                        <span className="list-card-title">{item.document_title}</span>
-                        <span className="list-card-time">{formatShortClock(item.created_at)}</span>
-                      </div>
-
-                      <div className="list-card-meta">
-                        <span className={`ver-pill ${isCurrent ? 'current' : ''}`}>
-                          {item.version_label}
-                          {isCurrent ? ' ★' : ''}
-                        </span>
-                        <span className="meta-pill">
-                          <span
-                            className="model-dot"
-                            style={{ background: getModelColor(item.ai_model) }}
-                          />
-                          {item.ai_model}
-                        </span>
-                        {item.file_ext && item.file_ext !== '.md' && (
-                          <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                            {item.file_ext}
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
+                {group.items.map((doc) => renderDocCard(doc, 'timeline'))}
               </div>
             ))
           )
@@ -199,52 +231,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
             </div>
           </div>
         ) : (
-          documents.map((doc) => {
-            const isActive = selectedDocId === doc.id;
-            const st = STATUS_META[doc.status] || STATUS_META.draft;
-
-            return (
-              <button
-                key={doc.id}
-                className={`list-card compact ${isActive ? 'active' : ''}`}
-                onClick={() => onSelectDocument(doc.id)}
-              >
-                <div className="list-card-top">
-                  <span className="list-card-title" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                    {doc.pinned ? (
-                      <Pin size={11} style={{ color: 'var(--gold)', flexShrink: 0 }} />
-                    ) : null}
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {doc.title}
-                    </span>
-                  </span>
-                  <span className="list-card-time">{formatRelativeTime(doc.updated_at)}</span>
-                </div>
-
-                <div className="list-card-meta">
-                  <span className="ver-pill current">
-                    {doc.current_version_label || 'v1'}
-                    {doc.version_count > 1 ? ` / ${doc.version_count}版` : ''}
-                  </span>
-                  <span className="meta-pill">
-                    <span
-                      className="model-dot"
-                      style={{ background: getModelColor(doc.current_ai_model || doc.latest_ai_model) }}
-                    />
-                    {doc.current_ai_model || doc.latest_ai_model || '未指定'}
-                  </span>
-                  <span className="meta-pill" style={{ color: 'var(--text-muted)' }}>
-                    {doc.status === 'final' ? (
-                      <Star size={11} style={{ color: 'var(--gold)' }} />
-                    ) : (
-                      <span className="model-dot" style={{ width: 5, height: 5, background: st.dot }} />
-                    )}
-                    {st.label}
-                  </span>
-                </div>
-              </button>
-            );
-          })
+          documents.map((doc) => renderDocCard(doc, 'list'))
         )}
       </div>
     </section>

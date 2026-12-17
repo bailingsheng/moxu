@@ -296,6 +296,7 @@ export function listDocuments({ q = '', aiModel = '', status = '', category = ''
       SUBSTR(cv.content_text, 1, 180) AS current_excerpt,
       lv.version_label AS latest_version_label,
       lv.ai_model AS latest_ai_model,
+      lv.file_ext AS latest_file_ext,
       lv.created_at AS latest_created_at
     FROM documents d
     LEFT JOIN versions cv ON cv.id = d.current_version_id
@@ -306,7 +307,39 @@ export function listDocuments({ q = '', aiModel = '', status = '', category = ''
     ORDER BY d.pinned DESC, d.updated_at DESC
   `).all(...params);
 
-  return rows;
+  if (rows.length === 0) return [];
+
+  const docIds = rows.map((r) => r.id);
+  const placeholders = docIds.map(() => '?').join(',');
+  const modelRows = db.prepare(`
+    SELECT document_id, ai_model
+    FROM versions
+    WHERE document_id IN (${placeholders})
+    ORDER BY created_at ASC, version_number ASC
+  `).all(...docIds);
+
+  const byDoc = new Map();
+  for (const mr of modelRows) {
+    const m = (mr.ai_model || '').trim();
+    if (!m) continue;
+    if (!byDoc.has(mr.document_id)) byDoc.set(mr.document_id, []);
+    byDoc.get(mr.document_id).push(m);
+  }
+
+  return rows.map((r) => {
+    const latestAi = (r.latest_ai_model || r.current_ai_model || '未指定').trim() || '未指定';
+    const history = byDoc.get(r.id) || [];
+    const earlier = [];
+    for (const m of history) {
+      if (m !== latestAi && !earlier.includes(m)) {
+        earlier.push(m);
+      }
+    }
+    return {
+      ...r,
+      ai_models: [...earlier, latestAi],
+    };
+  });
 }
 
 export function listTimeline({ q = '', aiModel = '', status = '', category = '', pinnedOnly = false, limit = 200 } = {}) {
@@ -441,7 +474,7 @@ export function clearSampleDocuments() {
 
 export function getFacets() {
   const models = db.prepare(`
-    SELECT ai_model AS name, COUNT(*) AS count
+    SELECT ai_model AS name, COUNT(DISTINCT document_id) AS count
     FROM versions
     GROUP BY ai_model
     ORDER BY count DESC, ai_model ASC

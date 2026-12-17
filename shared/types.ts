@@ -22,7 +22,9 @@ export interface DocumentSummary {
   current_excerpt: string | null;
   latest_version_label: string | null;
   latest_ai_model: string | null;
+  latest_file_ext?: string | null;
   latest_created_at: string | null;
+  ai_models?: string[];
 }
 
 export interface VersionItem {

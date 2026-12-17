@@ -2649,3 +2649,10 @@ select {
 [data-style="swiss"] .format-switch-btn {
   border-radius: 3px;
 }
+
+.ai-dot-stack {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: 1px;
+}

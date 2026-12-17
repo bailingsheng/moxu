@@ -409,6 +409,7 @@ export class WorkbenchDatabase {
            SUBSTR(cv.content_text, 1, 180) AS current_excerpt,
            lv.version_label AS latest_version_label,
            lv.ai_model AS latest_ai_model,
+           lv.file_ext AS latest_file_ext,
            lv.created_at AS latest_created_at
          FROM documents d
          LEFT JOIN versions cv ON cv.id = d.current_version_id
@@ -420,7 +421,43 @@ export class WorkbenchDatabase {
       )
       .all(...values) as unknown as DocumentSummary[];
 
-    return rows.map((r) => ({ ...r }));
+    if (rows.length === 0) return [];
+
+    // Collect distinct participating AI models per document in chronological order,
+    // placing earlier AIs in front and the last-modified AI at the end.
+    const docIds = rows.map((r) => r.id);
+    const placeholders = docIds.map(() => '?').join(',');
+    const modelRows = this.db
+      .prepare(
+        `SELECT document_id, ai_model
+         FROM versions
+         WHERE document_id IN (${placeholders})
+         ORDER BY created_at ASC, version_number ASC`
+      )
+      .all(...docIds) as { document_id: string; ai_model: string }[];
+
+    const byDoc = new Map<string, string[]>();
+    for (const mr of modelRows) {
+      const m = (mr.ai_model || '').trim();
+      if (!m) continue;
+      if (!byDoc.has(mr.document_id)) byDoc.set(mr.document_id, []);
+      byDoc.get(mr.document_id)!.push(m);
+    }
+
+    return rows.map((r) => {
+      const latestAi = (r.latest_ai_model || r.current_ai_model || '未指定').trim() || '未指定';
+      const history = byDoc.get(r.id) || [];
+      const earlier: string[] = [];
+      for (const m of history) {
+        if (m !== latestAi && !earlier.includes(m)) {
+          earlier.push(m);
+        }
+      }
+      return {
+        ...r,
+        ai_models: [...earlier, latestAi],
+      };
+    });
   }
 
   listTimeline(params: ListFilterParams = {}): TimelineItem[] {
@@ -603,7 +640,9 @@ export class WorkbenchDatabase {
 
   getFacets(): Facets {
     const models = this.db
-      .prepare('SELECT ai_model AS name, COUNT(*) AS count FROM versions GROUP BY ai_model ORDER BY count DESC, ai_model ASC')
+      .prepare(
+        'SELECT ai_model AS name, COUNT(DISTINCT document_id) AS count FROM versions GROUP BY ai_model ORDER BY count DESC, ai_model ASC'
+      )
       .all() as { name: string; count: number }[];
 
     const categories = this.db

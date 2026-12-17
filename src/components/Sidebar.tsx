@@ -101,7 +101,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Clock size={14} />
               <span className="nav-item-label">{t(locale, 'timeline')}</span>
             </span>
-            <span className="nav-count">{stats?.total_versions ?? 0}</span>
+            <span className="nav-count">{stats?.total_documents ?? 0}</span>
           </button>
 
           <button
