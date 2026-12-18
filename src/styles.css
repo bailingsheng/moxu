@@ -1955,6 +1955,29 @@ select {
   background: var(--danger-bg);
 }
 
+.popover-divider {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--border-subtle);
+}
+
+.nav-section-toggle {
+  width: 100%;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.nav-section-toggle .nav-section-chevron {
+  opacity: 0.55;
+  transition: transform 140ms ease;
+}
+
+.nav-section-toggle.open .nav-section-chevron {
+  transform: rotate(90deg);
+}
+
 @keyframes fadeIn {
   from { opacity: 0; }
   to { opacity: 1; }

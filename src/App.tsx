@@ -566,17 +566,6 @@ export function App() {
 
               <div className="workspace-actions app-no-drag">
                 <button
-                  className="btn-solid"
-                  onClick={() => {
-                    setCaptureContext({ targetDocId: activeDoc.id, parentVersion: null, initialFile: null });
-                    setCaptureOpen(true);
-                  }}
-                >
-                  <Plus size={14} />
-                  {t(locale, 'newVersion')}
-                </button>
-
-                <button
                   className={`btn-outline ${diffMode ? 'active' : ''}`}
                   disabled={activeDoc.versions.length < 2}
                   onClick={() => (diffMode ? setDiffMode(false) : openDiffForVersion())}
@@ -598,33 +587,51 @@ export function App() {
                   {graphMode ? '返回阅读' : '脉络图'}
                 </button>
 
-                <button
-                  className={`btn-icon ${activeDoc.pinned ? 'active' : ''}`}
-                  onClick={async () => {
-                    const updated = await api.updateDocument(activeDoc.id, { pinned: !activeDoc.pinned });
-                    setActiveDoc(updated);
-                    await refreshAll();
-                    showToast(updated.pinned ? '已置顶文档' : '已取消置顶');
-                  }}
-                  title={activeDoc.pinned ? '取消置顶' : '置顶此文档'}
-                >
-                  <Pin size={14} style={{ color: activeDoc.pinned ? 'var(--gold)' : undefined }} />
-                </button>
-
-                <button
-                  className={`btn-icon ${showVersionRail ? 'active' : ''}`}
-                  onClick={() => setShowVersionRail((v) => !v)}
-                  title={showVersionRail ? '收起版本演进栏' : '展开版本演进栏'}
-                >
-                  <PanelLeft size={15} />
-                </button>
-
                 <div className="popover-wrap" onClick={(e) => e.stopPropagation()}>
-                  <button className="btn-icon" onClick={() => setMenuOpen((v) => !v)} title="更多操作">
+                  <button
+                    className={`btn-icon ${menuOpen ? 'active' : ''}`}
+                    onClick={() => setMenuOpen((v) => !v)}
+                    title="更多操作"
+                  >
                     <MoreHorizontal size={15} />
                   </button>
                   {menuOpen && (
                     <div className="popover-menu">
+                      <button
+                        className="popover-item"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setCaptureContext({ targetDocId: activeDoc.id, parentVersion: null, initialFile: null });
+                          setCaptureOpen(true);
+                        }}
+                      >
+                        <Plus size={13} />
+                        {t(locale, 'newVersion')}
+                      </button>
+                      <button
+                        className="popover-item"
+                        onClick={async () => {
+                          setMenuOpen(false);
+                          const updated = await api.updateDocument(activeDoc.id, { pinned: !activeDoc.pinned });
+                          setActiveDoc(updated);
+                          await refreshAll();
+                          showToast(updated.pinned ? '已置顶文档' : '已取消置顶');
+                        }}
+                      >
+                        <Pin size={13} />
+                        {activeDoc.pinned ? '取消置顶' : '置顶此文档'}
+                      </button>
+                      <button
+                        className="popover-item"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setShowVersionRail((v) => !v);
+                        }}
+                      >
+                        <PanelLeft size={13} />
+                        {showVersionRail ? '收起版本演进栏' : '展开版本演进栏'}
+                      </button>
+                      <div className="popover-divider" />
                       <button className="popover-item" onClick={handleEditCategory}>
                         <Tag size={13} />
                         标签：{activeDoc.category}
