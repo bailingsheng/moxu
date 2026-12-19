@@ -66,7 +66,7 @@ export function App() {
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
 
-  const [showVersionRail, setShowVersionRail] = useState(true);
+  const [railOverride, setRailOverride] = useState<boolean | null>(null);
   const [diffMode, setDiffMode] = useState(false);
   const [graphMode, setGraphMode] = useState(false);
   const [previewFormat, setPreviewFormat] = useState<'source' | 'pdf'>('source');
@@ -303,6 +303,14 @@ export function App() {
       window.removeEventListener('drop', onDrop);
     };
   }, []);
+
+  const activeDocId = activeDoc?.id ?? null;
+  useEffect(() => {
+    setRailOverride(null);
+  }, [activeDocId]);
+
+  const showVersionRail =
+    railOverride !== null ? railOverride : Boolean(activeDoc && activeDoc.versions.length >= 2);
 
   const activeVersion = useMemo<VersionItem | null>(() => {
     if (!activeDoc) return null;
@@ -625,7 +633,7 @@ export function App() {
                         className="popover-item"
                         onClick={() => {
                           setMenuOpen(false);
-                          setShowVersionRail((v) => !v);
+                          setRailOverride(!showVersionRail);
                         }}
                       >
                         <PanelLeft size={13} />
