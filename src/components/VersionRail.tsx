@@ -75,11 +75,14 @@ export const VersionRail: React.FC<VersionRailProps> = ({
         <div className="version-spine-list">
           {items.length > 1 && <div className="version-spine-track" />}
 
-          {items.map(({ version: v, depth, parentLabel, isBranch }) => {
+          {items.map(({ version: v, depth, parentLabel, isBranch }, idx) => {
             const isCurrent = v.id === currentVersionId;
             const isSelected = v.id === selectedVersionId;
             const showBranch = orderMode === 'tree' && depth > 0;
             const previewNote = v.note || stripMarkdownPreview(v.content_text).slice(0, 68) || v.file_name;
+            const prevModel = idx > 0 ? (items[idx - 1].version.ai_model || '').trim() : '';
+            const currModel = (v.ai_model || '').trim();
+            const showModelName = idx === 0 || currModel !== prevModel;
 
             return (
               <div
@@ -148,9 +151,9 @@ export const VersionRail: React.FC<VersionRailProps> = ({
                   </div>
 
                   <div className="version-node-meta">
-                    <span className="meta-pill">
+                    <span className="meta-pill" title={`来源 AI：${v.ai_model}`}>
                       <span className="model-dot" style={{ background: getModelColor(v.ai_model) }} />
-                      <span>{v.ai_model}</span>
+                      {showModelName && <span>{v.ai_model}</span>}
                     </span>
                     <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--text-muted)' }}>
                       {formatDateTime(v.created_at)}
