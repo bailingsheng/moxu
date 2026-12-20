@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, ExternalLink, GitBranch, GripVertical, Star } from 'lucide-react';
 import type { VersionItem } from '../types';
 import { isElectronApp } from '../api';
@@ -41,6 +41,39 @@ export const VersionRail: React.FC<VersionRailProps> = ({
 }) => {
   const [orderMode, setOrderMode] = useState<'tree' | 'time'>('tree');
   const desktop = isElectronApp();
+  const [showDragHint, setShowDragHint] = useState<boolean>(() => {
+    if (!desktop) return false;
+    try {
+      if (localStorage.getItem('moxu_rail_hint_used') === '1') return false;
+      const seen = Number(localStorage.getItem('moxu_rail_hint_sessions') || '0');
+      return seen < 3;
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (!desktop || !showDragHint) return;
+    try {
+      if (!sessionStorage.getItem('moxu_rail_hint_counted')) {
+        const next = Number(localStorage.getItem('moxu_rail_hint_sessions') || '0') + 1;
+        localStorage.setItem('moxu_rail_hint_sessions', String(next));
+        sessionStorage.setItem('moxu_rail_hint_counted', '1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [desktop, showDragHint]);
+
+  const markHintLearned = () => {
+    if (!showDragHint) return;
+    setShowDragHint(false);
+    try {
+      localStorage.setItem('moxu_rail_hint_used', '1');
+    } catch {
+      // ignore
+    }
+  };
 
   const items = useMemo(() => {
     if (orderMode === 'time') {
@@ -103,11 +136,13 @@ export const VersionRail: React.FC<VersionRailProps> = ({
                   onDragStart={(e) => {
                     if (!desktop || !onDragOutVersion) return;
                     e.preventDefault();
+                    markHintLearned();
                     onDragOutVersion(v.id);
                   }}
                   onClick={() => onSelectVersion(v.id)}
                   onDoubleClick={() => {
                     if (desktop && onOpenVersionExternally) {
+                      markHintLearned();
                       onOpenVersionExternally(v);
                     }
                   }}
@@ -170,6 +205,7 @@ export const VersionRail: React.FC<VersionRailProps> = ({
                         e.stopPropagation();
                         if (!desktop || !onDragOutVersionPdf) return;
                         e.preventDefault();
+                        markHintLearned();
                         onDragOutVersionPdf(v.id);
                       }}
                       onClick={(e) => {
@@ -220,7 +256,7 @@ export const VersionRail: React.FC<VersionRailProps> = ({
         </div>
       </div>
 
-      {desktop && (
+      {desktop && showDragHint && (
         <div
           style={{
             padding: '7px 12px',
