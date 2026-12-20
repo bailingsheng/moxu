@@ -442,17 +442,16 @@ export function App() {
           setCaptureContext({ targetDocId: null, parentVersion: null, initialFile: null });
           setCaptureOpen(true);
         }}
-        onOpenSearch={() => setSearchOpen(true)}
         onOpenWatchers={() => setWatcherOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <ListColumn
-        view={view}
         documents={documents}
         selectedDocId={selectedDocId}
         searchText={searchText}
         onSearchTextChange={setSearchText}
+        onOpenGlobalSearch={() => setSearchOpen(true)}
         filterModel={filterModel}
         filterStatus={filterStatus}
         filterCategory={filterCategory}

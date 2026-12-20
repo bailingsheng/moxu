@@ -1,7 +1,6 @@
 import React, { useMemo } from 'react';
 import { Search, X, Pin, FileText } from 'lucide-react';
 import type { DocumentSummary } from '../types';
-import type { NavView } from './Sidebar';
 import {
   formatShortClock,
   getDateGroupLabel,
@@ -10,11 +9,11 @@ import {
 } from '../utils';
 
 interface ListColumnProps {
-  view: NavView;
   documents: DocumentSummary[];
   selectedDocId: string | null;
   searchText: string;
   onSearchTextChange: (q: string) => void;
+  onOpenGlobalSearch: () => void;
   filterModel: string;
   filterStatus: string;
   filterCategory: string;
@@ -33,11 +32,11 @@ function getOrderedAiModels(doc: DocumentSummary): string[] {
 }
 
 export const ListColumn: React.FC<ListColumnProps> = ({
-  view,
   documents,
   selectedDocId,
   searchText,
   onSearchTextChange,
+  onOpenGlobalSearch,
   filterModel,
   filterStatus,
   filterCategory,
@@ -46,11 +45,6 @@ export const ListColumn: React.FC<ListColumnProps> = ({
   onClearSamples,
   onSelectDocument,
 }) => {
-  const titleMap: Record<NavView, string> = {
-    all: '全部',
-    final: '已定稿',
-  };
-
   const hasFilters = Boolean(filterModel || filterStatus || filterCategory);
 
   // Unified chronological document list: pinned docs sit cleanly in a top group,
@@ -90,8 +84,6 @@ export const ListColumn: React.FC<ListColumnProps> = ({
     }
     return groups;
   }, [documents]);
-
-  const countText = `${documents.length} 篇文档`;
 
   const renderDocCard = (doc: DocumentSummary) => {
     const isActive = selectedDocId === doc.id;
@@ -149,26 +141,30 @@ export const ListColumn: React.FC<ListColumnProps> = ({
   return (
     <section className="list-column">
       <div className="list-header">
-        <div className="list-header-top">
-          <span className="list-title">{titleMap[view]}</span>
-          <span className="list-subtitle">{countText}</span>
-        </div>
-
         <div className="inline-search-wrap">
           <Search size={13} className="inline-search-icon" />
           <input
             className="inline-search"
             value={searchText}
             onChange={(e) => onSearchTextChange(e.target.value)}
-            placeholder="过滤标题、内容、AI 或备注..."
+            placeholder="搜索标题、内容、AI 或备注..."
           />
-          {searchText && (
+          {searchText ? (
             <button
               className="inline-search-clear"
               onClick={() => onSearchTextChange('')}
               aria-label="清除搜索"
             >
               <X size={13} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="inline-search-kbd"
+              onClick={onOpenGlobalSearch}
+              title="打开全局历史版本检索 (Ctrl+K)"
+            >
+              Ctrl K
             </button>
           )}
         </div>

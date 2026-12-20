@@ -433,9 +433,11 @@ select {
 }
 
 .list-header {
-  padding: 14px 14px 10px;
+  min-height: 52px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 8px;
 }
 
@@ -475,7 +477,7 @@ select {
 .inline-search {
   width: 100%;
   height: 31px;
-  padding: 0 28px 0 28px;
+  padding: 0 54px 0 28px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: rgba(255, 255, 255, 0.56);
@@ -513,6 +515,27 @@ select {
 
 .inline-search-clear:hover {
   color: var(--text-primary);
+}
+
+.inline-search-kbd {
+  position: absolute;
+  right: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+
+.inline-search-kbd:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-card);
 }
 
 .active-filter-row {

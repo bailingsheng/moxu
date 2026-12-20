@@ -4,7 +4,6 @@ import {
   Layers,
   Star,
   Plus,
-  Search,
   FolderSync,
   Sun,
   Moon,
@@ -33,7 +32,6 @@ interface SidebarProps {
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onOpenCapture: () => void;
-  onOpenSearch: () => void;
   onOpenWatchers: () => void;
   onOpenSettings: () => void;
 }
@@ -51,7 +49,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   theme,
   onToggleTheme,
   onOpenCapture,
-  onOpenSearch,
   onOpenWatchers,
   onOpenSettings,
 }) => {
@@ -89,14 +86,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button className="btn-primary-full" onClick={onOpenCapture}>
           <Plus size={15} strokeWidth={2.2} />
           <span>{t(locale, 'captureBtn')}</span>
-        </button>
-
-        <button className="search-trigger" onClick={onOpenSearch}>
-          <span className="search-trigger-left">
-            <Search size={13} />
-            <span>{t(locale, 'globalSearch')}</span>
-          </span>
-          <span className="kbd">Ctrl K</span>
         </button>
       </div>
 
