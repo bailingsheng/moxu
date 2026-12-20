@@ -4,6 +4,7 @@ import {
   Check,
   Download,
   FileDown,
+  Files,
   GitBranch,
   Edit3,
   Trash2,
@@ -66,6 +67,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 }) => {
   const [rawMode, setRawMode] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedFile, setCopiedFile] = useState(false);
   const [editingContent, setEditingContent] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [draftModel, setDraftModel] = useState('本地/手动');
@@ -130,6 +132,17 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       setTimeout(() => setCopied(false), 1600);
     } catch {
       onToast('复制失败，请手动选择文本');
+    }
+  };
+
+  const handleCopyFile = async () => {
+    try {
+      const res = await api.copyVersionFileToClipboard(version.id);
+      setCopiedFile(true);
+      onToast(`已复制文件 ${res.fileName}，切到微信 / 桌面 / 文件夹按 Ctrl+V 即可直接发送`);
+      setTimeout(() => setCopiedFile(false), 1600);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : '复制文件失败');
     }
   };
 
@@ -397,6 +410,16 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 >
                   <ExternalLink size={12.5} />
                   {openBtnLabel}
+                </button>
+              )}
+
+              {isElectronApp() && (
+                <button
+                  className="btn-icon"
+                  onClick={handleCopyFile}
+                  title="复制原文件（切到微信 / 桌面 / 文件夹按 Ctrl+V 直接发送，无需拖拽）"
+                >
+                  {copiedFile ? <Check size={14} style={{ color: '#10b981' }} /> : <Files size={14} />}
                 </button>
               )}
 

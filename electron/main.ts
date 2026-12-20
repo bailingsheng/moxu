@@ -467,30 +467,44 @@ function registerIpcHandlers(): void {
     return { ver, pdfPath, pdfFileName, pdfBlob };
   };
 
+  const ensureCachedVersionFile = (verId: string) => {
+    const ver = dbStore.getVersionById(verId);
+    if (!ver) throw new Error('版本不存在');
+    const blob = dbStore.readBlob(ver.blob_hash);
+    if (!blob) throw new Error('原始快照文件丢失');
+
+    const dragDir = path.join(dbStore.dataDir, 'drag-out', ver.id);
+    fs.mkdirSync(dragDir, { recursive: true });
+    const ext = ver.file_ext || '.md';
+    const fallbackName = `${sanitizeFileName(ver.document_title)}_${sanitizeFileName(ver.version_label)}${ext}`;
+    const cleanName = ver.file_name ? sanitizeFileName(ver.file_name) : fallbackName;
+    const fileName = path.extname(cleanName) ? cleanName : `${cleanName}${ext}`;
+    const targetPath = path.join(dragDir, fileName);
+
+    if (!fs.existsSync(targetPath) || fs.statSync(targetPath).size !== blob.length) {
+      fs.writeFileSync(targetPath, blob);
+    }
+    return { ver, filePath: targetPath, fileName, blob };
+  };
+
+  const performDragOut = (sender: Electron.WebContents, filePath: string) => {
+    const win = BrowserWindow.fromWebContents(sender);
+    if (process.platform === 'win32' && win && !win.isDestroyed()) {
+      // Yield foreground back to the window behind Moxu (WeChat / Browser / Explorer)
+      // so Moxu steps out of the way instead of covering the user's drop target.
+      win.blur();
+    }
+    sender.startDrag({
+      file: filePath,
+      icon: buildDragIcon(),
+    });
+  };
+
   // Synchronous native file Drag-Out (drag any version straight to WeChat / Email / Browser / Desktop!)
   ipcMain.on('desktop:startDrag', (event, verId: string) => {
     try {
-      const ver = dbStore.getVersionById(verId);
-      if (!ver) return;
-      const blob = dbStore.readBlob(ver.blob_hash);
-      if (!blob) return;
-
-      const dragDir = path.join(dbStore.dataDir, 'drag-out', ver.id);
-      fs.mkdirSync(dragDir, { recursive: true });
-      const ext = ver.file_ext || '.md';
-      const fallbackName = `${sanitizeFileName(ver.document_title)}_${sanitizeFileName(ver.version_label)}${ext}`;
-      const cleanName = ver.file_name ? sanitizeFileName(ver.file_name) : fallbackName;
-      const fileName = path.extname(cleanName) ? cleanName : `${cleanName}${ext}`;
-      const targetPath = path.join(dragDir, fileName);
-
-      if (!fs.existsSync(targetPath) || fs.statSync(targetPath).size !== blob.length) {
-        fs.writeFileSync(targetPath, blob);
-      }
-
-      event.sender.startDrag({
-        file: targetPath,
-        icon: buildDragIcon(),
-      });
+      const { filePath } = ensureCachedVersionFile(verId);
+      performDragOut(event.sender, filePath);
     } catch (err) {
       console.error('[DragOut] startDrag error:', err);
     }
@@ -500,10 +514,7 @@ function registerIpcHandlers(): void {
   ipcMain.on('desktop:startDragPdf', (event, verId: string) => {
     try {
       const { pdfPath } = ensureCachedVersionPdf(verId);
-      event.sender.startDrag({
-        file: pdfPath,
-        icon: buildDragIcon(),
-      });
+      performDragOut(event.sender, pdfPath);
     } catch (err) {
       console.error('[DragOut] startDragPdf error:', err);
     }
@@ -598,6 +609,12 @@ function registerIpcHandlers(): void {
       source: 'pdf_removed',
     });
     return updated;
+  });
+
+  ipcMain.handle('desktop:copyVersionFile', async (_e, verId: string) => {
+    const { filePath, fileName } = ensureCachedVersionFile(verId);
+    await copyFileToSystemClipboard(filePath);
+    return { ok: true, fileName };
   });
 
   ipcMain.handle('desktop:copyVersionPdf', async (_e, verId: string) => {

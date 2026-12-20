@@ -93,14 +93,14 @@ export function App() {
 
   const handleStartDragOut = useCallback((verId: string) => {
     // Prevent Moxu's own global file-drop overlay from flashing during an outgoing drag
-    dragOutGuardUntilRef.current = Date.now() + 1800;
+    dragOutGuardUntilRef.current = Date.now() + 15000;
     dragCounterRef.current = 0;
     setIsDraggingGlobal(false);
     api.startDragVersion(verId);
   }, []);
 
   const handleStartDragOutPdf = useCallback((verId: string) => {
-    dragOutGuardUntilRef.current = Date.now() + 1800;
+    dragOutGuardUntilRef.current = Date.now() + 15000;
     dragCounterRef.current = 0;
     setIsDraggingGlobal(false);
     api.startDragVersionPdf(verId);

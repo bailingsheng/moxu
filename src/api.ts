@@ -325,6 +325,11 @@ export const api = {
     return window.folioDesktop.removeVersionPdf(verId);
   },
 
+  copyVersionFileToClipboard: async (verId: string): Promise<{ ok: boolean; fileName: string }> => {
+    if (!window.folioDesktop) throw new Error('仅独立桌面端支持复制文件到剪贴板');
+    return window.folioDesktop.copyVersionFileToClipboard(verId);
+  },
+
   copyVersionPdfToClipboard: async (verId: string): Promise<{ ok: boolean; fileName: string }> => {
     if (!window.folioDesktop) throw new Error('仅独立桌面端支持复制 PDF 文件');
     return window.folioDesktop.copyVersionPdfToClipboard(verId);

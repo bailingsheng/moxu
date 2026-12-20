@@ -31,6 +31,7 @@ const bridge: FolioDesktopBridge = {
   generateVersionPdf: (verId, renderedHtmlSnapshot) =>
     ipcRenderer.invoke('desktop:generateVersionPdf', verId, renderedHtmlSnapshot),
   removeVersionPdf: (verId) => ipcRenderer.invoke('desktop:removeVersionPdf', verId),
+  copyVersionFileToClipboard: (verId) => ipcRenderer.invoke('desktop:copyVersionFile', verId),
   copyVersionPdfToClipboard: (verId) => ipcRenderer.invoke('desktop:copyVersionPdf', verId),
   openVersionPdfExternally: (verId) => ipcRenderer.invoke('desktop:openVersionPdfExternally', verId),
   getSettings: () => ipcRenderer.invoke('settings:get'),

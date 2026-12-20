@@ -249,6 +249,7 @@ export interface FolioDesktopBridge {
     renderedHtmlSnapshot?: string
   ) => Promise<{ version: VersionItem; engineLabel: string }>;
   removeVersionPdf: (verId: string) => Promise<VersionItem>;
+  copyVersionFileToClipboard: (verId: string) => Promise<{ ok: boolean; fileName: string }>;
   copyVersionPdfToClipboard: (verId: string) => Promise<{ ok: boolean; fileName: string }>;
   openVersionPdfExternally: (verId: string) => Promise<{ ok: boolean; path: string }>;
   getSettings: () => Promise<AppSettings>;
