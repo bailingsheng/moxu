@@ -1,7 +1,23 @@
-import React, { useEffect, useState } from 'react';
-import { X, Settings, FolderOpen, Download, Keyboard, Globe, Plug, Copy, Check, Palette } from 'lucide-react';
-import type { AppLocale, AppSettings, AppStylePreset, IntegrationInfo } from '../types';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  X,
+  Settings,
+  FolderOpen,
+  Download,
+  Keyboard,
+  Globe,
+  Plug,
+  Copy,
+  Check,
+  Palette,
+  Trash2,
+  RotateCcw,
+} from 'lucide-react';
+import type { AppLocale, AppSettings, AppStylePreset, IntegrationInfo, TrashItem } from '../types';
 import { api, isElectronApp } from '../api';
+import { formatDateTime, formatRelativeTime, getModelColor } from '../utils';
+
+type SettingsTab = 'general' | 'trash';
 
 interface SettingsModalProps {
   open: boolean;
@@ -9,6 +25,7 @@ interface SettingsModalProps {
   stylePreset: AppStylePreset;
   onLocaleChange: (loc: AppLocale) => void;
   onStylePresetChange: (preset: AppStylePreset) => void;
+  onTrashChanged?: (restored?: { docId?: string; versionId?: string }) => Promise<void> | void;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -19,9 +36,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   stylePreset,
   onLocaleChange,
   onStylePresetChange,
+  onTrashChanged,
   onClose,
   onToast,
 }) => {
+  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [integration, setIntegration] = useState<IntegrationInfo | null>(null);
   const [copiedMcp, setCopiedMcp] = useState(false);
@@ -29,10 +48,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [captureKey, setCaptureKey] = useState('CommandOrControl+Alt+S');
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
+  const [trashLoading, setTrashLoading] = useState(false);
+  const [busyTrashKey, setBusyTrashKey] = useState<string | null>(null);
   const desktop = isElectronApp();
 
+  const loadTrash = useCallback(async () => {
+    setTrashLoading(true);
+    try {
+      const items = await api.listTrash();
+      setTrashItems(items);
+    } catch {
+      setTrashItems([]);
+    } finally {
+      setTrashLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    if (!open || !desktop) return;
+    if (!open) {
+      setActiveTab('general');
+      return;
+    }
+    loadTrash();
+    if (!desktop) return;
     api.getSettings().then((s) => {
       if (s) {
         setSettings(s);
@@ -43,7 +82,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     api.getIntegrationInfo().then((info) => {
       if (info) setIntegration(info);
     });
-  }, [open, desktop]);
+  }, [open, desktop, loadTrash]);
 
   if (!open) return null;
 
@@ -59,13 +98,113 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleRestoreItem = async (item: TrashItem) => {
+    const key = `${item.kind}:${item.id}`;
+    setBusyTrashKey(key);
+    try {
+      if (item.kind === 'document') {
+        await api.restoreDocument(item.id);
+        await loadTrash();
+        await onTrashChanged?.({ docId: item.id });
+        onToast(
+          locale === 'en' ? `Restored "${item.title}"` : `已恢复文档「${item.title}」`
+        );
+      } else {
+        await api.restoreVersion(item.id);
+        await loadTrash();
+        await onTrashChanged?.({ docId: item.document_id, versionId: item.id });
+        onToast(
+          locale === 'en'
+            ? `Restored ${item.version_label || 'version'}`
+            : `已恢复版本 ${item.version_label || ''}`
+        );
+      }
+    } finally {
+      setBusyTrashKey(null);
+    }
+  };
+
+  const handlePurgeItem = async (item: TrashItem) => {
+    const confirmMsg =
+      item.kind === 'document'
+        ? locale === 'en'
+          ? `Permanently delete "${item.title}" and all its versions? This cannot be undone.`
+          : `确定彻底删除文档「${item.title}」及其全部版本？此操作不可撤销。`
+        : locale === 'en'
+          ? `Permanently delete ${item.version_label || 'this version'} of "${item.title}"? This cannot be undone.`
+          : `确定彻底删除「${item.title}」的版本 ${item.version_label || ''}？此操作不可撤销。`;
+    if (!window.confirm(confirmMsg)) return;
+
+    const key = `${item.kind}:${item.id}`;
+    setBusyTrashKey(key);
+    try {
+      if (item.kind === 'document') {
+        await api.permanentlyDeleteDocument(item.id);
+      } else {
+        await api.permanentlyDeleteVersion(item.id);
+      }
+      await loadTrash();
+      await onTrashChanged?.();
+      onToast(locale === 'en' ? 'Permanently deleted' : '已彻底删除');
+    } finally {
+      setBusyTrashKey(null);
+    }
+  };
+
+  const handleEmptyTrash = async () => {
+    if (trashItems.length === 0) return;
+    const confirmMsg =
+      locale === 'en'
+        ? `Permanently delete all ${trashItems.length} item(s) in Trash? This cannot be undone.`
+        : `确定清空回收站中的全部 ${trashItems.length} 项记录？此操作不可撤销。`;
+    if (!window.confirm(confirmMsg)) return;
+
+    setBusyTrashKey('__empty__');
+    try {
+      const res = await api.emptyTrash();
+      await loadTrash();
+      await onTrashChanged?.();
+      onToast(
+        locale === 'en'
+          ? `Emptied Trash (${res.removed} removed)`
+          : `已清空回收站（彻底清理 ${res.removed} 项）`
+      );
+    } finally {
+      setBusyTrashKey(null);
+    }
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Settings size={16} />
-            <span className="modal-title">{locale === 'en' ? 'Preferences' : '偏好设置'}</span>
+          <div className="modal-tab-strip" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'general'}
+              className={`modal-tab-btn ${activeTab === 'general' ? 'active' : ''}`}
+              onClick={() => setActiveTab('general')}
+            >
+              <Settings size={14} />
+              <span>{locale === 'en' ? 'Preferences' : '偏好设置'}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'trash'}
+              className={`modal-tab-btn ${activeTab === 'trash' ? 'active' : ''}`}
+              onClick={() => {
+                setActiveTab('trash');
+                loadTrash();
+              }}
+            >
+              <Trash2 size={14} />
+              <span>{locale === 'en' ? 'Trash' : '回收站'}</span>
+              {trashItems.length > 0 && (
+                <span className="trash-count-badge">{trashItems.length}</span>
+              )}
+            </button>
           </div>
           <button className="btn-icon" onClick={onClose}>
             <X size={16} />
@@ -73,314 +212,443 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="modal-body">
-          {/* Visual Style Preset Picker */}
-          <div className="settings-block">
-            <div className="settings-label" style={{ marginBottom: 8 }}>
-              <Palette size={13} />
-              {locale === 'en' ? 'Visual Style' : '界面美术风格'}
-            </div>
-            <div className="style-picker-grid">
-              <button
-                type="button"
-                className={`style-option-card ${stylePreset === 'swiss' ? 'active' : ''}`}
-                onClick={() => {
-                  onStylePresetChange('swiss');
-                  updatePatch({ stylePreset: 'swiss' });
-                }}
-              >
-                <div
-                  className="style-mini-preview"
-                  style={{ background: '#ffffff', border: '1px solid #d4d4d8' }}
-                >
-                  <div style={{ background: '#f6f6f6', borderRight: '1px solid #e4e4e7', padding: 6 }}>
-                    <div style={{ width: 10, height: 10, borderRadius: 2, background: '#09090b', marginBottom: 5 }} />
-                    <div style={{ height: 4, width: '100%', background: '#d4d4d8', marginBottom: 3 }} />
-                    <div style={{ height: 4, width: '70%', background: '#e4e4e7' }} />
-                  </div>
-                  <div style={{ background: '#fafafa', borderRight: '1px solid #e4e4e7', padding: 6 }}>
-                    <div style={{ height: 12, borderRadius: 2, border: '1px solid #1d4ed8', background: 'rgba(29,78,216,0.08)', marginBottom: 4 }} />
-                    <div style={{ height: 10, borderRadius: 2, background: '#f1f1f2' }} />
-                  </div>
-                  <div style={{ background: '#ffffff', padding: 6 }}>
-                    <div style={{ height: 5, width: '72%', background: '#09090b', marginBottom: 5 }} />
-                    <div style={{ height: 3, width: '100%', background: '#d4d4d8', marginBottom: 3 }} />
-                    <div style={{ height: 3, width: '82%', background: '#e4e4e7' }} />
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div>
-                    <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
-                      {locale === 'en' ? 'Swiss Editorial' : '瑞士编辑部'}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      {locale === 'en' ? 'Crisp 1px grid · Cobalt' : '纯粹 1px 网格 · 钴蓝秩序'}
-                    </div>
-                  </div>
-                  {stylePreset === 'swiss' && <Check size={14} style={{ color: 'var(--gold)' }} />}
-                </div>
-              </button>
-
-              <button
-                type="button"
-                className={`style-option-card ${stylePreset === 'craft' ? 'active' : ''}`}
-                onClick={() => {
-                  onStylePresetChange('craft');
-                  updatePatch({ stylePreset: 'craft' });
-                }}
-              >
-                <div
-                  className="style-mini-preview"
-                  style={{ background: '#edeae4', border: '1px solid rgba(34,32,29,0.14)', padding: 4, gap: 4 }}
-                >
-                  <div style={{ background: '#edeae4', padding: 3 }}>
-                    <div style={{ width: 10, height: 10, borderRadius: 3, background: '#22201d', marginBottom: 4 }} />
-                    <div style={{ height: 4, width: '100%', borderRadius: 2, background: '#d7d1c6', marginBottom: 3 }} />
-                    <div style={{ height: 4, width: '70%', borderRadius: 2, background: '#dfd9cf' }} />
-                  </div>
-                  <div style={{ background: '#edeae4', padding: 3 }}>
-                    <div style={{ height: 12, borderRadius: 4, background: '#ffffff', border: '1px solid rgba(194,120,3,0.35)', marginBottom: 4 }} />
-                    <div style={{ height: 10, borderRadius: 4, background: '#e4e0d8' }} />
-                  </div>
-                  <div style={{ background: '#ffffff', borderRadius: 6, padding: 5, boxShadow: '0 2px 6px rgba(34,32,29,0.08)' }}>
-                    <div style={{ height: 5, width: '72%', borderRadius: 2, background: '#22201d', marginBottom: 5 }} />
-                    <div style={{ height: 3, width: '100%', borderRadius: 2, background: '#d7d1c6', marginBottom: 3 }} />
-                    <div style={{ height: 3, width: '82%', borderRadius: 2, background: '#e4e0d8' }} />
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div>
-                    <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
-                      {locale === 'en' ? 'Tactile Craft' : '柔砂浮纸'}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      {locale === 'en' ? 'Warm sand · Floating paper' : '暖砂画布 · 浮起纸页'}
-                    </div>
-                  </div>
-                  {stylePreset === 'craft' && <Check size={14} style={{ color: 'var(--gold)' }} />}
-                </div>
-              </button>
-            </div>
-          </div>
-
-          {/* Language */}
-          <div className="settings-row">
-            <div>
-              <div className="settings-label">
-                <Globe size={13} />
-                {locale === 'en' ? 'Interface Language' : '界面语言'}
-              </div>
-              <div className="settings-desc">
-                {locale === 'en' ? 'Switch between Simplified Chinese and English' : '支持中英文界面无缝切换'}
-              </div>
-            </div>
-            <div className="segmented-mini">
-              <button
-                className={locale === 'zh-CN' ? 'active' : ''}
-                onClick={() => {
-                  onLocaleChange('zh-CN');
-                  updatePatch({ locale: 'zh-CN' });
-                }}
-              >
-                中文
-              </button>
-              <button
-                className={locale === 'en' ? 'active' : ''}
-                onClick={() => {
-                  onLocaleChange('en');
-                  updatePatch({ locale: 'en' });
-                }}
-              >
-                English
-              </button>
-            </div>
-          </div>
-
-          {desktop && settings && (
+          {activeTab === 'general' ? (
             <>
-              {/* System Tray */}
-              <div className="settings-row">
-                <div>
-                  <div className="settings-label">
-                    {locale === 'en' ? 'Minimize to System Tray on Close' : '关闭窗口时最小化到系统托盘'}
-                  </div>
-                  <div className="settings-desc">
-                    {locale === 'en'
-                      ? 'Keep folder watchers and global shortcuts active in the background'
-                      : '保持后台目录监听与全局快捷键持续生效'}
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={settings.minimizeToTray}
-                  onChange={(e) => updatePatch({ minimizeToTray: e.target.checked })}
-                />
-              </div>
-
-              {/* Startup */}
-              <div className="settings-row">
-                <div>
-                  <div className="settings-label">
-                    {locale === 'en' ? 'Launch at System Startup' : '开机自动启动'}
-                  </div>
-                  <div className="settings-desc">
-                    {locale === 'en'
-                      ? 'Applies when running the packaged desktop installer'
-                      : '打包安装正式版后随系统启动自动后台驻留'}
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={settings.launchAtStartup}
-                  onChange={(e) => updatePatch({ launchAtStartup: e.target.checked })}
-                />
-              </div>
-
-              {/* Shortcuts */}
+              {/* Visual Style Preset Picker */}
               <div className="settings-block">
                 <div className="settings-label" style={{ marginBottom: 8 }}>
-                  <Keyboard size={13} />
-                  {locale === 'en' ? 'Global Shortcuts' : '全局快捷键'}
+                  <Palette size={13} />
+                  {locale === 'en' ? 'Visual Style' : '界面美术风格'}
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  <div className="field">
-                    <label className="field-label">
-                      {locale === 'en' ? 'Summon / Hide Window' : '呼出 / 隐藏墨序'}
-                    </label>
-                    <input
-                      className="input"
-                      style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
-                      value={toggleKey}
-                      onChange={(e) => setToggleKey(e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label">
-                      {locale === 'en' ? 'Quick Capture Clipboard' : '剪贴板一键收录'}
-                    </label>
-                    <input
-                      className="input"
-                      style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
-                      value={captureKey}
-                      onChange={(e) => setCaptureKey(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+                <div className="style-picker-grid">
                   <button
-                    className="btn-outline"
-                    disabled={saving}
-                    onClick={() =>
-                      updatePatch({
-                        toggleWindowShortcut: toggleKey,
-                        quickCaptureShortcut: captureKey,
-                      })
-                    }
+                    type="button"
+                    className={`style-option-card ${stylePreset === 'swiss' ? 'active' : ''}`}
+                    onClick={() => {
+                      onStylePresetChange('swiss');
+                      updatePatch({ stylePreset: 'swiss' });
+                    }}
                   >
-                    {locale === 'en' ? 'Apply Shortcuts' : '应用快捷键'}
+                    <div
+                      className="style-mini-preview"
+                      style={{ background: '#ffffff', border: '1px solid #d4d4d8' }}
+                    >
+                      <div style={{ background: '#f6f6f6', borderRight: '1px solid #e4e4e7', padding: 6 }}>
+                        <div style={{ width: 10, height: 10, borderRadius: 2, background: '#09090b', marginBottom: 5 }} />
+                        <div style={{ height: 4, width: '100%', background: '#d4d4d8', marginBottom: 3 }} />
+                        <div style={{ height: 4, width: '70%', background: '#e4e4e7' }} />
+                      </div>
+                      <div style={{ background: '#fafafa', borderRight: '1px solid #e4e4e7', padding: 6 }}>
+                        <div style={{ height: 12, borderRadius: 2, border: '1px solid #1d4ed8', background: 'rgba(29,78,216,0.08)', marginBottom: 4 }} />
+                        <div style={{ height: 10, borderRadius: 2, background: '#f1f1f2' }} />
+                      </div>
+                      <div style={{ background: '#ffffff', padding: 6 }}>
+                        <div style={{ height: 5, width: '72%', background: '#09090b', marginBottom: 5 }} />
+                        <div style={{ height: 3, width: '100%', background: '#d4d4d8', marginBottom: 3 }} />
+                        <div style={{ height: 3, width: '82%', background: '#e4e4e7' }} />
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <div>
+                        <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                          {locale === 'en' ? 'Swiss Editorial' : '瑞士编辑部'}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {locale === 'en' ? 'Crisp 1px grid · Cobalt' : '纯粹 1px 网格 · 钴蓝秩序'}
+                        </div>
+                      </div>
+                      {stylePreset === 'swiss' && <Check size={14} style={{ color: 'var(--gold)' }} />}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`style-option-card ${stylePreset === 'craft' ? 'active' : ''}`}
+                    onClick={() => {
+                      onStylePresetChange('craft');
+                      updatePatch({ stylePreset: 'craft' });
+                    }}
+                  >
+                    <div
+                      className="style-mini-preview"
+                      style={{ background: '#edeae4', border: '1px solid rgba(34,32,29,0.14)', padding: 4, gap: 4 }}
+                    >
+                      <div style={{ background: '#edeae4', padding: 3 }}>
+                        <div style={{ width: 10, height: 10, borderRadius: 3, background: '#22201d', marginBottom: 4 }} />
+                        <div style={{ height: 4, width: '100%', borderRadius: 2, background: '#d7d1c6', marginBottom: 3 }} />
+                        <div style={{ height: 4, width: '70%', borderRadius: 2, background: '#dfd9cf' }} />
+                      </div>
+                      <div style={{ background: '#edeae4', padding: 3 }}>
+                        <div style={{ height: 12, borderRadius: 4, background: '#ffffff', border: '1px solid rgba(194,120,3,0.35)', marginBottom: 4 }} />
+                        <div style={{ height: 10, borderRadius: 4, background: '#e4e0d8' }} />
+                      </div>
+                      <div style={{ background: '#ffffff', borderRadius: 6, padding: 5, boxShadow: '0 2px 6px rgba(34,32,29,0.08)' }}>
+                        <div style={{ height: 5, width: '72%', borderRadius: 2, background: '#22201d', marginBottom: 5 }} />
+                        <div style={{ height: 3, width: '100%', borderRadius: 2, background: '#d7d1c6', marginBottom: 3 }} />
+                        <div style={{ height: 3, width: '82%', borderRadius: 2, background: '#e4e0d8' }} />
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <div>
+                        <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                          {locale === 'en' ? 'Tactile Craft' : '柔砂浮纸'}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {locale === 'en' ? 'Warm sand · Floating paper' : '暖砂画布 · 浮起纸页'}
+                        </div>
+                      </div>
+                      {stylePreset === 'craft' && <Check size={14} style={{ color: 'var(--gold)' }} />}
+                    </div>
                   </button>
                 </div>
               </div>
 
-              {/* AI Direct Output Integration (MCP + Inbox) */}
-              {integration && (
-                <div className="settings-block">
-                  <div className="settings-label" style={{ marginBottom: 4 }}>
-                    <Plug size={13} />
-                    {locale === 'en' ? 'AI Direct Output (MCP & Output Inbox)' : 'AI 工具直出接入（MCP / 直出目录）'}
+              {/* Language */}
+              <div className="settings-row">
+                <div>
+                  <div className="settings-label">
+                    <Globe size={13} />
+                    {locale === 'en' ? 'Interface Language' : '界面语言'}
                   </div>
-                  <div className="settings-desc" style={{ marginBottom: 10, lineHeight: 1.55 }}>
-                    {locale === 'en'
-                      ? 'Connect Antigravity, Claude Code, Cursor, or Codex via MCP, or drop generated files into the built-in Output Inbox to archive directly into Moxu.'
-                      : '将下方 MCP 配置接入 Antigravity / Claude Code / Cursor / Codex，或让脚本直接输出到内置「直出目录」，每次产出都会实时归档进墨序。'}
+                  <div className="settings-desc">
+                    {locale === 'en' ? 'Switch between Simplified Chinese and English' : '支持中英文界面无缝切换'}
                   </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-                    <button
-                      className="btn-outline"
-                      onClick={async () => {
-                        await navigator.clipboard.writeText(integration.mcpConfigJson);
-                        setCopiedMcp(true);
-                        onToast(locale === 'en' ? 'Copied MCP JSON config' : '已复制 MCP 配置 JSON');
-                        setTimeout(() => setCopiedMcp(false), 1800);
+                </div>
+                <div className="segmented-mini">
+                  <button
+                    className={locale === 'zh-CN' ? 'active' : ''}
+                    onClick={() => {
+                      onLocaleChange('zh-CN');
+                      updatePatch({ locale: 'zh-CN' });
+                    }}
+                  >
+                    中文
+                  </button>
+                  <button
+                    className={locale === 'en' ? 'active' : ''}
+                    onClick={() => {
+                      onLocaleChange('en');
+                      updatePatch({ locale: 'en' });
+                    }}
+                  >
+                    English
+                  </button>
+                </div>
+              </div>
+
+              {desktop && settings && (
+                <>
+                  {/* System Tray */}
+                  <div className="settings-row">
+                    <div>
+                      <div className="settings-label">
+                        {locale === 'en' ? 'Minimize to System Tray on Close' : '关闭窗口时最小化到系统托盘'}
+                      </div>
+                      <div className="settings-desc">
+                        {locale === 'en'
+                          ? 'Keep folder watchers and global shortcuts active in the background'
+                          : '保持后台目录监听与全局快捷键持续生效'}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.minimizeToTray}
+                      onChange={(e) => updatePatch({ minimizeToTray: e.target.checked })}
+                    />
+                  </div>
+
+                  {/* Startup */}
+                  <div className="settings-row">
+                    <div>
+                      <div className="settings-label">
+                        {locale === 'en' ? 'Launch at System Startup' : '开机自动启动'}
+                      </div>
+                      <div className="settings-desc">
+                        {locale === 'en'
+                          ? 'Applies when running the packaged desktop installer'
+                          : '打包安装正式版后随系统启动自动后台驻留'}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.launchAtStartup}
+                      onChange={(e) => updatePatch({ launchAtStartup: e.target.checked })}
+                    />
+                  </div>
+
+                  {/* Shortcuts */}
+                  <div className="settings-block">
+                    <div className="settings-label" style={{ marginBottom: 8 }}>
+                      <Keyboard size={13} />
+                      {locale === 'en' ? 'Global Shortcuts' : '全局快捷键'}
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                      <div className="field">
+                        <label className="field-label">
+                          {locale === 'en' ? 'Summon / Hide Window' : '呼出 / 隐藏墨序'}
+                        </label>
+                        <input
+                          className="input"
+                          style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                          value={toggleKey}
+                          onChange={(e) => setToggleKey(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label className="field-label">
+                          {locale === 'en' ? 'Quick Capture Clipboard' : '剪贴板一键收录'}
+                        </label>
+                        <input
+                          className="input"
+                          style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                          value={captureKey}
+                          onChange={(e) => setCaptureKey(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+                      <button
+                        className="btn-outline"
+                        disabled={saving}
+                        onClick={() =>
+                          updatePatch({
+                            toggleWindowShortcut: toggleKey,
+                            quickCaptureShortcut: captureKey,
+                          })
+                        }
+                      >
+                        {locale === 'en' ? 'Apply Shortcuts' : '应用快捷键'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* AI Direct Output Integration (MCP + Inbox) */}
+                  {integration && (
+                    <div className="settings-block">
+                      <div className="settings-label" style={{ marginBottom: 4 }}>
+                        <Plug size={13} />
+                        {locale === 'en' ? 'AI Direct Output (MCP & Output Inbox)' : 'AI 工具直出接入（MCP / 直出目录）'}
+                      </div>
+                      <div className="settings-desc" style={{ marginBottom: 10, lineHeight: 1.55 }}>
+                        {locale === 'en'
+                          ? 'Connect Antigravity, Claude Code, Cursor, or Codex via MCP, or drop generated files into the built-in Output Inbox to archive directly into Moxu.'
+                          : '将下方 MCP 配置接入 Antigravity / Claude Code / Cursor / Codex，或让脚本直接输出到内置「直出目录」，每次产出都会实时归档进墨序。'}
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                        <button
+                          className="btn-outline"
+                          onClick={async () => {
+                            await navigator.clipboard.writeText(integration.mcpConfigJson);
+                            setCopiedMcp(true);
+                            onToast(locale === 'en' ? 'Copied MCP JSON config' : '已复制 MCP 配置 JSON');
+                            setTimeout(() => setCopiedMcp(false), 1800);
+                          }}
+                        >
+                          {copiedMcp ? <Check size={13} style={{ color: '#10b981' }} /> : <Copy size={13} />}
+                          {locale === 'en' ? 'Copy MCP JSON' : '复制 MCP 配置'}
+                        </button>
+                        <button className="btn-outline" onClick={() => api.openInboxDir()}>
+                          <FolderOpen size={13} />
+                          {locale === 'en' ? 'Open AI Output Inbox' : '打开内置直出目录'}
+                        </button>
+                      </div>
+                      <div
+                        style={{
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: 11,
+                          color: 'var(--text-muted)',
+                          wordBreak: 'break-all',
+                        }}
+                      >
+                        Inbox: {integration.inboxDir}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Local Data & Export */}
+                  <div className="settings-block">
+                    <div className="settings-label" style={{ marginBottom: 4 }}>
+                      {locale === 'en' ? 'Local-First Storage & Data Freedom' : '本地数据存储与自由导出'}
+                    </div>
+                    <div
+                      style={{
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 11.5,
+                        color: 'var(--text-muted)',
+                        wordBreak: 'break-all',
+                        marginBottom: 10,
                       }}
                     >
-                      {copiedMcp ? <Check size={13} style={{ color: '#10b981' }} /> : <Copy size={13} />}
-                      {locale === 'en' ? 'Copy MCP JSON' : '复制 MCP 配置'}
-                    </button>
-                    <button className="btn-outline" onClick={() => api.openInboxDir()}>
-                      <FolderOpen size={13} />
-                      {locale === 'en' ? 'Open AI Output Inbox' : '打开内置直出目录'}
-                    </button>
+                      {settings.dataDir}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button className="btn-outline" onClick={() => api.openDataDir()}>
+                        <FolderOpen size={13} />
+                        {locale === 'en' ? 'Open Data Folder' : '打开数据目录'}
+                      </button>
+                      <button
+                        className="btn-outline"
+                        disabled={exporting}
+                        onClick={async () => {
+                          setExporting(true);
+                          try {
+                            const res = await api.exportAllArchive();
+                            if (res.exported) {
+                              onToast(
+                                locale === 'en'
+                                  ? `Exported ${res.count} documents to standard folders`
+                                  : `已导出 ${res.count} 篇文档及全部历史版本`
+                              );
+                            }
+                          } finally {
+                            setExporting(false);
+                          }
+                        }}
+                      >
+                        <Download size={13} />
+                        {exporting
+                          ? locale === 'en'
+                            ? 'Exporting...'
+                            : '正在导出...'
+                          : locale === 'en'
+                            ? 'Export Standard Archive'
+                            : '一键导出全部归档包'}
+                      </button>
+                    </div>
                   </div>
-                  <div
-                    style={{
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: 11,
-                      color: 'var(--text-muted)',
-                      wordBreak: 'break-all',
-                    }}
-                  >
-                    Inbox: {integration.inboxDir}
-                  </div>
-                </div>
+                </>
               )}
 
-              {/* Local Data & Export */}
-              <div className="settings-block">
-                <div className="settings-label" style={{ marginBottom: 4 }}>
-                  {locale === 'en' ? 'Local-First Storage & Data Freedom' : '本地数据存储与自由导出'}
+              {!desktop && (
+                <div style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                  当前运行在浏览器预览模式。运行独立桌面客户端（Electron）即可启用系统托盘、全局快捷键、原生文件夹选择、Word 直开自动存版与一键归档导出。
                 </div>
-                <div
-                  style={{
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: 11.5,
-                    color: 'var(--text-muted)',
-                    wordBreak: 'break-all',
-                    marginBottom: 10,
-                  }}
-                >
-                  {settings.dataDir}
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button className="btn-outline" onClick={() => api.openDataDir()}>
-                    <FolderOpen size={13} />
-                    {locale === 'en' ? 'Open Data Folder' : '打开数据目录'}
-                  </button>
-                  <button
-                    className="btn-outline"
-                    disabled={exporting}
-                    onClick={async () => {
-                      setExporting(true);
-                      try {
-                        const res = await api.exportAllArchive();
-                        if (res.exported) {
-                          onToast(
-                            locale === 'en'
-                              ? `Exported ${res.count} documents to standard folders`
-                              : `已导出 ${res.count} 篇文档及全部历史版本`
-                          );
-                        }
-                      } finally {
-                        setExporting(false);
-                      }
-                    }}
-                  >
-                    <Download size={13} />
-                    {exporting
-                      ? locale === 'en'
-                        ? 'Exporting...'
-                        : '正在导出...'
-                      : locale === 'en'
-                        ? 'Export Standard Archive'
-                        : '一键导出全部归档包'}
-                  </button>
-                </div>
-              </div>
+              )}
             </>
-          )}
+          ) : (
+            <div className="trash-panel">
+              <div className="trash-toolbar">
+                <span className="trash-summary">
+                  {trashItems.length > 0
+                    ? locale === 'en'
+                      ? `${trashItems.length} item(s) · Restore anytime`
+                      : `共 ${trashItems.length} 项 · 可随时恢复至原列表`
+                    : locale === 'en'
+                      ? 'Deleted documents and versions are kept here until purged.'
+                      : '删除的文档与历史版本会暂存在此，可随时恢复。'}
+                </span>
+                {trashItems.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-outline trash-empty-btn"
+                    disabled={busyTrashKey !== null}
+                    onClick={handleEmptyTrash}
+                  >
+                    <Trash2 size={13} />
+                    <span>{locale === 'en' ? 'Empty Trash' : '清空回收站'}</span>
+                  </button>
+                )}
+              </div>
 
-          {!desktop && (
-            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.6 }}>
-              当前运行在浏览器预览模式。运行独立桌面客户端（Electron）即可启用系统托盘、全局快捷键、原生文件夹选择、Word 直开自动存版与一键归档导出。
+              {trashLoading && trashItems.length === 0 ? (
+                <div className="trash-empty">
+                  <div className="trash-empty-desc">
+                    {locale === 'en' ? 'Loading...' : '正在加载...'}
+                  </div>
+                </div>
+              ) : trashItems.length === 0 ? (
+                <div className="trash-empty">
+                  <div className="empty-icon" style={{ width: 40, height: 40 }}>
+                    <Trash2 size={17} />
+                  </div>
+                  <div className="empty-title" style={{ fontSize: 13.5 }}>
+                    {locale === 'en' ? 'Trash is empty' : '回收站为空'}
+                  </div>
+                  <div className="trash-empty-desc">
+                    {locale === 'en'
+                      ? 'When you delete a document or version, it moves here first so nothing is lost by accident.'
+                      : '误删的文档或历史版本会先移入这里，不会立即彻底清除。'}
+                  </div>
+                </div>
+              ) : (
+                <div className="trash-list">
+                  {trashItems.map((item) => {
+                    const key = `${item.kind}:${item.id}`;
+                    const isBusy = busyTrashKey === key || busyTrashKey === '__empty__';
+                    const kindLabel =
+                      item.kind === 'document'
+                        ? (item.version_count || 1) > 1
+                          ? locale === 'en'
+                            ? `Doc · ${item.version_count}v`
+                            : `整篇 · ${item.version_count}版`
+                          : locale === 'en'
+                            ? 'Document'
+                            : '整篇文档'
+                        : item.version_label || 'v1';
+
+                    return (
+                      <div key={key} className="trash-item">
+                        <div className="trash-item-main">
+                          <div className="trash-item-head">
+                            <span className="trash-item-title" title={item.title}>
+                              {item.title}
+                            </span>
+                            <span
+                              className={`trash-kind-badge ${item.kind === 'version' ? 'is-version' : ''}`}
+                            >
+                              {kindLabel}
+                            </span>
+                          </div>
+                          <div className="trash-item-meta">
+                            <span className="trash-meta-ai">
+                              <span
+                                className="model-dot"
+                                style={{ background: getModelColor(item.ai_model) }}
+                              />
+                              <span>{item.ai_model}</span>
+                            </span>
+                            {item.file_ext && <span className="trash-meta-ext">{item.file_ext}</span>}
+                            <span
+                              className="trash-meta-time"
+                              title={formatDateTime(item.deleted_at)}
+                            >
+                              {locale === 'en'
+                                ? `Deleted ${formatRelativeTime(item.deleted_at)}`
+                                : `删除于 ${formatRelativeTime(item.deleted_at)}`}
+                            </span>
+                          </div>
+                          {item.note && (
+                            <div className="trash-item-note" title={item.note}>
+                              {item.note}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="trash-item-actions">
+                          <button
+                            type="button"
+                            className="btn-outline trash-restore-btn"
+                            disabled={isBusy}
+                            onClick={() => handleRestoreItem(item)}
+                          >
+                            <RotateCcw size={12} />
+                            <span>{locale === 'en' ? 'Restore' : '恢复'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-icon trash-purge-btn"
+                            disabled={isBusy}
+                            title={locale === 'en' ? 'Delete permanently' : '彻底删除'}
+                            onClick={() => handlePurgeItem(item)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>

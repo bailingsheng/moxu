@@ -332,6 +332,39 @@ function registerIpcHandlers(): void {
     return { deleted };
   });
 
+  ipcMain.handle('db:listTrash', () => dbStore.listTrash());
+
+  ipcMain.handle('db:restoreDocument', (_e, id: string) => {
+    const restored = dbStore.restoreDocument(id);
+    if (restored) {
+      broadcastEvent({ type: 'document_updated', documentId: restored.id });
+    }
+    return restored;
+  });
+
+  ipcMain.handle('db:restoreVersion', (_e, verId: string) => {
+    const restored = dbStore.restoreVersion(verId);
+    if (restored) {
+      broadcastEvent({ type: 'version_updated', documentId: restored.document_id, versionId: restored.id });
+    }
+    return restored;
+  });
+
+  ipcMain.handle('db:permanentlyDeleteDocument', (_e, id: string) => {
+    const deleted = dbStore.permanentlyDeleteDocument(id);
+    return { deleted };
+  });
+
+  ipcMain.handle('db:permanentlyDeleteVersion', (_e, verId: string) => {
+    const deleted = dbStore.permanentlyDeleteVersion(verId);
+    return { deleted };
+  });
+
+  ipcMain.handle('db:emptyTrash', () => {
+    const removed = dbStore.emptyTrash();
+    return { removed };
+  });
+
   ipcMain.handle('db:addVersionText', (_e, docId: string, payload) => {
     const ver = dbStore.addVersionToDocument({
       documentId: docId,

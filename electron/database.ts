@@ -9,6 +9,7 @@ import type {
   Facets,
   ListFilterParams,
   TimelineItem,
+  TrashItem,
   VersionItem,
 } from '../shared/types.js';
 
@@ -49,7 +50,7 @@ export interface AddVersionInput {
   versionLabelOverride?: string | null;
 }
 
-const CURRENT_SCHEMA_VERSION = 2;
+const CURRENT_SCHEMA_VERSION = 3;
 
 export function newId(prefix = ''): string {
   return `${prefix}${crypto.randomBytes(8).toString('hex')}`;
@@ -97,6 +98,7 @@ export class WorkbenchDatabase {
         pinned INTEGER NOT NULL DEFAULT 0,
         source_path TEXT,
         is_sample INTEGER NOT NULL DEFAULT 0,
+        deleted_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -120,6 +122,7 @@ export class WorkbenchDatabase {
         pdf_blob_hash TEXT,
         pdf_size INTEGER NOT NULL DEFAULT 0,
         is_binary INTEGER NOT NULL DEFAULT 0,
+        deleted_at TEXT,
         created_at TEXT NOT NULL,
         FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
       );
@@ -141,6 +144,13 @@ export class WorkbenchDatabase {
     `);
 
     // Safe idempotent column migrations for existing databases
+    const docCols = new Set(
+      (this.db.prepare('PRAGMA table_info(documents)').all() as { name: string }[]).map((c) => c.name)
+    );
+    if (!docCols.has('deleted_at')) {
+      this.db.exec('ALTER TABLE documents ADD COLUMN deleted_at TEXT;');
+    }
+
     const verCols = new Set(
       (this.db.prepare('PRAGMA table_info(versions)').all() as { name: string }[]).map((c) => c.name)
     );
@@ -149,6 +159,9 @@ export class WorkbenchDatabase {
     }
     if (!verCols.has('pdf_size')) {
       this.db.exec('ALTER TABLE versions ADD COLUMN pdf_size INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!verCols.has('deleted_at')) {
+      this.db.exec('ALTER TABLE versions ADD COLUMN deleted_at TEXT;');
     }
 
     const row = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as
@@ -178,24 +191,26 @@ export class WorkbenchDatabase {
   }
 
   private computeNextVersionMeta(documentId: string, parentVersionId: string | null) {
-    const existing = this.db
+    const all = this.db
       .prepare(
-        'SELECT id, version_number, version_label, parent_version_id FROM versions WHERE document_id = ? ORDER BY version_number ASC'
+        'SELECT id, version_number, version_label, parent_version_id, deleted_at FROM versions WHERE document_id = ? ORDER BY version_number ASC'
       )
       .all(documentId) as {
       id: string;
       version_number: number;
       version_label: string;
       parent_version_id: string | null;
+      deleted_at: string | null;
     }[];
 
-    const nextNum = existing.length === 0 ? 1 : existing[existing.length - 1].version_number + 1;
+    const existing = all.filter((v) => !v.deleted_at);
+    const nextNum = all.length === 0 ? 1 : all[all.length - 1].version_number + 1;
+    const topMax = all.reduce((max, v) => {
+      const m = /^v(\d+)$/.exec(v.version_label);
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, 0);
 
     if (!parentVersionId || existing.length === 0) {
-      const topMax = existing.reduce((max, v) => {
-        const m = /^v(\d+)$/.exec(v.version_label);
-        return m ? Math.max(max, Number(m[1])) : max;
-      }, 0);
       return {
         versionNumber: nextNum,
         versionLabel: `v${topMax + 1}`,
@@ -205,10 +220,6 @@ export class WorkbenchDatabase {
 
     const parent = existing.find((v) => v.id === parentVersionId);
     if (!parent) {
-      const topMax = existing.reduce((max, v) => {
-        const m = /^v(\d+)$/.exec(v.version_label);
-        return m ? Math.max(max, Number(m[1])) : max;
-      }, 0);
       return {
         versionNumber: nextNum,
         versionLabel: `v${topMax + 1}`,
@@ -219,17 +230,13 @@ export class WorkbenchDatabase {
     const latest = existing[existing.length - 1];
     const siblingsOfParent = existing.filter((v) => v.parent_version_id === parent.id);
     if (parent.id === latest.id && siblingsOfParent.length === 0 && !parent.version_label.includes('.')) {
-      const topMax = existing.reduce((max, v) => {
-        const m = /^v(\d+)$/.exec(v.version_label);
-        return m ? Math.max(max, Number(m[1])) : max;
-      }, 0);
       return { versionNumber: nextNum, versionLabel: `v${topMax + 1}`, resolvedParentId: parent.id };
     }
 
     const baseLabel = parent.version_label;
     let branchIdx = 1;
     let candidate = `${baseLabel}.${branchIdx}`;
-    const existingLabels = new Set(existing.map((v) => v.version_label));
+    const existingLabels = new Set(all.map((v) => v.version_label));
     while (existingLabels.has(candidate)) {
       branchIdx += 1;
       candidate = `${baseLabel}.${branchIdx}`;
@@ -365,7 +372,7 @@ export class WorkbenchDatabase {
   }
 
   listDocuments(params: ListFilterParams = {}): DocumentSummary[] {
-    const clauses: string[] = [];
+    const clauses: string[] = ['d.deleted_at IS NULL'];
     const values: (string | number)[] = [];
 
     if (params.status) {
@@ -380,14 +387,16 @@ export class WorkbenchDatabase {
       clauses.push("(d.pinned = 1 OR d.status = 'final')");
     }
     if (params.aiModel) {
-      clauses.push('EXISTS (SELECT 1 FROM versions vx WHERE vx.document_id = d.id AND vx.ai_model = ?)');
+      clauses.push(
+        'EXISTS (SELECT 1 FROM versions vx WHERE vx.document_id = d.id AND vx.deleted_at IS NULL AND vx.ai_model = ?)'
+      );
       values.push(params.aiModel);
     }
     if (params.q && params.q.trim()) {
       const like = `%${params.q.trim()}%`;
       clauses.push(`(
         d.title LIKE ? OR d.category LIKE ? OR EXISTS (
-          SELECT 1 FROM versions vs WHERE vs.document_id = d.id AND (
+          SELECT 1 FROM versions vs WHERE vs.document_id = d.id AND vs.deleted_at IS NULL AND (
             vs.content_text LIKE ? OR vs.prompt LIKE ? OR vs.note LIKE ? OR vs.ai_model LIKE ? OR vs.file_name LIKE ?
           )
         )
@@ -400,7 +409,7 @@ export class WorkbenchDatabase {
       .prepare(
         `SELECT
            d.*,
-           (SELECT COUNT(*) FROM versions vc WHERE vc.document_id = d.id) AS version_count,
+           (SELECT COUNT(*) FROM versions vc WHERE vc.document_id = d.id AND vc.deleted_at IS NULL) AS version_count,
            cv.version_label AS current_version_label,
            cv.ai_model AS current_ai_model,
            cv.file_ext AS current_file_ext,
@@ -412,9 +421,9 @@ export class WorkbenchDatabase {
            lv.file_ext AS latest_file_ext,
            lv.created_at AS latest_created_at
          FROM documents d
-         LEFT JOIN versions cv ON cv.id = d.current_version_id
+         LEFT JOIN versions cv ON cv.id = d.current_version_id AND cv.deleted_at IS NULL
          LEFT JOIN versions lv ON lv.id = (
-           SELECT id FROM versions WHERE document_id = d.id ORDER BY created_at DESC, version_number DESC LIMIT 1
+           SELECT id FROM versions WHERE document_id = d.id AND deleted_at IS NULL ORDER BY created_at DESC, version_number DESC LIMIT 1
          )
          ${where}
          ORDER BY d.pinned DESC, d.updated_at DESC`
@@ -431,7 +440,7 @@ export class WorkbenchDatabase {
       .prepare(
         `SELECT document_id, ai_model
          FROM versions
-         WHERE document_id IN (${placeholders})
+         WHERE document_id IN (${placeholders}) AND deleted_at IS NULL
          ORDER BY created_at ASC, version_number ASC`
       )
       .all(...docIds) as { document_id: string; ai_model: string }[];
@@ -461,7 +470,7 @@ export class WorkbenchDatabase {
   }
 
   listTimeline(params: ListFilterParams = {}): TimelineItem[] {
-    const clauses: string[] = [];
+    const clauses: string[] = ['d.deleted_at IS NULL', 'v.deleted_at IS NULL'];
     const values: (string | number)[] = [];
 
     if (params.aiModel) {
@@ -497,7 +506,7 @@ export class WorkbenchDatabase {
            SUBSTR(v.content_text, 1, 200) AS excerpt,
            d.title AS document_title, d.status AS document_status, d.category AS document_category,
            d.current_version_id AS document_current_version_id, d.pinned AS document_pinned,
-           (SELECT COUNT(*) FROM versions vc WHERE vc.document_id = d.id) AS document_version_count
+           (SELECT COUNT(*) FROM versions vc WHERE vc.document_id = d.id AND vc.deleted_at IS NULL) AS document_version_count
          FROM versions v
          JOIN documents d ON d.id = v.document_id
          ${where}
@@ -510,13 +519,13 @@ export class WorkbenchDatabase {
   }
 
   getDocumentWithVersions(docId: string): DocumentDetail | null {
-    const doc = this.db.prepare('SELECT * FROM documents WHERE id = ?').get(docId) as
+    const doc = this.db.prepare('SELECT * FROM documents WHERE id = ? AND deleted_at IS NULL').get(docId) as
       | Omit<DocumentDetail, 'versions'>
       | undefined;
     if (!doc) return null;
 
     const versions = this.db
-      .prepare('SELECT * FROM versions WHERE document_id = ? ORDER BY version_number ASC, created_at ASC')
+      .prepare('SELECT * FROM versions WHERE document_id = ? AND deleted_at IS NULL ORDER BY version_number ASC, created_at ASC')
       .all(docId) as unknown as VersionItem[];
 
     return { ...doc, versions: versions.map((v) => ({ ...v })) };
@@ -594,22 +603,25 @@ export class WorkbenchDatabase {
     documentId?: string;
     fallbackVersionId?: string;
   } {
-    const ver = this.db.prepare('SELECT * FROM versions WHERE id = ?').get(verId) as VersionItem | undefined;
+    const ver = this.db
+      .prepare('SELECT * FROM versions WHERE id = ? AND deleted_at IS NULL')
+      .get(verId) as VersionItem | undefined;
     if (!ver) return { deleted: false };
 
+    const now = new Date().toISOString();
     const siblings = this.db
-      .prepare('SELECT id FROM versions WHERE document_id = ? AND id != ? ORDER BY created_at DESC, version_number DESC')
+      .prepare(
+        'SELECT id FROM versions WHERE document_id = ? AND id != ? AND deleted_at IS NULL ORDER BY created_at DESC, version_number DESC'
+      )
       .all(ver.document_id, verId) as { id: string }[];
 
     if (siblings.length === 0) {
-      this.db.prepare('DELETE FROM documents WHERE id = ?').run(ver.document_id);
+      // Soft-delete the whole document while keeping its last version intact so restoring brings back everything
+      this.db.prepare('UPDATE documents SET deleted_at = ? WHERE id = ?').run(now, ver.document_id);
       return { deleted: true, documentDeleted: true, documentId: ver.document_id };
     }
 
-    this.db
-      .prepare('UPDATE versions SET parent_version_id = ? WHERE parent_version_id = ?')
-      .run(ver.parent_version_id, verId);
-    this.db.prepare('DELETE FROM versions WHERE id = ?').run(verId);
+    this.db.prepare('UPDATE versions SET deleted_at = ? WHERE id = ?').run(now, verId);
 
     const doc = this.db.prepare('SELECT current_version_id FROM documents WHERE id = ?').get(ver.document_id) as
       | { current_version_id: string | null }
@@ -629,33 +641,246 @@ export class WorkbenchDatabase {
   }
 
   deleteDocument(docId: string): boolean {
-    const info = this.db.prepare('DELETE FROM documents WHERE id = ?').run(docId);
+    const now = new Date().toISOString();
+    const info = this.db
+      .prepare('UPDATE documents SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
+      .run(now, docId);
     return Number(info.changes) > 0;
+  }
+
+  listTrash(): TrashItem[] {
+    const trashedDocs = this.db
+      .prepare(
+        `SELECT
+           d.id,
+           d.title,
+           d.deleted_at,
+           (SELECT COUNT(*) FROM versions vc WHERE vc.document_id = d.id AND vc.deleted_at IS NULL) AS version_count,
+           lv.ai_model AS latest_ai_model,
+           lv.note AS latest_note,
+           lv.file_ext AS latest_file_ext
+         FROM documents d
+         LEFT JOIN versions lv ON lv.id = (
+           SELECT id FROM versions WHERE document_id = d.id ORDER BY (deleted_at IS NOT NULL) ASC, created_at DESC, version_number DESC LIMIT 1
+         )
+         WHERE d.deleted_at IS NOT NULL`
+      )
+      .all() as {
+      id: string;
+      title: string;
+      deleted_at: string;
+      version_count: number;
+      latest_ai_model: string | null;
+      latest_note: string | null;
+      latest_file_ext: string | null;
+    }[];
+
+    const trashedVers = this.db
+      .prepare(
+        `SELECT
+           v.id,
+           v.document_id,
+           v.version_label,
+           v.ai_model,
+           v.note,
+           v.file_ext,
+           v.deleted_at,
+           d.title AS document_title
+         FROM versions v
+         JOIN documents d ON d.id = v.document_id
+         WHERE v.deleted_at IS NOT NULL AND d.deleted_at IS NULL`
+      )
+      .all() as {
+      id: string;
+      document_id: string;
+      version_label: string;
+      ai_model: string;
+      note: string;
+      file_ext: string;
+      deleted_at: string;
+      document_title: string;
+    }[];
+
+    const items: TrashItem[] = [
+      ...trashedDocs.map((d) => ({
+        kind: 'document' as const,
+        id: d.id,
+        document_id: d.id,
+        title: d.title,
+        version_count: Math.max(1, Number(d.version_count) || 1),
+        ai_model: d.latest_ai_model || '未指定',
+        note: d.latest_note || '',
+        file_ext: d.latest_file_ext || '.md',
+        deleted_at: d.deleted_at,
+      })),
+      ...trashedVers.map((v) => ({
+        kind: 'version' as const,
+        id: v.id,
+        document_id: v.document_id,
+        title: v.document_title,
+        version_label: v.version_label,
+        ai_model: v.ai_model || '未指定',
+        note: v.note || '',
+        file_ext: v.file_ext || '.md',
+        deleted_at: v.deleted_at,
+      })),
+    ];
+
+    items.sort((a, b) => new Date(b.deleted_at).getTime() - new Date(a.deleted_at).getTime());
+    return items;
+  }
+
+  restoreDocument(docId: string): DocumentDetail | null {
+    const existing = this.db
+      .prepare('SELECT id, current_version_id FROM documents WHERE id = ? AND deleted_at IS NOT NULL')
+      .get(docId) as { id: string; current_version_id: string | null } | undefined;
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    this.db.prepare('UPDATE documents SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(now, docId);
+
+    // Ensure at least one version is active (in case all versions were individually trashed before doc was trashed)
+    const activeCount = this.db
+      .prepare('SELECT COUNT(*) AS c FROM versions WHERE document_id = ? AND deleted_at IS NULL')
+      .get(docId) as { c: number };
+    if (activeCount.c === 0) {
+      this.db.prepare('UPDATE versions SET deleted_at = NULL WHERE document_id = ?').run(docId);
+    }
+
+    const latest = this.getLatestVersionForDocument(docId);
+    if (latest) {
+      const curOk = existing.current_version_id
+        ? this.db
+            .prepare('SELECT id FROM versions WHERE id = ? AND deleted_at IS NULL')
+            .get(existing.current_version_id)
+        : null;
+      if (!curOk) {
+        this.db.prepare('UPDATE documents SET current_version_id = ? WHERE id = ?').run(latest.id, docId);
+      }
+    }
+
+    return this.getDocumentWithVersions(docId);
+  }
+
+  restoreVersion(verId: string): VersionItem | null {
+    const existing = this.db
+      .prepare('SELECT id, document_id FROM versions WHERE id = ? AND deleted_at IS NOT NULL')
+      .get(verId) as { id: string; document_id: string } | undefined;
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    this.db.prepare('UPDATE versions SET deleted_at = NULL WHERE id = ?').run(verId);
+    this.db
+      .prepare('UPDATE documents SET deleted_at = NULL, updated_at = ? WHERE id = ?')
+      .run(now, existing.document_id);
+
+    return this.getVersionById(verId);
+  }
+
+  cleanupUnreferencedBlobs(): number {
+    const rows = this.db.prepare('SELECT blob_hash, pdf_blob_hash FROM versions').all() as {
+      blob_hash: string | null;
+      pdf_blob_hash: string | null;
+    }[];
+    const used = new Set<string>();
+    for (const r of rows) {
+      if (r.blob_hash) used.add(r.blob_hash);
+      if (r.pdf_blob_hash) used.add(r.pdf_blob_hash);
+    }
+
+    let removed = 0;
+    try {
+      for (const name of fs.readdirSync(this.blobsDir)) {
+        if (!used.has(name)) {
+          fs.rmSync(path.join(this.blobsDir, name), { force: true });
+          removed++;
+        }
+      }
+    } catch {
+      // ignore fs cleanup error
+    }
+    return removed;
+  }
+
+  permanentlyDeleteDocument(docId: string): boolean {
+    const info = this.db.prepare('DELETE FROM documents WHERE id = ?').run(docId);
+    if (Number(info.changes) > 0) {
+      this.cleanupUnreferencedBlobs();
+      return true;
+    }
+    return false;
+  }
+
+  permanentlyDeleteVersion(verId: string): boolean {
+    const ver = this.db.prepare('SELECT id, document_id, parent_version_id FROM versions WHERE id = ?').get(verId) as
+      | { id: string; document_id: string; parent_version_id: string | null }
+      | undefined;
+    if (!ver) return false;
+
+    this.db
+      .prepare('UPDATE versions SET parent_version_id = ? WHERE parent_version_id = ?')
+      .run(ver.parent_version_id, verId);
+    const info = this.db.prepare('DELETE FROM versions WHERE id = ?').run(verId);
+    const remaining = this.db
+      .prepare('SELECT COUNT(*) AS c FROM versions WHERE document_id = ?')
+      .get(ver.document_id) as { c: number };
+    if (remaining.c === 0) {
+      this.db.prepare('DELETE FROM documents WHERE id = ?').run(ver.document_id);
+    }
+    if (Number(info.changes) > 0) {
+      this.cleanupUnreferencedBlobs();
+      return true;
+    }
+    return false;
+  }
+
+  emptyTrash(): number {
+    const docInfo = this.db.prepare('DELETE FROM documents WHERE deleted_at IS NOT NULL').run();
+    const verInfo = this.db.prepare('DELETE FROM versions WHERE deleted_at IS NOT NULL').run();
+    const total = Number(docInfo.changes) + Number(verInfo.changes);
+    if (total > 0) {
+      this.cleanupUnreferencedBlobs();
+    }
+    return total;
   }
 
   clearSampleDocuments(): number {
     const info = this.db.prepare('DELETE FROM documents WHERE is_sample = 1').run();
+    if (Number(info.changes) > 0) {
+      this.cleanupUnreferencedBlobs();
+    }
     return Number(info.changes);
   }
 
   getFacets(): Facets {
     const models = this.db
       .prepare(
-        'SELECT ai_model AS name, COUNT(DISTINCT document_id) AS count FROM versions GROUP BY ai_model ORDER BY count DESC, ai_model ASC'
+        `SELECT v.ai_model AS name, COUNT(DISTINCT v.document_id) AS count
+         FROM versions v
+         JOIN documents d ON d.id = v.document_id
+         WHERE d.deleted_at IS NULL AND v.deleted_at IS NULL
+         GROUP BY v.ai_model
+         ORDER BY count DESC, v.ai_model ASC`
       )
       .all() as { name: string; count: number }[];
 
     const categories = this.db
-      .prepare('SELECT category AS name, COUNT(*) AS count FROM documents GROUP BY category ORDER BY count DESC, category ASC')
+      .prepare(
+        'SELECT category AS name, COUNT(*) AS count FROM documents WHERE deleted_at IS NULL GROUP BY category ORDER BY count DESC, category ASC'
+      )
       .all() as { name: string; count: number }[];
 
     const stats = this.db
       .prepare(
         `SELECT
-           (SELECT COUNT(*) FROM documents) AS total_documents,
-           (SELECT COUNT(*) FROM versions) AS total_versions,
-           (SELECT COUNT(*) FROM documents WHERE pinned = 1 OR status = 'final') AS final_documents,
-           (SELECT COUNT(*) FROM documents WHERE is_sample = 1) AS sample_documents`
+           (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL) AS total_documents,
+           (SELECT COUNT(*) FROM versions v JOIN documents d ON d.id = v.document_id WHERE d.deleted_at IS NULL AND v.deleted_at IS NULL) AS total_versions,
+           (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND (pinned = 1 OR status = 'final')) AS final_documents,
+           (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND is_sample = 1) AS sample_documents,
+           (
+             (SELECT COUNT(*) FROM documents WHERE deleted_at IS NOT NULL) +
+             (SELECT COUNT(*) FROM versions v JOIN documents d ON d.id = v.document_id WHERE v.deleted_at IS NOT NULL AND d.deleted_at IS NULL)
+           ) AS trash_count`
       )
       .get() as Facets['stats'];
 
@@ -667,16 +892,18 @@ export class WorkbenchDatabase {
   }
 
   findDocumentBySourcePath(sourcePath: string): { id: string; title: string } | undefined {
-    return this.db.prepare('SELECT id, title FROM documents WHERE source_path = ?').get(sourcePath) as
-      | { id: string; title: string }
-      | undefined;
+    return this.db
+      .prepare('SELECT id, title FROM documents WHERE source_path = ? AND deleted_at IS NULL')
+      .get(sourcePath) as { id: string; title: string } | undefined;
   }
 
   findDocumentByTitle(title: string): { id: string; title: string } | undefined {
     const trimmed = (title || '').trim();
     if (!trimmed) return undefined;
     return this.db
-      .prepare('SELECT id, title FROM documents WHERE LOWER(TRIM(title)) = LOWER(?) ORDER BY updated_at DESC LIMIT 1')
+      .prepare(
+        'SELECT id, title FROM documents WHERE LOWER(TRIM(title)) = LOWER(?) AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1'
+      )
       .get(trimmed) as { id: string; title: string } | undefined;
   }
 
@@ -698,7 +925,9 @@ export class WorkbenchDatabase {
 
   getLatestVersionForDocument(docId: string): VersionItem | undefined {
     return this.db
-      .prepare('SELECT * FROM versions WHERE document_id = ? ORDER BY created_at DESC, version_number DESC LIMIT 1')
+      .prepare(
+        'SELECT * FROM versions WHERE document_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, version_number DESC LIMIT 1'
+      )
       .get(docId) as VersionItem | undefined;
   }
 
@@ -708,7 +937,9 @@ export class WorkbenchDatabase {
    */
   exportAllToFolder(destDir: string): number {
     fs.mkdirSync(destDir, { recursive: true });
-    const docs = this.db.prepare('SELECT id FROM documents ORDER BY updated_at DESC').all() as { id: string }[];
+    const docs = this.db
+      .prepare('SELECT id FROM documents WHERE deleted_at IS NULL ORDER BY updated_at DESC')
+      .all() as { id: string }[];
     let count = 0;
 
     for (const { id } of docs) {

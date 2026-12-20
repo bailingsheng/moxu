@@ -95,7 +95,21 @@ export interface Facets {
     total_versions: number;
     final_documents: number;
     sample_documents: number;
+    trash_count?: number;
   };
+}
+
+export interface TrashItem {
+  kind: 'document' | 'version';
+  id: string;
+  document_id: string;
+  title: string;
+  version_label?: string | null;
+  version_count?: number;
+  ai_model: string;
+  note: string;
+  file_ext: string;
+  deleted_at: string;
 }
 
 export interface WatcherFolder {
@@ -196,6 +210,12 @@ export interface FolioDesktopBridge {
     patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string }>
   ) => Promise<DocumentDetail>;
   deleteDocument: (id: string) => Promise<{ deleted: boolean }>;
+  listTrash: () => Promise<TrashItem[]>;
+  restoreDocument: (id: string) => Promise<DocumentDetail | null>;
+  restoreVersion: (verId: string) => Promise<VersionItem | null>;
+  permanentlyDeleteDocument: (id: string) => Promise<{ deleted: boolean }>;
+  permanentlyDeleteVersion: (verId: string) => Promise<{ deleted: boolean }>;
+  emptyTrash: () => Promise<{ removed: number }>;
   addVersionText: (
     docId: string,
     payload: {

@@ -187,3 +187,106 @@ test('listDocuments orders distinct earlier AI models ahead of the last-modified
     cleanup();
   }
 });
+
+test('soft-deletes documents and versions into Trash, restores without label collision, and purges unreferenced blobs', () => {
+  const { store, dir, cleanup } = createTempDb();
+  try {
+    const { docId: docA, verId: a1 } = store.createDocumentWithVersion({
+      title: '回收站测试文档 A',
+      aiModel: 'Claude',
+      note: 'A 首版',
+      contentText: '文档 A 第一版正文内容',
+    });
+    const a2 = store.addVersionToDocument({
+      documentId: docA,
+      parentVersionId: a1,
+      aiModel: 'Gemini',
+      note: 'A 第二版',
+      contentText: '文档 A 第二版正文内容',
+    });
+
+    const { docId: docB, verId: b1 } = store.createDocumentWithVersion({
+      title: '回收站测试文档 B',
+      aiModel: 'Antigravity',
+      note: 'B 唯一版本',
+      contentText: '文档 B 独有正文内容',
+    });
+
+    const a2BlobHash = a2.blob_hash;
+    const b1BlobHash = store.getVersionById(b1)!.blob_hash;
+    const blobsDir = path.join(dir, 'blobs');
+    assert.ok(fs.existsSync(path.join(blobsDir, a2BlobHash)));
+    assert.ok(fs.existsSync(path.join(blobsDir, b1BlobHash)));
+
+    // 1. Soft-delete v2 of docA -> still in Trash, hidden from live views
+    const delA2 = store.deleteVersion(a2.id);
+    assert.equal(delA2.deleted, true);
+    assert.equal(delA2.documentDeleted, false);
+    assert.equal(delA2.fallbackVersionId, a1);
+    assert.equal(store.getDocumentWithVersions(docA)!.versions.length, 1);
+
+    // 2. Adding a new version while a2 is in Trash must not collide with 'v2'
+    const a3 = store.addVersionToDocument({
+      documentId: docA,
+      parentVersionId: a1,
+      aiModel: 'DeepSeek',
+      contentText: '文档 A 新建第三版',
+    });
+    assert.equal(a3.version_label, 'v3');
+
+    // 3. Deleting the sole version of docB soft-deletes docB cleanly as a single Trash document
+    const delB1 = store.deleteVersion(b1);
+    assert.equal(delB1.deleted, true);
+    assert.equal(delB1.documentDeleted, true);
+    assert.equal(store.listDocuments().length, 1);
+    assert.equal(store.findDocumentByTitle('回收站测试文档 B'), undefined);
+    assert.equal(store.listTimeline({ q: '独有正文' }).length, 0);
+
+    // Export should exclude trashed docs & versions
+    const exportDir = path.join(dir, 'exported-trash-check');
+    assert.equal(store.exportAllToFolder(exportDir), 1);
+
+    // Trash should have 2 items: docB (document) and a2 (version)
+    assert.equal(store.getFacets().stats.trash_count, 2);
+    const trash = store.listTrash();
+    assert.equal(trash.length, 2);
+    assert.ok(trash.some((t) => t.kind === 'document' && t.id === docB));
+    assert.ok(trash.some((t) => t.kind === 'version' && t.id === a2.id && t.version_label === 'v2'));
+
+    // 4. Restore a2 -> docA now has v1, v2, v3 with no collisions
+    const restoredA2 = store.restoreVersion(a2.id);
+    assert.ok(restoredA2);
+    const docADetail = store.getDocumentWithVersions(docA)!;
+    assert.equal(docADetail.versions.length, 3);
+    assert.deepEqual(
+      docADetail.versions.map((v) => v.version_label),
+      ['v1', 'v2', 'v3']
+    );
+    assert.equal(store.listTrash().length, 1);
+
+    // 5. Restore docB -> back in active library with its version intact
+    const restoredB = store.restoreDocument(docB);
+    assert.ok(restoredB);
+    assert.equal(restoredB!.versions.length, 1);
+    assert.equal(restoredB!.current_version_id, b1);
+    assert.equal(store.listDocuments().length, 2);
+    assert.equal(store.listTrash().length, 0);
+
+    // 6. Move docB and a2 back to Trash, then emptyTrash -> permanently deletes rows & sweeps blobs
+    assert.equal(store.deleteDocument(docB), true);
+    assert.equal(store.deleteVersion(a2.id).deleted, true);
+    assert.equal(store.listTrash().length, 2);
+
+    const purged = store.emptyTrash();
+    assert.equal(purged, 2);
+    assert.equal(store.listTrash().length, 0);
+    assert.equal(store.getFacets().stats.trash_count, 0);
+    assert.equal(fs.existsSync(path.join(blobsDir, a2BlobHash)), false);
+    assert.equal(fs.existsSync(path.join(blobsDir, b1BlobHash)), false);
+    // Active v1 blob must remain intact
+    const a1BlobHash = store.getVersionById(a1)!.blob_hash;
+    assert.equal(fs.existsSync(path.join(blobsDir, a1BlobHash)), true);
+  } finally {
+    cleanup();
+  }
+});

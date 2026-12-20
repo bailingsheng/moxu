@@ -8,6 +8,7 @@ import type {
   IntegrationInfo,
   ListFilterParams,
   TimelineItem,
+  TrashItem,
   VersionItem,
   WatcherFolder,
 } from './types';
@@ -146,6 +147,44 @@ export const api = {
   deleteDocument: (id: string): Promise<{ deleted: boolean }> => {
     if (window.folioDesktop) return window.folioDesktop.deleteDocument(id);
     return httpRequest<{ deleted: boolean }>(`/api/documents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  listTrash: (): Promise<TrashItem[]> => {
+    if (window.folioDesktop) return window.folioDesktop.listTrash();
+    return httpRequest<{ items: TrashItem[] }>('/api/trash').then((r) => r.items);
+  },
+
+  restoreDocument: (id: string): Promise<DocumentDetail | null> => {
+    if (window.folioDesktop) return window.folioDesktop.restoreDocument(id);
+    return httpRequest<DocumentDetail>(`/api/trash/documents/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+    });
+  },
+
+  restoreVersion: (verId: string): Promise<VersionItem | null> => {
+    if (window.folioDesktop) return window.folioDesktop.restoreVersion(verId);
+    return httpRequest<VersionItem>(`/api/trash/versions/${encodeURIComponent(verId)}/restore`, {
+      method: 'POST',
+    });
+  },
+
+  permanentlyDeleteDocument: (id: string): Promise<{ deleted: boolean }> => {
+    if (window.folioDesktop) return window.folioDesktop.permanentlyDeleteDocument(id);
+    return httpRequest<{ deleted: boolean }>(`/api/trash/documents/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  permanentlyDeleteVersion: (verId: string): Promise<{ deleted: boolean }> => {
+    if (window.folioDesktop) return window.folioDesktop.permanentlyDeleteVersion(verId);
+    return httpRequest<{ deleted: boolean }>(`/api/trash/versions/${encodeURIComponent(verId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  emptyTrash: (): Promise<{ removed: number }> => {
+    if (window.folioDesktop) return window.folioDesktop.emptyTrash();
+    return httpRequest<{ removed: number }>('/api/trash', { method: 'DELETE' });
   },
 
   addVersionText: (

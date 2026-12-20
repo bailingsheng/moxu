@@ -358,7 +358,11 @@ export function App() {
   const handleDeleteCurrentDocument = async () => {
     if (!activeDoc) return;
     setMenuOpen(false);
-    if (!window.confirm(`确定删除文档「${activeDoc.title}」及其全部 ${activeDoc.versions.length} 个版本？`)) {
+    if (
+      !window.confirm(
+        `确定将文档「${activeDoc.title}」（共 ${activeDoc.versions.length} 个版本）移入回收站？`
+      )
+    ) {
       return;
     }
     await api.deleteDocument(activeDoc.id);
@@ -368,15 +372,15 @@ export function App() {
     setDiffMode(false);
     const { docs } = await refreshAll();
     if (docs.length > 0) loadDocument(docs[0].id);
-    showToast('已删除文档');
+    showToast('已移入回收站，可在「偏好设置 → 回收站」恢复');
   };
 
   const handleDeleteSelectedVersion = async () => {
     if (!activeDoc || !activeVersion) return;
     const isLast = activeDoc.versions.length <= 1;
     const msg = isLast
-      ? `这是「${activeDoc.title}」的唯一版本，删除后整个文档也会一并移除，确定继续？`
-      : `确定删除版本 ${activeVersion.version_label}？`;
+      ? `这是「${activeDoc.title}」的唯一版本，删除后将把整篇文档移入回收站，确定继续？`
+      : `确定将版本 ${activeVersion.version_label} 移入回收站？`;
     if (!window.confirm(msg)) return;
 
     const res = await api.deleteVersion(activeVersion.id);
@@ -391,7 +395,11 @@ export function App() {
       await loadDocument(activeDoc.id, res.fallbackVersionId);
       await refreshAll();
     }
-    showToast('已删除版本');
+    showToast(
+      isLast
+        ? '文档已移入回收站，可在「偏好设置 → 回收站」恢复'
+        : '版本已移入回收站，可在「偏好设置 → 回收站」恢复'
+    );
   };
 
   const handleEditCategory = async () => {
@@ -868,6 +876,18 @@ export function App() {
         stylePreset={stylePreset}
         onLocaleChange={setLocale}
         onStylePresetChange={setStylePreset}
+        onTrashChanged={async (restored) => {
+          const { docs } = await refreshAll();
+          if (restored?.docId) {
+            if (activeDoc && activeDoc.id === restored.docId) {
+              await loadDocument(restored.docId, restored.versionId || selectedVersionId);
+            } else if (!activeDoc) {
+              await loadDocument(restored.docId, restored.versionId);
+            }
+          } else if (!activeDoc && docs.length > 0) {
+            await loadDocument(docs[0].id);
+          }
+        }}
         onClose={() => setSettingsOpen(false)}
         onToast={showToast}
       />

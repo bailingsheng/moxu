@@ -6,7 +6,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { sha256 } from './parser.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const DATA_DIR = path.resolve(__dirname, '..', 'data');
+export const DATA_DIR = process.env.MOXU_DATA_DIR
+  ? path.resolve(process.env.MOXU_DATA_DIR)
+  : path.resolve(__dirname, '..', 'data');
 export const BLOBS_DIR = path.join(DATA_DIR, 'blobs');
 export const DB_PATH = path.join(DATA_DIR, 'workbench.db');
 
@@ -72,12 +74,20 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_path);
 `);
 
+const docCols = new Set(db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name));
+if (!docCols.has('deleted_at')) {
+  db.exec('ALTER TABLE documents ADD COLUMN deleted_at TEXT;');
+}
+
 const verCols = new Set(db.prepare('PRAGMA table_info(versions)').all().map((c) => c.name));
 if (!verCols.has('pdf_blob_hash')) {
   db.exec('ALTER TABLE versions ADD COLUMN pdf_blob_hash TEXT;');
 }
 if (!verCols.has('pdf_size')) {
   db.exec('ALTER TABLE versions ADD COLUMN pdf_size INTEGER NOT NULL DEFAULT 0;');
+}
+if (!verCols.has('deleted_at')) {
+  db.exec('ALTER TABLE versions ADD COLUMN deleted_at TEXT;');
 }
 
 export function newId(prefix = '') {
@@ -253,7 +263,7 @@ export function getVersionById(id) {
 }
 
 export function listDocuments({ q = '', aiModel = '', status = '', category = '', pinnedOnly = false } = {}) {
-  const clauses = [];
+  const clauses = ['d.deleted_at IS NULL'];
   const params = [];
 
   if (status) {
@@ -268,14 +278,14 @@ export function listDocuments({ q = '', aiModel = '', status = '', category = ''
     clauses.push('(d.pinned = 1 OR d.status = \'final\')');
   }
   if (aiModel) {
-    clauses.push('EXISTS (SELECT 1 FROM versions vx WHERE vx.document_id = d.id AND vx.ai_model = ?)');
+    clauses.push('EXISTS (SELECT 1 FROM versions vx WHERE vx.document_id = d.id AND vx.deleted_at IS NULL AND vx.ai_model = ?)');
     params.push(aiModel);
   }
   if (q.trim()) {
     const like = `%${q.trim()}%`;
     clauses.push(`(
       d.title LIKE ? OR d.category LIKE ? OR EXISTS (
-        SELECT 1 FROM versions vs WHERE vs.document_id = d.id AND (
+        SELECT 1 FROM versions vs WHERE vs.document_id = d.id AND vs.deleted_at IS NULL AND (
           vs.content_text LIKE ? OR vs.prompt LIKE ? OR vs.note LIKE ? OR vs.ai_model LIKE ? OR vs.file_name LIKE ?
         )
       )
@@ -287,7 +297,7 @@ export function listDocuments({ q = '', aiModel = '', status = '', category = ''
   const rows = db.prepare(`
     SELECT
       d.*,
-      (SELECT COUNT(*) FROM versions vc WHERE vc.document_id = d.id) AS version_count,
+      (SELECT COUNT(*) FROM versions vc WHERE vc.document_id = d.id AND vc.deleted_at IS NULL) AS version_count,
       cv.version_label AS current_version_label,
       cv.ai_model AS current_ai_model,
       cv.file_ext AS current_file_ext,
@@ -299,9 +309,9 @@ export function listDocuments({ q = '', aiModel = '', status = '', category = ''
       lv.file_ext AS latest_file_ext,
       lv.created_at AS latest_created_at
     FROM documents d
-    LEFT JOIN versions cv ON cv.id = d.current_version_id
+    LEFT JOIN versions cv ON cv.id = d.current_version_id AND cv.deleted_at IS NULL
     LEFT JOIN versions lv ON lv.id = (
-      SELECT id FROM versions WHERE document_id = d.id ORDER BY created_at DESC, version_number DESC LIMIT 1
+      SELECT id FROM versions WHERE document_id = d.id AND deleted_at IS NULL ORDER BY created_at DESC, version_number DESC LIMIT 1
     )
     ${where}
     ORDER BY d.pinned DESC, d.updated_at DESC
@@ -314,7 +324,7 @@ export function listDocuments({ q = '', aiModel = '', status = '', category = ''
   const modelRows = db.prepare(`
     SELECT document_id, ai_model
     FROM versions
-    WHERE document_id IN (${placeholders})
+    WHERE document_id IN (${placeholders}) AND deleted_at IS NULL
     ORDER BY created_at ASC, version_number ASC
   `).all(...docIds);
 
@@ -343,7 +353,7 @@ export function listDocuments({ q = '', aiModel = '', status = '', category = ''
 }
 
 export function listTimeline({ q = '', aiModel = '', status = '', category = '', pinnedOnly = false, limit = 200 } = {}) {
-  const clauses = [];
+  const clauses = ['d.deleted_at IS NULL', 'v.deleted_at IS NULL'];
   const params = [];
 
   if (aiModel) {
@@ -387,12 +397,12 @@ export function listTimeline({ q = '', aiModel = '', status = '', category = '',
 }
 
 export function getDocumentWithVersions(docId) {
-  const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(docId);
+  const doc = db.prepare('SELECT * FROM documents WHERE id = ? AND deleted_at IS NULL').get(docId);
   if (!doc) return null;
 
   const versions = db.prepare(`
     SELECT * FROM versions
-    WHERE document_id = ?
+    WHERE document_id = ? AND deleted_at IS NULL
     ORDER BY version_number ASC, created_at ASC
   `).all(docId);
 
@@ -438,22 +448,20 @@ export function updateVersionMeta(verId, patch) {
 }
 
 export function deleteVersion(verId) {
-  const ver = db.prepare('SELECT * FROM versions WHERE id = ?').get(verId);
+  const ver = db.prepare('SELECT * FROM versions WHERE id = ? AND deleted_at IS NULL').get(verId);
   if (!ver) return { deleted: false };
 
+  const now = new Date().toISOString();
   const siblings = db
-    .prepare('SELECT id FROM versions WHERE document_id = ? AND id != ? ORDER BY created_at DESC, version_number DESC')
+    .prepare('SELECT id FROM versions WHERE document_id = ? AND id != ? AND deleted_at IS NULL ORDER BY created_at DESC, version_number DESC')
     .all(ver.document_id, verId);
 
   if (siblings.length === 0) {
-    // Deleting the last version deletes the whole document
-    db.prepare('DELETE FROM documents WHERE id = ?').run(ver.document_id);
+    db.prepare('UPDATE documents SET deleted_at = ? WHERE id = ?').run(now, ver.document_id);
     return { deleted: true, documentDeleted: true, documentId: ver.document_id };
   }
 
-  // Re-parent children of deleted version to its parent
-  db.prepare('UPDATE versions SET parent_version_id = ? WHERE parent_version_id = ?').run(ver.parent_version_id, verId);
-  db.prepare('DELETE FROM versions WHERE id = ?').run(verId);
+  db.prepare('UPDATE versions SET deleted_at = ? WHERE id = ?').run(now, verId);
 
   const doc = db.prepare('SELECT current_version_id FROM documents WHERE id = ?').get(ver.document_id);
   if (doc && doc.current_version_id === verId) {
@@ -463,8 +471,120 @@ export function deleteVersion(verId) {
 }
 
 export function deleteDocument(docId) {
+  const now = new Date().toISOString();
+  const info = db.prepare('UPDATE documents SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(now, docId);
+  return info.changes > 0;
+}
+
+export function listTrash() {
+  const trashedDocs = db.prepare(`
+    SELECT
+      d.id,
+      d.title,
+      d.deleted_at,
+      (SELECT COUNT(*) FROM versions vc WHERE vc.document_id = d.id AND vc.deleted_at IS NULL) AS version_count,
+      lv.ai_model AS latest_ai_model,
+      lv.note AS latest_note,
+      lv.file_ext AS latest_file_ext
+    FROM documents d
+    LEFT JOIN versions lv ON lv.id = (
+      SELECT id FROM versions WHERE document_id = d.id ORDER BY (deleted_at IS NOT NULL) ASC, created_at DESC, version_number DESC LIMIT 1
+    )
+    WHERE d.deleted_at IS NOT NULL
+  `).all();
+
+  const trashedVers = db.prepare(`
+    SELECT
+      v.id,
+      v.document_id,
+      v.version_label,
+      v.ai_model,
+      v.note,
+      v.file_ext,
+      v.deleted_at,
+      d.title AS document_title
+    FROM versions v
+    JOIN documents d ON d.id = v.document_id
+    WHERE v.deleted_at IS NOT NULL AND d.deleted_at IS NULL
+  `).all();
+
+  const items = [
+    ...trashedDocs.map((d) => ({
+      kind: 'document',
+      id: d.id,
+      document_id: d.id,
+      title: d.title,
+      version_count: Math.max(1, Number(d.version_count) || 1),
+      ai_model: d.latest_ai_model || '未指定',
+      note: d.latest_note || '',
+      file_ext: d.latest_file_ext || '.md',
+      deleted_at: d.deleted_at,
+    })),
+    ...trashedVers.map((v) => ({
+      kind: 'version',
+      id: v.id,
+      document_id: v.document_id,
+      title: v.document_title,
+      version_label: v.version_label,
+      ai_model: v.ai_model || '未指定',
+      note: v.note || '',
+      file_ext: v.file_ext || '.md',
+      deleted_at: v.deleted_at,
+    })),
+  ];
+  items.sort((a, b) => new Date(b.deleted_at).getTime() - new Date(a.deleted_at).getTime());
+  return items;
+}
+
+export function restoreDocument(docId) {
+  const existing = db.prepare('SELECT id, current_version_id FROM documents WHERE id = ? AND deleted_at IS NOT NULL').get(docId);
+  if (!existing) return null;
+  const now = new Date().toISOString();
+  db.prepare('UPDATE documents SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(now, docId);
+  const activeCount = db.prepare('SELECT COUNT(*) AS c FROM versions WHERE document_id = ? AND deleted_at IS NULL').get(docId);
+  if (activeCount.c === 0) {
+    db.prepare('UPDATE versions SET deleted_at = NULL WHERE document_id = ?').run(docId);
+  }
+  const latest = getLatestVersionForDocument(docId);
+  if (latest) {
+    const curOk = existing.current_version_id
+      ? db.prepare('SELECT id FROM versions WHERE id = ? AND deleted_at IS NULL').get(existing.current_version_id)
+      : null;
+    if (!curOk) {
+      db.prepare('UPDATE documents SET current_version_id = ? WHERE id = ?').run(latest.id, docId);
+    }
+  }
+  return getDocumentWithVersions(docId);
+}
+
+export function restoreVersion(verId) {
+  const existing = db.prepare('SELECT id, document_id FROM versions WHERE id = ? AND deleted_at IS NOT NULL').get(verId);
+  if (!existing) return null;
+  const now = new Date().toISOString();
+  db.prepare('UPDATE versions SET deleted_at = NULL WHERE id = ?').run(verId);
+  db.prepare('UPDATE documents SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(now, existing.document_id);
+  return getVersionById(verId);
+}
+
+export function permanentlyDeleteDocument(docId) {
   const info = db.prepare('DELETE FROM documents WHERE id = ?').run(docId);
   return info.changes > 0;
+}
+
+export function permanentlyDeleteVersion(verId) {
+  const ver = db.prepare('SELECT id, document_id, parent_version_id FROM versions WHERE id = ?').get(verId);
+  if (!ver) return false;
+  db.prepare('UPDATE versions SET parent_version_id = ? WHERE parent_version_id = ?').run(ver.parent_version_id, verId);
+  const info = db.prepare('DELETE FROM versions WHERE id = ?').run(verId);
+  const rem = db.prepare('SELECT COUNT(*) AS c FROM versions WHERE document_id = ?').get(ver.document_id);
+  if (rem.c === 0) db.prepare('DELETE FROM documents WHERE id = ?').run(ver.document_id);
+  return info.changes > 0;
+}
+
+export function emptyTrash() {
+  const docInfo = db.prepare('DELETE FROM documents WHERE deleted_at IS NOT NULL').run();
+  const verInfo = db.prepare('DELETE FROM versions WHERE deleted_at IS NOT NULL').run();
+  return Number(docInfo.changes) + Number(verInfo.changes);
 }
 
 export function clearSampleDocuments() {
@@ -474,36 +594,45 @@ export function clearSampleDocuments() {
 
 export function getFacets() {
   const models = db.prepare(`
-    SELECT ai_model AS name, COUNT(DISTINCT document_id) AS count
-    FROM versions
-    GROUP BY ai_model
-    ORDER BY count DESC, ai_model ASC
+    SELECT v.ai_model AS name, COUNT(DISTINCT v.document_id) AS count
+    FROM versions v
+    JOIN documents d ON d.id = v.document_id
+    WHERE d.deleted_at IS NULL AND v.deleted_at IS NULL
+    GROUP BY v.ai_model
+    ORDER BY count DESC, v.ai_model ASC
   `).all();
 
   const categories = db.prepare(`
     SELECT category AS name, COUNT(*) AS count
     FROM documents
+    WHERE deleted_at IS NULL
     GROUP BY category
     ORDER BY count DESC, category ASC
   `).all();
 
   const stats = db.prepare(`
     SELECT
-      (SELECT COUNT(*) FROM documents) AS total_documents,
-      (SELECT COUNT(*) FROM versions) AS total_versions,
-      (SELECT COUNT(*) FROM documents WHERE pinned = 1 OR status = 'final') AS final_documents,
-      (SELECT COUNT(*) FROM documents WHERE is_sample = 1) AS sample_documents
+      (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL) AS total_documents,
+      (SELECT COUNT(*) FROM versions v JOIN documents d ON d.id = v.document_id WHERE d.deleted_at IS NULL AND v.deleted_at IS NULL) AS total_versions,
+      (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND (pinned = 1 OR status = 'final')) AS final_documents,
+      (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND is_sample = 1) AS sample_documents,
+      (
+        (SELECT COUNT(*) FROM documents WHERE deleted_at IS NOT NULL) +
+        (SELECT COUNT(*) FROM versions v JOIN documents d ON d.id = v.document_id WHERE v.deleted_at IS NOT NULL AND d.deleted_at IS NULL)
+      ) AS trash_count
   `).get();
 
   return { models, categories, stats };
 }
 
 export function findDocumentBySourcePath(sourcePath) {
-  return db.prepare('SELECT * FROM documents WHERE source_path = ?').get(sourcePath);
+  return db.prepare('SELECT * FROM documents WHERE source_path = ? AND deleted_at IS NULL').get(sourcePath);
 }
 
 export function getLatestVersionForDocument(docId) {
-  return db.prepare('SELECT * FROM versions WHERE document_id = ? ORDER BY created_at DESC, version_number DESC LIMIT 1').get(docId);
+  return db
+    .prepare('SELECT * FROM versions WHERE document_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, version_number DESC LIMIT 1')
+    .get(docId);
 }
 
 export function seedInitialSamplesIfNeeded() {

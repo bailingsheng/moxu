@@ -15,6 +15,12 @@ import {
   updateVersionMeta,
   deleteVersion,
   deleteDocument,
+  listTrash,
+  restoreDocument,
+  restoreVersion,
+  permanentlyDeleteDocument,
+  permanentlyDeleteVersion,
+  emptyTrash,
   clearSampleDocuments,
   getFacets,
   readBlob,
@@ -307,6 +313,42 @@ app.get('/api/versions/:id/pdf', (req, res) => {
 app.post('/api/samples/clear', (_req, res) => {
   const removed = clearSampleDocuments();
   broadcast({ type: 'samples_cleared', removed });
+  res.json({ removed });
+});
+
+// Recycle Bin / Trash endpoints
+app.get('/api/trash', (_req, res) => {
+  res.json({ items: listTrash() });
+});
+
+app.post('/api/trash/documents/:id/restore', (req, res) => {
+  const restored = restoreDocument(req.params.id);
+  if (!restored) return res.status(404).json({ error: '回收站中未找到该文档' });
+  broadcast({ type: 'document_updated', documentId: restored.id });
+  res.json(restored);
+});
+
+app.post('/api/trash/versions/:id/restore', (req, res) => {
+  const restored = restoreVersion(req.params.id);
+  if (!restored) return res.status(404).json({ error: '回收站中未找到该版本' });
+  broadcast({ type: 'version_updated', documentId: restored.document_id, versionId: restored.id });
+  res.json(restored);
+});
+
+app.delete('/api/trash/documents/:id', (req, res) => {
+  const ok = permanentlyDeleteDocument(req.params.id);
+  if (!ok) return res.status(404).json({ error: '文档不存在' });
+  res.json({ deleted: true });
+});
+
+app.delete('/api/trash/versions/:id', (req, res) => {
+  const ok = permanentlyDeleteVersion(req.params.id);
+  if (!ok) return res.status(404).json({ error: '版本不存在' });
+  res.json({ deleted: true });
+});
+
+app.delete('/api/trash', (_req, res) => {
+  const removed = emptyTrash();
   res.json({ removed });
 });
 
