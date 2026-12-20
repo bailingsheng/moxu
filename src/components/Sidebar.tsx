@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   ChevronRight,
-  Clock,
   Layers,
   Star,
   Plus,
@@ -17,7 +16,7 @@ import { getModelColor } from '../utils';
 import { t } from '../i18n';
 import moxuIcon from '../assets/moxu-icon.png';
 
-export type NavView = 'timeline' | 'documents' | 'final';
+export type NavView = 'all' | 'final';
 
 interface SidebarProps {
   locale: AppLocale;
@@ -105,23 +104,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="nav-section">
           <div className="nav-section-title">{t(locale, 'views')}</div>
           <button
-            className={`nav-item ${view === 'timeline' ? 'active' : ''}`}
-            onClick={() => onViewChange('timeline')}
-          >
-            <span className="nav-item-left">
-              <Clock size={14} />
-              <span className="nav-item-label">{t(locale, 'timeline')}</span>
-            </span>
-            <span className="nav-count">{stats?.total_documents ?? 0}</span>
-          </button>
-
-          <button
-            className={`nav-item ${view === 'documents' ? 'active' : ''}`}
-            onClick={() => onViewChange('documents')}
+            className={`nav-item ${view === 'all' ? 'active' : ''}`}
+            onClick={() => onViewChange('all')}
           >
             <span className="nav-item-left">
               <Layers size={14} />
-              <span className="nav-item-label">{t(locale, 'documents')}</span>
+              <span className="nav-item-label">{t(locale, 'allDocs')}</span>
             </span>
             <span className="nav-count">{stats?.total_documents ?? 0}</span>
           </button>

@@ -1,9 +1,8 @@
 import React, { useMemo } from 'react';
 import { Search, X, Pin, FileText } from 'lucide-react';
-import type { DocumentSummary, TimelineItem } from '../types';
+import type { DocumentSummary } from '../types';
 import type { NavView } from './Sidebar';
 import {
-  formatRelativeTime,
   formatShortClock,
   getDateGroupLabel,
   getModelColor,
@@ -13,9 +12,7 @@ import {
 interface ListColumnProps {
   view: NavView;
   documents: DocumentSummary[];
-  timeline: TimelineItem[];
   selectedDocId: string | null;
-  selectedVersionId: string | null;
   searchText: string;
   onSearchTextChange: (q: string) => void;
   filterModel: string;
@@ -25,7 +22,6 @@ interface ListColumnProps {
   sampleCount: number;
   onClearSamples: () => void;
   onSelectDocument: (docId: string) => void;
-  onSelectTimelineItem: (item: TimelineItem) => void;
 }
 
 function getOrderedAiModels(doc: DocumentSummary): string[] {
@@ -51,23 +47,38 @@ export const ListColumn: React.FC<ListColumnProps> = ({
   onSelectDocument,
 }) => {
   const titleMap: Record<NavView, string> = {
-    timeline: '时间流',
-    documents: '全部文档',
+    all: '全部',
     final: '已定稿',
   };
 
   const hasFilters = Boolean(filterModel || filterStatus || filterCategory);
 
-  // Deduplicated chronological document timeline: each document appears once at its latest edit time
-  const groupedTimelineDocs = useMemo(() => {
-    const sorted = [...documents].sort((a, b) => {
+  // Unified chronological document list: pinned docs sit cleanly in a top group,
+  // followed by all remaining documents grouped by 今天 / 昨天 / 近 7 天 / YYYY年M月.
+  const groupedDocs = useMemo(() => {
+    const pinned: DocumentSummary[] = [];
+    const regular: DocumentSummary[] = [];
+
+    for (const doc of documents) {
+      if (doc.pinned) pinned.push(doc);
+      else regular.push(doc);
+    }
+
+    const byLatestDesc = (a: DocumentSummary, b: DocumentSummary) => {
       const ta = new Date(a.latest_created_at || a.updated_at).getTime();
       const tb = new Date(b.latest_created_at || b.updated_at).getTime();
       return tb - ta;
-    });
+    };
+
+    pinned.sort(byLatestDesc);
+    regular.sort(byLatestDesc);
 
     const groups: { label: string; items: DocumentSummary[] }[] = [];
-    for (const doc of sorted) {
+    if (pinned.length > 0) {
+      groups.push({ label: '置顶', items: pinned });
+    }
+
+    for (const doc of regular) {
       const ts = doc.latest_created_at || doc.updated_at;
       const label = getDateGroupLabel(ts);
       const last = groups[groups.length - 1];
@@ -82,7 +93,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
 
   const countText = `${documents.length} 篇文档`;
 
-  const renderDocCard = (doc: DocumentSummary, mode: 'timeline' | 'list') => {
+  const renderDocCard = (doc: DocumentSummary) => {
     const isActive = selectedDocId === doc.id;
     const ts = doc.latest_created_at || doc.updated_at;
     const models = getOrderedAiModels(doc);
@@ -101,16 +112,14 @@ export const ListColumn: React.FC<ListColumnProps> = ({
       >
         <div className="list-card-top">
           <span className="list-card-title" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-            {mode === 'list' && doc.pinned ? (
+            {doc.pinned ? (
               <Pin size={11} style={{ color: 'var(--gold)', flexShrink: 0 }} />
             ) : null}
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {doc.title}
             </span>
           </span>
-          <span className="list-card-time">
-            {mode === 'timeline' ? formatShortClock(ts) : formatRelativeTime(ts)}
-          </span>
+          <span className="list-card-time">{formatShortClock(ts)}</span>
         </div>
 
         <div className="list-card-meta">
@@ -199,39 +208,27 @@ export const ListColumn: React.FC<ListColumnProps> = ({
       )}
 
       <div className="list-scroll">
-        {view === 'timeline' ? (
-          groupedTimelineDocs.length === 0 ? (
-            <div className="empty-state" style={{ padding: '48px 16px' }}>
-              <div className="empty-icon">
-                <FileText size={18} />
-              </div>
-              <div className="empty-title">暂无产出记录</div>
-              <div className="empty-desc">
-                点击左上角「收录草稿」，或直接将文件拖入窗口即可自动归档。
-              </div>
-            </div>
-          ) : (
-            groupedTimelineDocs.map((group) => (
-              <div key={group.label}>
-                <div className="date-group-header">{group.label}</div>
-                {group.items.map((doc) => renderDocCard(doc, 'timeline'))}
-              </div>
-            ))
-          )
-        ) : documents.length === 0 ? (
+        {groupedDocs.length === 0 ? (
           <div className="empty-state" style={{ padding: '48px 16px' }}>
             <div className="empty-icon">
               <FileText size={18} />
             </div>
-            <div className="empty-title">没有匹配的文档</div>
+            <div className="empty-title">
+              {hasFilters || searchText ? '没有匹配的文档' : '暂无产出记录'}
+            </div>
             <div className="empty-desc">
               {hasFilters || searchText
                 ? '试试放宽筛选条件，或清空搜索词。'
-                : '把你的第一个 AI 草稿粘贴或拖拽进来吧。'}
+                : '点击左上角「收录草稿」，或直接将文件拖入窗口即可自动归档。'}
             </div>
           </div>
         ) : (
-          documents.map((doc) => renderDocCard(doc, 'list'))
+          groupedDocs.map((group) => (
+            <div key={group.label}>
+              <div className="date-group-header">{group.label}</div>
+              {group.items.map((doc) => renderDocCard(doc))}
+            </div>
+          ))
         )}
       </div>
     </section>

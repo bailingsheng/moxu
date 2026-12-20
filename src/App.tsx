@@ -21,7 +21,6 @@ import type {
   DocumentDetail,
   DocumentSummary,
   Facets,
-  TimelineItem,
   VersionItem,
   WatcherFolder,
 } from './types';
@@ -50,7 +49,7 @@ export function App() {
   const [stylePreset, setStylePreset] = useState<AppStylePreset>(() => {
     return (localStorage.getItem('moxu_style') as AppStylePreset) === 'craft' ? 'craft' : 'swiss';
   });
-  const [view, setView] = useState<NavView>('timeline');
+  const [view, setView] = useState<NavView>('all');
   const [searchText, setSearchText] = useState('');
   const [filterModel, setFilterModel] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
@@ -58,7 +57,6 @@ export function App() {
 
   const [facets, setFacets] = useState<Facets | null>(null);
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
-  const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [watchers, setWatchers] = useState<WatcherFolder[]>([]);
 
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
@@ -160,17 +158,15 @@ export function App() {
       category: filterCategory,
       pinnedOnly: view === 'final',
     };
-    const [f, docs, tl, w] = await Promise.all([
+    const [f, docs, w] = await Promise.all([
       api.getFacets(),
       api.getDocuments(filterParams),
-      api.getTimeline(filterParams),
       api.getWatchers(),
     ]);
     setFacets(f);
     setDocuments(docs);
-    setTimeline(tl);
     setWatchers(w);
-    return { docs, tl };
+    return { docs };
   }, [searchText, filterModel, filterStatus, filterCategory, view]);
 
   const loadDocument = useCallback(async (docId: string, preferredVersionId?: string | null) => {
@@ -195,14 +191,10 @@ export function App() {
     let alive = true;
     const timer = setTimeout(() => {
       refreshAll()
-        .then(({ docs, tl }) => {
+        .then(({ docs }) => {
           if (!alive) return;
-          if (!selectedDocIdRef.current) {
-            if (view === 'timeline' && tl.length > 0) {
-              loadDocument(tl[0].document_id, tl[0].id);
-            } else if (docs.length > 0) {
-              loadDocument(docs[0].id);
-            }
+          if (!selectedDocIdRef.current && docs.length > 0) {
+            loadDocument(docs[0].id);
           }
         })
         .catch(() => {});
@@ -458,9 +450,7 @@ export function App() {
       <ListColumn
         view={view}
         documents={documents}
-        timeline={timeline}
         selectedDocId={selectedDocId}
-        selectedVersionId={selectedVersionId}
         searchText={searchText}
         onSearchTextChange={setSearchText}
         filterModel={filterModel}
@@ -490,10 +480,6 @@ export function App() {
         onSelectDocument={(docId) => {
           setDiffMode(false);
           loadDocument(docId);
-        }}
-        onSelectTimelineItem={(item) => {
-          setDiffMode(false);
-          loadDocument(item.document_id, item.id);
         }}
       />
 
