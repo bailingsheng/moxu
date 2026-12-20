@@ -181,7 +181,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <ChevronRight size={11} className="nav-section-chevron" />
                 <span>{t(locale, 'tags')}</span>
                 {!showTags && (
-                  <span style={{ opacity: 0.6, marginLeft: 2 }}>{facets.categories.length}</span>
+                  <span style={{ opacity: 0.78, marginLeft: 2 }}>{facets.categories.length}</span>
                 )}
               </button>
               {filterCategory && (

@@ -41,6 +41,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const [comparePick, setComparePick] = useState<string[]>([]);
   const [panning, setPanning] = useState(false);
 
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const panStartRef = useRef<{ mx: number; my: number; px: number; py: number } | null>(null);
   const desktop = isElectronApp();
 
@@ -73,6 +74,19 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
   const resetCamera = () => {
     setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const fitToView = () => {
+    const vp = viewportRef.current;
+    if (!vp || layout.width <= 0 || layout.height <= 0) {
+      resetCamera();
+      return;
+    }
+    const vw = vp.clientWidth - 28;
+    const vh = vp.clientHeight - 28;
+    const nextZoom = Math.min(1, Math.max(0.45, Math.min(vw / layout.width, vh / layout.height)));
+    setZoom(Number(nextZoom.toFixed(2)));
     setPan({ x: 0, y: 0 });
   };
 
@@ -152,12 +166,12 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
           <div className="segmented-mini" style={{ alignItems: 'center' }}>
             <button
-              onClick={() => setZoom((z) => Math.max(0.55, Number((z - 0.1).toFixed(2))))}
+              onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))))}
               title="缩小"
             >
               <ZoomOut size={12} />
             </button>
-            <button onClick={resetCamera} title="重置缩放与居中">
+            <button onClick={resetCamera} title="重置为 100%">
               {Math.round(zoom * 100)}%
             </button>
             <button
@@ -166,7 +180,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
             >
               <ZoomIn size={12} />
             </button>
-            <button onClick={resetCamera} title="适应视图">
+            <button onClick={fitToView} title="适应视图（完整展示所有版本）">
               <Maximize2 size={11} />
             </button>
           </div>
@@ -179,6 +193,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       </div>
 
       <div
+        ref={viewportRef}
         className={`graph-viewport ${panning ? 'panning' : ''}`}
         onMouseDown={onCanvasMouseDown}
         onMouseMove={onCanvasMouseMove}

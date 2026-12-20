@@ -74,7 +74,7 @@
   --text-primary: #f2efe9;
   --text-secondary: #b9b3a9;
   --text-muted: #938d83;
-  --text-faint: #67625a;
+  --text-faint: #7b756c;
 
   --accent: #f2efe9;
   --accent-fg: #141312;
@@ -1967,11 +1967,21 @@ select {
   background: transparent;
   cursor: pointer;
   text-align: left;
+  color: var(--text-muted);
+  transition: color 120ms ease;
+}
+
+.nav-section-toggle:hover {
+  color: var(--text-primary);
 }
 
 .nav-section-toggle .nav-section-chevron {
-  opacity: 0.55;
-  transition: transform 140ms ease;
+  opacity: 0.72;
+  transition: transform 140ms ease, opacity 120ms ease;
+}
+
+.nav-section-toggle:hover .nav-section-chevron {
+  opacity: 1;
 }
 
 .nav-section-toggle.open .nav-section-chevron {
@@ -2187,7 +2197,7 @@ select {
   --text-primary: #fafafa;
   --text-secondary: #a1a1aa;
   --text-muted: #8d8d99;
-  --text-faint: #52525b;
+  --text-faint: #6b6b76;
 
   --accent: #fafafa;
   --accent-fg: #09090b;
@@ -2447,7 +2457,15 @@ select {
   color: #ffffff;
 }
 
-[data-style="swiss"] .ver-pill {
+[data-theme="dark"] .graph-pick-btn.active {
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+[data-style="swiss"] .ver-pill,
+[data-style="swiss"] .popover-item,
+[data-style="swiss"] .tiny-icon-btn,
+[data-style="swiss"] .sample-banner-btn {
   border-radius: 3px;
 }
 
@@ -2663,6 +2681,12 @@ select {
   background: var(--bg-card);
   color: var(--text-primary);
   box-shadow: var(--shadow-sm);
+}
+
+[data-theme="dark"] .segmented-mini button.active,
+[data-theme="dark"] .format-switch-btn.active {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
 }
 
 [data-style="swiss"] .format-switch-group {
