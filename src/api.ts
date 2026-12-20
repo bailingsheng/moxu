@@ -317,36 +317,38 @@ export const api = {
     return window.folioDesktop.openVersionExternally(verId, trackEdits);
   },
 
-  startDragVersion: (verId: string): boolean => {
+  startDragVersion: (verId: string, customFileName?: string): boolean => {
     if (!window.folioDesktop) return false;
-    window.folioDesktop.startDragVersion(verId);
+    window.folioDesktop.startDragVersion(verId, customFileName);
     return true;
   },
 
-  startDragVersionPdf: (verId: string): boolean => {
+  startDragVersionPdf: (verId: string, customFileName?: string): boolean => {
     if (!window.folioDesktop) return false;
-    window.folioDesktop.startDragVersionPdf(verId);
+    window.folioDesktop.startDragVersionPdf(verId, customFileName);
     return true;
   },
 
-  downloadVersion: async (verId: string): Promise<boolean> => {
+  downloadVersion: async (verId: string, customFileName?: string): Promise<boolean> => {
     if (window.folioDesktop) {
-      const res = await window.folioDesktop.downloadVersion(verId);
+      const res = await window.folioDesktop.downloadVersion(verId, customFileName);
       return res.saved;
     }
+    const qs = customFileName ? `&filename=${encodeURIComponent(customFileName)}` : '';
     const a = document.createElement('a');
-    a.href = `/api/versions/${encodeURIComponent(verId)}/raw?download=1`;
+    a.href = `/api/versions/${encodeURIComponent(verId)}/raw?download=1${qs}`;
     a.click();
     return true;
   },
 
-  downloadVersionPdf: async (verId: string): Promise<boolean> => {
+  downloadVersionPdf: async (verId: string, customFileName?: string): Promise<boolean> => {
     if (window.folioDesktop) {
-      const res = await window.folioDesktop.downloadVersionPdf(verId);
+      const res = await window.folioDesktop.downloadVersionPdf(verId, customFileName);
       return res.saved;
     }
+    const qs = customFileName ? `&filename=${encodeURIComponent(customFileName)}` : '';
     const a = document.createElement('a');
-    a.href = `/api/versions/${encodeURIComponent(verId)}/pdf?download=1`;
+    a.href = `/api/versions/${encodeURIComponent(verId)}/pdf?download=1${qs}`;
     a.click();
     return true;
   },
@@ -364,14 +366,20 @@ export const api = {
     return window.folioDesktop.removeVersionPdf(verId);
   },
 
-  copyVersionFileToClipboard: async (verId: string): Promise<{ ok: boolean; fileName: string }> => {
+  copyVersionFileToClipboard: async (
+    verId: string,
+    customFileName?: string
+  ): Promise<{ ok: boolean; fileName: string }> => {
     if (!window.folioDesktop) throw new Error('仅独立桌面端支持复制文件到剪贴板');
-    return window.folioDesktop.copyVersionFileToClipboard(verId);
+    return window.folioDesktop.copyVersionFileToClipboard(verId, customFileName);
   },
 
-  copyVersionPdfToClipboard: async (verId: string): Promise<{ ok: boolean; fileName: string }> => {
+  copyVersionPdfToClipboard: async (
+    verId: string,
+    customFileName?: string
+  ): Promise<{ ok: boolean; fileName: string }> => {
     if (!window.folioDesktop) throw new Error('仅独立桌面端支持复制 PDF 文件');
-    return window.folioDesktop.copyVersionPdfToClipboard(verId);
+    return window.folioDesktop.copyVersionPdfToClipboard(verId, customFileName);
   },
 
   openVersionPdfExternally: async (verId: string): Promise<{ ok: boolean; path: string }> => {

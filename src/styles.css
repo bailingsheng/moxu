@@ -2974,3 +2974,338 @@ select {
   color: var(--danger);
   background: var(--danger-bg);
 }
+
+/* ==================== RENAME & SEND POPOVER + TEMPLATES ==================== */
+.rename-send-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  width: 356px;
+  padding: 13px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  animation: slideUp 130ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.rename-send-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rename-send-title-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.rename-send-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.rename-send-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.rename-input-box {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  overflow: hidden;
+  transition: border-color 120ms ease;
+}
+
+.rename-input-box:focus-within {
+  border-color: var(--gold);
+}
+
+.rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 9px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.rename-ext-lock {
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  user-select: none;
+}
+
+.rename-template-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.rename-template-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.rename-add-tpl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.rename-add-tpl-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.rename-template-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.rename-tpl-chip {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease, padding 120ms ease;
+}
+
+.rename-tpl-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  padding-right: 5px;
+}
+
+.rename-tpl-del {
+  width: 0;
+  height: 15px;
+  margin-left: 0;
+  padding: 0;
+  overflow: hidden;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: width 120ms ease, margin-left 120ms ease, opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.rename-tpl-chip:hover .rename-tpl-del {
+  width: 15px;
+  margin-left: 4px;
+  opacity: 0.85;
+}
+
+.rename-tpl-del:hover {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.rename-tpl-creator {
+  padding: 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.rename-tpl-creator-row {
+  display: flex;
+  gap: 6px;
+}
+
+.rename-tpl-name-input {
+  width: 90px;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.rename-tpl-pattern-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+}
+
+.rename-tpl-tokens {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.rename-token-btn {
+  height: 21px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+.rename-token-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.rename-tpl-save-btn {
+  margin-left: auto;
+  height: 22px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.rename-tpl-preview {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rename-send-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.rename-primary-btn {
+  flex: 1;
+  height: 30px;
+  justify-content: center;
+  font-size: 12px;
+}
+
+.rename-drag-btn {
+  height: 30px;
+  padding: 0 9px 0 6px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: grab;
+  user-select: none;
+  flex-shrink: 0;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.rename-drag-btn:hover {
+  border-color: var(--text-primary);
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.rename-drag-btn:active {
+  cursor: grabbing;
+}
+
+/* Settings Template Manager */
+.settings-tpl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 9px;
+}
+
+.settings-tpl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+}
+
+.settings-tpl-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  flex-shrink: 0;
+  min-width: 56px;
+}
+
+.settings-tpl-pattern {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-tpl-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+[data-style="swiss"] .rename-tpl-chip,
+[data-style="swiss"] .rename-drag-btn,
+[data-style="swiss"] .rename-input-box {
+  border-radius: 3px;
+}

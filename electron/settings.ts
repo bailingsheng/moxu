@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AppSettings } from '../shared/types.js';
+import { DEFAULT_SEND_NAME_TEMPLATES, normalizeSendNameTemplates } from '../shared/sendName.js';
 
 const DEFAULT_SETTINGS: Omit<AppSettings, 'dataDir'> = {
   minimizeToTray: true,
@@ -9,6 +10,7 @@ const DEFAULT_SETTINGS: Omit<AppSettings, 'dataDir'> = {
   quickCaptureShortcut: 'CommandOrControl+Alt+S',
   locale: 'zh-CN',
   stylePreset: 'swiss',
+  sendNameTemplates: DEFAULT_SEND_NAME_TEMPLATES.map((t) => ({ ...t })),
 };
 
 export class SettingsStore {
@@ -42,16 +44,27 @@ export class SettingsStore {
               : DEFAULT_SETTINGS.quickCaptureShortcut,
           locale: parsed.locale === 'en' ? 'en' : 'zh-CN',
           stylePreset: parsed.stylePreset === 'craft' ? 'craft' : 'swiss',
+          sendNameTemplates:
+            parsed.sendNameTemplates !== undefined
+              ? normalizeSendNameTemplates(parsed.sendNameTemplates)
+              : DEFAULT_SEND_NAME_TEMPLATES.map((t) => ({ ...t })),
         };
       }
     } catch {
       // fallback to defaults
     }
-    return { ...DEFAULT_SETTINGS };
+    return {
+      ...DEFAULT_SETTINGS,
+      sendNameTemplates: DEFAULT_SEND_NAME_TEMPLATES.map((t) => ({ ...t })),
+    };
   }
 
   get(): AppSettings {
-    return { ...this.cache, dataDir: this.dataDir };
+    return {
+      ...this.cache,
+      sendNameTemplates: (this.cache.sendNameTemplates || DEFAULT_SEND_NAME_TEMPLATES).map((t) => ({ ...t })),
+      dataDir: this.dataDir,
+    };
   }
 
   update(patch: Partial<Omit<AppSettings, 'dataDir'>>): AppSettings {
@@ -75,6 +88,10 @@ export class SettingsStore {
           : patch.stylePreset === 'swiss'
             ? 'swiss'
             : this.cache.stylePreset,
+      sendNameTemplates:
+        patch.sendNameTemplates !== undefined
+          ? normalizeSendNameTemplates(patch.sendNameTemplates)
+          : this.cache.sendNameTemplates,
     };
     fs.writeFileSync(this.filePath, JSON.stringify(this.cache, null, 2), 'utf8');
     return this.get();

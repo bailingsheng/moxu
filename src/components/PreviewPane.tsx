@@ -17,10 +17,12 @@ import {
   ChevronDown,
   ChevronUp,
   GripVertical,
+  Send,
 } from 'lucide-react';
-import type { VersionItem } from '../types';
+import type { SendNameTemplate, VersionItem } from '../types';
 import { api, getRawVersionUrl, getVersionPdfUrl, isElectronApp } from '../api';
 import { renderMarkdownWithMath, renderRichHtmlWithMath } from '../mathRender';
+import { RenameSendPopover } from './RenameSendPopover';
 import {
   formatBytes,
   getModelColor,
@@ -33,12 +35,15 @@ import {
 
 interface PreviewPaneProps {
   version: VersionItem;
+  docTitle?: string;
   parentVersion: VersionItem | null;
   previewFormat?: 'source' | 'pdf';
   onChangePreviewFormat?: (fmt: 'source' | 'pdf') => void;
+  sendTemplates?: SendNameTemplate[];
+  onUpdateSendTemplates?: (next: SendNameTemplate[]) => Promise<void> | void;
   onBranchFrom: () => void;
-  onDragOutVersion?: (verId: string) => void;
-  onDragOutVersionPdf?: (verId: string) => void;
+  onDragOutVersion?: (verId: string, customFileName?: string) => void;
+  onDragOutVersionPdf?: (verId: string, customFileName?: string) => void;
   onVersionPdfChanged?: (updated: VersionItem) => void;
   onSaveNewVersionFromEdit: (payload: {
     contentText: string;
@@ -53,9 +58,12 @@ interface PreviewPaneProps {
 
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
   version,
+  docTitle,
   parentVersion,
   previewFormat = 'source',
   onChangePreviewFormat,
+  sendTemplates = [],
+  onUpdateSendTemplates,
   onBranchFrom,
   onDragOutVersion,
   onDragOutVersionPdf,
@@ -68,6 +76,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [rawMode, setRawMode] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedFile, setCopiedFile] = useState(false);
+  const [renameSendOpen, setRenameSendOpen] = useState(false);
   const [editingContent, setEditingContent] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [draftModel, setDraftModel] = useState('本地/手动');
@@ -90,7 +99,15 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     setLiveTracking(false);
     setContextExpanded(false);
     setExportingPdf(false);
+    setRenameSendOpen(false);
   }, [version.id]);
+
+  useEffect(() => {
+    if (!renameSendOpen) return;
+    const handleOutside = () => setRenameSendOpen(false);
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [renameSendOpen]);
 
   const extLower = (version.file_ext || '').toLowerCase();
   const openBtnLabel =
@@ -287,6 +304,30 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                     <Copy size={12.5} />
                     复制 PDF
                   </button>
+                  <div className="popover-wrap" onMouseDown={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className={`btn-outline ${renameSendOpen ? 'active' : ''}`}
+                      style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
+                      onClick={() => setRenameSendOpen((v) => !v)}
+                      title="改名发送 PDF（不改本地原文件，支持快捷命名模板）"
+                    >
+                      <Send size={12} />
+                      改名发
+                    </button>
+                    <RenameSendPopover
+                      open={renameSendOpen}
+                      version={version}
+                      docTitle={docTitle || ''}
+                      initialFormat="pdf"
+                      templates={sendTemplates}
+                      onUpdateTemplates={(next) => onUpdateSendTemplates?.(next)}
+                      onDragOutVersion={onDragOutVersion}
+                      onDragOutVersionPdf={onDragOutVersionPdf}
+                      onClose={() => setRenameSendOpen(false)}
+                      onToast={onToast}
+                    />
+                  </div>
                   <button
                     className="btn-outline"
                     style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
@@ -422,6 +463,29 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                   {copiedFile ? <Check size={14} style={{ color: '#10b981' }} /> : <Files size={14} />}
                 </button>
               )}
+
+              <div className="popover-wrap" onMouseDown={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className={`btn-icon ${renameSendOpen ? 'active' : ''}`}
+                  onClick={() => setRenameSendOpen((v) => !v)}
+                  title="改名发送（不改本地原文件，支持快捷命名模板与 Ctrl+V / 拖出）"
+                >
+                  <Send size={13.5} />
+                </button>
+                <RenameSendPopover
+                  open={renameSendOpen}
+                  version={version}
+                  docTitle={docTitle || ''}
+                  initialFormat="source"
+                  templates={sendTemplates}
+                  onUpdateTemplates={(next) => onUpdateSendTemplates?.(next)}
+                  onDragOutVersion={onDragOutVersion}
+                  onDragOutVersionPdf={onDragOutVersionPdf}
+                  onClose={() => setRenameSendOpen(false)}
+                  onToast={onToast}
+                />
+              </div>
 
               {version.content_text && (
                 <button className="btn-icon" onClick={handleCopy} title="复制正文">

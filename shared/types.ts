@@ -124,6 +124,12 @@ export interface WatcherFolder {
   active: boolean;
 }
 
+export interface SendNameTemplate {
+  id: string;
+  label: string;
+  pattern: string;
+}
+
 export interface AppSettings {
   minimizeToTray: boolean;
   launchAtStartup: boolean;
@@ -131,6 +137,7 @@ export interface AppSettings {
   quickCaptureShortcut: string;
   locale: AppLocale;
   stylePreset: AppStylePreset;
+  sendNameTemplates?: SendNameTemplate[];
   dataDir: string;
 }
 
@@ -260,17 +267,23 @@ export interface FolioDesktopBridge {
   scanWatcher: (id: string) => Promise<{ scanned: number; imported: number; updated: number }>;
   pickFolder: () => Promise<string | null>;
   openVersionExternally: (verId: string, trackEdits: boolean) => Promise<{ ok: boolean; editPath: string; tracking: boolean }>;
-  startDragVersion: (verId: string) => void;
-  startDragVersionPdf: (verId: string) => void;
-  downloadVersion: (verId: string) => Promise<{ saved: boolean; path?: string }>;
-  downloadVersionPdf: (verId: string) => Promise<{ saved: boolean; path?: string }>;
+  startDragVersion: (verId: string, customFileName?: string) => void;
+  startDragVersionPdf: (verId: string, customFileName?: string) => void;
+  downloadVersion: (verId: string, customFileName?: string) => Promise<{ saved: boolean; path?: string }>;
+  downloadVersionPdf: (verId: string, customFileName?: string) => Promise<{ saved: boolean; path?: string }>;
   generateVersionPdf: (
     verId: string,
     renderedHtmlSnapshot?: string
   ) => Promise<{ version: VersionItem; engineLabel: string }>;
   removeVersionPdf: (verId: string) => Promise<VersionItem>;
-  copyVersionFileToClipboard: (verId: string) => Promise<{ ok: boolean; fileName: string }>;
-  copyVersionPdfToClipboard: (verId: string) => Promise<{ ok: boolean; fileName: string }>;
+  copyVersionFileToClipboard: (
+    verId: string,
+    customFileName?: string
+  ) => Promise<{ ok: boolean; fileName: string }>;
+  copyVersionPdfToClipboard: (
+    verId: string,
+    customFileName?: string
+  ) => Promise<{ ok: boolean; fileName: string }>;
   openVersionPdfExternally: (verId: string) => Promise<{ ok: boolean; path: string }>;
   getSettings: () => Promise<AppSettings>;
   updateSettings: (patch: Partial<Omit<AppSettings, 'dataDir'>>) => Promise<AppSettings>;

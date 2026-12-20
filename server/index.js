@@ -277,7 +277,18 @@ app.get('/api/versions/:id/raw', (req, res) => {
   const buf = readBlob(ver.blob_hash);
   if (!buf) return res.status(404).json({ error: '原始快照文件丢失' });
 
-  const fileName = ver.file_name || `${ver.document_title}_${ver.version_label}${ver.file_ext || '.md'}`;
+  const ext = ver.file_ext || '.md';
+  const customRaw = typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
+  let fileName = ver.file_name || `${ver.document_title}_${ver.version_label}${ext}`;
+  if (customRaw) {
+    const safeStem = customRaw
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .replace(/^[.\s]+|[.\s]+$/g, '')
+      .slice(0, 140);
+    if (safeStem) {
+      fileName = safeStem.toLowerCase().endsWith(ext.toLowerCase()) ? safeStem : `${safeStem}${ext}`;
+    }
+  }
   const encodedName = encodeURIComponent(fileName);
   res.setHeader('Content-Type', ver.mime_type || 'application/octet-stream');
   if (req.query.download === '1' || req.query.download === 'true') {
@@ -298,7 +309,17 @@ app.get('/api/versions/:id/pdf', (req, res) => {
   const baseName = ver.file_name
     ? path.basename(ver.file_name, path.extname(ver.file_name))
     : ver.document_title || 'document';
-  const pdfName = `${baseName}_${ver.version_label}.pdf`;
+  const customRaw = typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
+  let pdfName = `${baseName}_${ver.version_label}.pdf`;
+  if (customRaw) {
+    const safeStem = customRaw
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .replace(/^[.\s]+|[.\s]+$/g, '')
+      .slice(0, 140);
+    if (safeStem) {
+      pdfName = safeStem.toLowerCase().endsWith('.pdf') ? safeStem : `${safeStem}.pdf`;
+    }
+  }
   const encodedName = encodeURIComponent(pdfName);
   res.setHeader('Content-Type', 'application/pdf');
   if (req.query.download === '1' || req.query.download === 'true') {

@@ -17,6 +17,7 @@ import {
   Tray,
 } from 'electron';
 import type { DesktopEvent, ListFilterParams, SerializedUploadFile } from '../shared/types.js';
+import { finalizeExportFileName } from '../shared/sendName.js';
 import { WorkbenchDatabase, sanitizeFileName } from './database.js';
 import { parseFileBuffer } from './parser.js';
 import { copyFileToSystemClipboard, exportDocumentToPdf } from './pdfExport.js';
@@ -483,12 +484,57 @@ function registerIpcHandlers(): void {
     return `${hasVerSuffix ? cleanBase : `${cleanBase}_${ver.version_label}`}.pdf`;
   };
 
-  const ensureCachedVersionPdf = (verId: string) => {
+  const materializeCustomExportFile = (verId: string, finalFileName: string, blob: Buffer): string => {
+    const customRoot = path.join(dbStore.dataDir, 'drag-out', 'custom');
+    fs.mkdirSync(customRoot, { recursive: true });
+    const key = crypto
+      .createHash('sha1')
+      .update(`${verId}:${finalFileName}`)
+      .digest('hex')
+      .slice(0, 12);
+    const subDir = path.join(customRoot, key);
+    fs.mkdirSync(subDir, { recursive: true });
+    const targetPath = path.join(subDir, finalFileName);
+    if (!fs.existsSync(targetPath) || fs.statSync(targetPath).size !== blob.length) {
+      fs.writeFileSync(targetPath, blob);
+    } else {
+      const now = new Date();
+      try {
+        fs.utimesSync(subDir, now, now);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      const entries = fs
+        .readdirSync(customRoot, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name !== key)
+        .map((d) => {
+          const full = path.join(customRoot, d.name);
+          return { full, mtime: fs.statSync(full).mtimeMs };
+        })
+        .sort((a, b) => b.mtime - a.mtime);
+      for (const stale of entries.slice(9)) {
+        fs.rmSync(stale.full, { recursive: true, force: true });
+      }
+    } catch {
+      // ignore cleanup errors
+    }
+    return targetPath;
+  };
+
+  const ensureCachedVersionPdf = (verId: string, customFileName?: string) => {
     const ver = dbStore.getVersionById(verId);
     if (!ver) throw new Error('版本不存在');
     if (!ver.pdf_blob_hash) throw new Error('该版本尚未生成 PDF');
     const pdfBlob = dbStore.readBlob(ver.pdf_blob_hash);
     if (!pdfBlob) throw new Error('PDF 快照文件丢失');
+
+    if (customFileName && customFileName.trim()) {
+      const pdfFileName = finalizeExportFileName(customFileName, '.pdf', ver.document_title || '未命名文档');
+      const pdfPath = materializeCustomExportFile(`${ver.id}_pdf`, pdfFileName, pdfBlob);
+      return { ver, pdfPath, pdfFileName, pdfBlob };
+    }
 
     const cacheDir = path.join(dbStore.dataDir, 'drag-out', `${ver.id}_pdf`);
     fs.mkdirSync(cacheDir, { recursive: true });
@@ -500,15 +546,21 @@ function registerIpcHandlers(): void {
     return { ver, pdfPath, pdfFileName, pdfBlob };
   };
 
-  const ensureCachedVersionFile = (verId: string) => {
+  const ensureCachedVersionFile = (verId: string, customFileName?: string) => {
     const ver = dbStore.getVersionById(verId);
     if (!ver) throw new Error('版本不存在');
     const blob = dbStore.readBlob(ver.blob_hash);
     if (!blob) throw new Error('原始快照文件丢失');
 
+    const ext = ver.file_ext || '.md';
+    if (customFileName && customFileName.trim()) {
+      const fileName = finalizeExportFileName(customFileName, ext, ver.document_title || '未命名文档');
+      const targetPath = materializeCustomExportFile(ver.id, fileName, blob);
+      return { ver, filePath: targetPath, fileName, blob };
+    }
+
     const dragDir = path.join(dbStore.dataDir, 'drag-out', ver.id);
     fs.mkdirSync(dragDir, { recursive: true });
-    const ext = ver.file_ext || '.md';
     const fallbackName = `${sanitizeFileName(ver.document_title)}_${sanitizeFileName(ver.version_label)}${ext}`;
     const cleanName = ver.file_name ? sanitizeFileName(ver.file_name) : fallbackName;
     const fileName = path.extname(cleanName) ? cleanName : `${cleanName}${ext}`;
@@ -534,9 +586,9 @@ function registerIpcHandlers(): void {
   };
 
   // Synchronous native file Drag-Out (drag any version straight to WeChat / Email / Browser / Desktop!)
-  ipcMain.on('desktop:startDrag', (event, verId: string) => {
+  ipcMain.on('desktop:startDrag', (event, verId: string, customFileName?: string) => {
     try {
-      const { filePath } = ensureCachedVersionFile(verId);
+      const { filePath } = ensureCachedVersionFile(verId, customFileName);
       performDragOut(event.sender, filePath);
     } catch (err) {
       console.error('[DragOut] startDrag error:', err);
@@ -544,22 +596,26 @@ function registerIpcHandlers(): void {
   });
 
   // Synchronous native Drag-Out for a version's attached PDF deliverable
-  ipcMain.on('desktop:startDragPdf', (event, verId: string) => {
+  ipcMain.on('desktop:startDragPdf', (event, verId: string, customFileName?: string) => {
     try {
-      const { pdfPath } = ensureCachedVersionPdf(verId);
+      const { pdfPath } = ensureCachedVersionPdf(verId, customFileName);
       performDragOut(event.sender, pdfPath);
     } catch (err) {
       console.error('[DragOut] startDragPdf error:', err);
     }
   });
 
-  ipcMain.handle('desktop:downloadVersion', async (_e, verId: string) => {
+  ipcMain.handle('desktop:downloadVersion', async (_e, verId: string, customFileName?: string) => {
     const ver = dbStore.getVersionById(verId);
     if (!ver) throw new Error('版本不存在');
     const blob = dbStore.readBlob(ver.blob_hash);
     if (!blob) throw new Error('原始快照文件丢失');
 
-    const defaultName = ver.file_name || `${ver.document_title}_${ver.version_label}${ver.file_ext || '.md'}`;
+    const ext = ver.file_ext || '.md';
+    const defaultName =
+      customFileName && customFileName.trim()
+        ? finalizeExportFileName(customFileName, ext, ver.document_title || '未命名文档')
+        : ver.file_name || `${ver.document_title}_${ver.version_label}${ext}`;
     const res = await dialog.showSaveDialog(mainWindow!, {
       title: '另存为版本原文件',
       defaultPath: path.join(app.getPath('downloads'), defaultName),
@@ -569,8 +625,8 @@ function registerIpcHandlers(): void {
     return { saved: true, path: res.filePath };
   });
 
-  ipcMain.handle('desktop:downloadVersionPdf', async (_e, verId: string) => {
-    const { pdfFileName, pdfBlob } = ensureCachedVersionPdf(verId);
+  ipcMain.handle('desktop:downloadVersionPdf', async (_e, verId: string, customFileName?: string) => {
+    const { pdfFileName, pdfBlob } = ensureCachedVersionPdf(verId, customFileName);
     const res = await dialog.showSaveDialog(mainWindow!, {
       title: '另存为 PDF',
       defaultPath: path.join(app.getPath('desktop'), pdfFileName),
@@ -644,14 +700,14 @@ function registerIpcHandlers(): void {
     return updated;
   });
 
-  ipcMain.handle('desktop:copyVersionFile', async (_e, verId: string) => {
-    const { filePath, fileName } = ensureCachedVersionFile(verId);
+  ipcMain.handle('desktop:copyVersionFile', async (_e, verId: string, customFileName?: string) => {
+    const { filePath, fileName } = ensureCachedVersionFile(verId, customFileName);
     await copyFileToSystemClipboard(filePath);
     return { ok: true, fileName };
   });
 
-  ipcMain.handle('desktop:copyVersionPdf', async (_e, verId: string) => {
-    const { pdfPath, pdfFileName } = ensureCachedVersionPdf(verId);
+  ipcMain.handle('desktop:copyVersionPdf', async (_e, verId: string, customFileName?: string) => {
+    const { pdfPath, pdfFileName } = ensureCachedVersionPdf(verId, customFileName);
     await copyFileToSystemClipboard(pdfPath);
     return { ok: true, fileName: pdfFileName };
   });

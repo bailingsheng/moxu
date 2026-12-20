@@ -21,10 +21,12 @@ import type {
   DocumentDetail,
   DocumentSummary,
   Facets,
+  SendNameTemplate,
   VersionItem,
   WatcherFolder,
 } from './types';
 import { api, isElectronApp } from './api';
+import { DEFAULT_SEND_NAME_TEMPLATES, normalizeSendNameTemplates } from '../shared/sendName';
 import { t } from './i18n';
 import { STATUS_META } from './utils';
 import { Sidebar, type NavView } from './components/Sidebar';
@@ -48,6 +50,15 @@ export function App() {
   });
   const [stylePreset, setStylePreset] = useState<AppStylePreset>(() => {
     return (localStorage.getItem('moxu_style') as AppStylePreset) === 'craft' ? 'craft' : 'swiss';
+  });
+  const [sendTemplates, setSendTemplates] = useState<SendNameTemplate[]>(() => {
+    try {
+      const raw = localStorage.getItem('moxu_send_templates_v1');
+      if (raw) return normalizeSendNameTemplates(JSON.parse(raw));
+    } catch {
+      // fallback to defaults
+    }
+    return DEFAULT_SEND_NAME_TEMPLATES.map((item) => ({ ...item }));
   });
   const [view, setView] = useState<NavView>('all');
   const [searchText, setSearchText] = useState('');
@@ -89,19 +100,28 @@ export function App() {
   const selectedDocIdRef = useRef<string | null>(null);
   selectedDocIdRef.current = selectedDocId;
 
-  const handleStartDragOut = useCallback((verId: string) => {
+  const handleStartDragOut = useCallback((verId: string, customFileName?: string) => {
     // Prevent Moxu's own global file-drop overlay from flashing during an outgoing drag
     dragOutGuardUntilRef.current = Date.now() + 15000;
     dragCounterRef.current = 0;
     setIsDraggingGlobal(false);
-    api.startDragVersion(verId);
+    api.startDragVersion(verId, customFileName);
   }, []);
 
-  const handleStartDragOutPdf = useCallback((verId: string) => {
+  const handleStartDragOutPdf = useCallback((verId: string, customFileName?: string) => {
     dragOutGuardUntilRef.current = Date.now() + 15000;
     dragCounterRef.current = 0;
     setIsDraggingGlobal(false);
-    api.startDragVersionPdf(verId);
+    api.startDragVersionPdf(verId, customFileName);
+  }, []);
+
+  const handleUpdateSendTemplates = useCallback(async (next: SendNameTemplate[]) => {
+    const clean = normalizeSendNameTemplates(next);
+    setSendTemplates(clean);
+    localStorage.setItem('moxu_send_templates_v1', JSON.stringify(clean));
+    if (isElectronApp()) {
+      await api.updateSettings({ sendNameTemplates: clean });
+    }
   }, []);
 
   const isElectron = isElectronApp();
@@ -126,12 +146,17 @@ export function App() {
     localStorage.setItem('folio_locale', locale);
   }, [locale]);
 
-  // Sync saved desktop settings (locale & stylePreset) on launch
+  // Sync saved desktop settings (locale, stylePreset & sendNameTemplates) on launch
   useEffect(() => {
     if (!isElectron) return;
     api.getSettings().then((s) => {
       if (s?.locale) setLocale(s.locale);
       if (s?.stylePreset) setStylePreset(s.stylePreset);
+      if (s?.sendNameTemplates) {
+        const clean = normalizeSendNameTemplates(s.sendNameTemplates);
+        setSendTemplates(clean);
+        localStorage.setItem('moxu_send_templates_v1', JSON.stringify(clean));
+      }
     });
   }, [isElectron]);
 
@@ -736,9 +761,12 @@ export function App() {
               ) : (
                 <PreviewPane
                   version={activeVersion}
+                  docTitle={activeDoc.title}
                   parentVersion={parentVersion}
                   previewFormat={previewFormat}
                   onChangePreviewFormat={setPreviewFormat}
+                  sendTemplates={sendTemplates}
+                  onUpdateSendTemplates={handleUpdateSendTemplates}
                   onBranchFrom={() => {
                     setCaptureContext({
                       targetDocId: activeDoc.id,
@@ -874,6 +902,8 @@ export function App() {
         open={settingsOpen}
         locale={locale}
         stylePreset={stylePreset}
+        sendTemplates={sendTemplates}
+        onUpdateSendTemplates={handleUpdateSendTemplates}
         onLocaleChange={setLocale}
         onStylePresetChange={setStylePreset}
         onTrashChanged={async (restored) => {

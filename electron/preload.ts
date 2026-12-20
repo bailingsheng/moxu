@@ -30,15 +30,17 @@ const bridge: FolioDesktopBridge = {
   scanWatcher: (id) => ipcRenderer.invoke('watchers:scan', id),
   pickFolder: () => ipcRenderer.invoke('desktop:pickFolder'),
   openVersionExternally: (verId, trackEdits) => ipcRenderer.invoke('desktop:openVersionExternally', verId, trackEdits),
-  startDragVersion: (verId) => ipcRenderer.send('desktop:startDrag', verId),
-  startDragVersionPdf: (verId) => ipcRenderer.send('desktop:startDragPdf', verId),
-  downloadVersion: (verId) => ipcRenderer.invoke('desktop:downloadVersion', verId),
-  downloadVersionPdf: (verId) => ipcRenderer.invoke('desktop:downloadVersionPdf', verId),
+  startDragVersion: (verId, customFileName) => ipcRenderer.send('desktop:startDrag', verId, customFileName),
+  startDragVersionPdf: (verId, customFileName) => ipcRenderer.send('desktop:startDragPdf', verId, customFileName),
+  downloadVersion: (verId, customFileName) => ipcRenderer.invoke('desktop:downloadVersion', verId, customFileName),
+  downloadVersionPdf: (verId, customFileName) => ipcRenderer.invoke('desktop:downloadVersionPdf', verId, customFileName),
   generateVersionPdf: (verId, renderedHtmlSnapshot) =>
     ipcRenderer.invoke('desktop:generateVersionPdf', verId, renderedHtmlSnapshot),
   removeVersionPdf: (verId) => ipcRenderer.invoke('desktop:removeVersionPdf', verId),
-  copyVersionFileToClipboard: (verId) => ipcRenderer.invoke('desktop:copyVersionFile', verId),
-  copyVersionPdfToClipboard: (verId) => ipcRenderer.invoke('desktop:copyVersionPdf', verId),
+  copyVersionFileToClipboard: (verId, customFileName) =>
+    ipcRenderer.invoke('desktop:copyVersionFile', verId, customFileName),
+  copyVersionPdfToClipboard: (verId, customFileName) =>
+    ipcRenderer.invoke('desktop:copyVersionPdf', verId, customFileName),
   openVersionPdfExternally: (verId) => ipcRenderer.invoke('desktop:openVersionPdfExternally', verId),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),

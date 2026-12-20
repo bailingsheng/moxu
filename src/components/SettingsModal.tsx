@@ -12,10 +12,13 @@ import {
   Palette,
   Trash2,
   RotateCcw,
+  Send,
+  Plus,
 } from 'lucide-react';
-import type { AppLocale, AppSettings, AppStylePreset, IntegrationInfo, TrashItem } from '../types';
+import type { AppLocale, AppSettings, AppStylePreset, IntegrationInfo, SendNameTemplate, TrashItem } from '../types';
 import { api, isElectronApp } from '../api';
 import { formatDateTime, formatRelativeTime, getModelColor } from '../utils';
+import { DEFAULT_SEND_NAME_TEMPLATES, SEND_TEMPLATE_PLACEHOLDERS } from '../../shared/sendName';
 
 type SettingsTab = 'general' | 'trash';
 
@@ -23,6 +26,8 @@ interface SettingsModalProps {
   open: boolean;
   locale: AppLocale;
   stylePreset: AppStylePreset;
+  sendTemplates?: SendNameTemplate[];
+  onUpdateSendTemplates?: (next: SendNameTemplate[]) => Promise<void> | void;
   onLocaleChange: (loc: AppLocale) => void;
   onStylePresetChange: (preset: AppStylePreset) => void;
   onTrashChanged?: (restored?: { docId?: string; versionId?: string }) => Promise<void> | void;
@@ -34,6 +39,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   locale,
   stylePreset,
+  sendTemplates = [],
+  onUpdateSendTemplates,
   onLocaleChange,
   onStylePresetChange,
   onTrashChanged,
@@ -48,6 +55,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [captureKey, setCaptureKey] = useState('CommandOrControl+Alt+S');
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [newTplLabel, setNewTplLabel] = useState('');
+  const [newTplPattern, setNewTplPattern] = useState('');
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [trashLoading, setTrashLoading] = useState(false);
   const [busyTrashKey, setBusyTrashKey] = useState<string | null>(null);
@@ -333,6 +342,127 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     English
                   </button>
+                </div>
+              </div>
+
+              {/* Send Filename Templates */}
+              <div className="settings-block">
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginBottom: 4,
+                  }}
+                >
+                  <div className="settings-label">
+                    <Send size={13} />
+                    {locale === 'en' ? 'Send Filename Templates' : '改名发送快捷模板'}
+                  </div>
+                  <button
+                    type="button"
+                    className="sample-banner-btn"
+                    style={{ fontSize: 11 }}
+                    onClick={async () => {
+                      await onUpdateSendTemplates?.(DEFAULT_SEND_NAME_TEMPLATES.map((t) => ({ ...t })));
+                      onToast(locale === 'en' ? 'Reset templates to defaults' : '已恢复默认命名模板');
+                    }}
+                  >
+                    {locale === 'en' ? 'Reset defaults' : '恢复默认'}
+                  </button>
+                </div>
+                <div className="settings-desc" style={{ marginBottom: 10 }}>
+                  {locale === 'en'
+                    ? 'Apply one-click templates when sending files with a temporary custom name (never renames local files).'
+                    : '点击预览栏「改名发送」可一键套用以下模板，发给老师/微信时自动改名，不改动原文件。'}
+                </div>
+
+                {sendTemplates.length > 0 && (
+                  <div className="settings-tpl-list">
+                    {sendTemplates.map((tpl) => (
+                      <div key={tpl.id} className="settings-tpl-row">
+                        <span className="settings-tpl-label">{tpl.label}</span>
+                        <code className="settings-tpl-pattern">{tpl.pattern}</code>
+                        <button
+                          type="button"
+                          className="tiny-icon-btn"
+                          title={locale === 'en' ? 'Remove template' : '删除模板'}
+                          onClick={() =>
+                            onUpdateSendTemplates?.(sendTemplates.filter((item) => item.id !== tpl.id))
+                          }
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="settings-tpl-add">
+                  <input
+                    className="input"
+                    style={{ width: 118, flexShrink: 0, height: 30, fontSize: 12 }}
+                    placeholder={locale === 'en' ? 'Name (e.g. Lab)' : '名称，如交作业'}
+                    value={newTplLabel}
+                    onChange={(e) => setNewTplLabel(e.target.value)}
+                  />
+                  <input
+                    className="input"
+                    style={{ flex: 1, height: 30, fontSize: 12, fontFamily: 'var(--font-mono)' }}
+                    placeholder={locale === 'en' ? 'Pattern e.g. ID_Name_{title}' : '规则，如 2023XXXX_姓名_{标题}'}
+                    value={newTplPattern}
+                    onChange={(e) => setNewTplPattern(e.target.value)}
+                    onKeyDown={async (e) => {
+                      if (e.key === 'Enter' && newTplLabel.trim() && newTplPattern.trim()) {
+                        e.preventDefault();
+                        const created: SendNameTemplate = {
+                          id: `tpl_${Date.now().toString(36)}`,
+                          label: newTplLabel.trim().slice(0, 24),
+                          pattern: newTplPattern.trim().slice(0, 120),
+                        };
+                        await onUpdateSendTemplates?.([...sendTemplates, created]);
+                        setNewTplLabel('');
+                        setNewTplPattern('');
+                        onToast(`已新增模板「${created.label}」`);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn-outline"
+                    style={{ height: 30, padding: '0 10px', fontSize: 12, flexShrink: 0 }}
+                    onClick={async () => {
+                      if (!newTplLabel.trim() || !newTplPattern.trim()) {
+                        onToast(locale === 'en' ? 'Enter name and pattern' : '请填写模板名称与规则');
+                        return;
+                      }
+                      const created: SendNameTemplate = {
+                        id: `tpl_${Date.now().toString(36)}`,
+                        label: newTplLabel.trim().slice(0, 24),
+                        pattern: newTplPattern.trim().slice(0, 120),
+                      };
+                      await onUpdateSendTemplates?.([...sendTemplates, created]);
+                      setNewTplLabel('');
+                      setNewTplPattern('');
+                      onToast(`已新增模板「${created.label}」`);
+                    }}
+                  >
+                    <Plus size={12} />
+                    {locale === 'en' ? 'Add' : '添加'}
+                  </button>
+                </div>
+                <div className="rename-tpl-tokens" style={{ marginTop: 7 }}>
+                  {SEND_TEMPLATE_PLACEHOLDERS.map((p) => (
+                    <button
+                      key={p.token}
+                      type="button"
+                      className="rename-token-btn"
+                      title={p.hint}
+                      onClick={() => setNewTplPattern((cur) => `${cur}${p.token}`)}
+                    >
+                      {p.token}
+                    </button>
+                  ))}
                 </div>
               </div>
 
