@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.2] - 2026-12-20
+
+### Added & Refined
+- **Version-Attached Silent PDF Deliverable (`生成 PDF`)**: converts any `.docx` / `.md` / `.xlsx` / `.pptx` version silently inside Moxu without save dialogs or Desktop clutter; attached PDFs appear as a subtle hairline `⋮⋮ PDF` strip on that version card and an inline `.docx | PDF` format switcher in the preview bar (unconverted versions remain untouched).
+- **Zero-Clutter File Sending (`Ctrl+V` File Copy & Smooth Drag-Out)**: added universal OS file-clipboard copy (`CF_HDROP` on Windows / POSIX file on macOS) for both original files and attached PDFs so users can paste files straight into WeChat, QQ, Explorer, or folders; Windows drag-out now yields foreground automatically (`win.blur()`) so Moxu steps behind the target window instead of blocking drop zones.
+- **Minimalist List & Workspace Decluttering**:
+  - Merged `Timeline` and `Documents` into a single unified **All (`全部`)** view with pinned top section and chronological date grouping, leaving only **All** and **Finalized (`已定稿`)** in the sidebar.
+  - Deduplicated the middle list to one clean card per document, removed redundant list version pills, and introduced a **multi-AI color dot stack** (earlier contributing AI dots placed in front of the last-modified AI's color dot and name).
+  - Auto-collapses the Version Rail on single-version documents (auto-expanding at 2+ versions, with manual override inside `···`), hides repeated AI labels across consecutive Version Rail cards, moves lower-frequency header actions into `···`, and collapses sidebar `Tags` by default.
+- **4-Theme Light/Dark Contrast & Graph Polish**: fixed dark-mode contrast on active Evolution Canvas pick buttons (`.graph-pick-btn.active`), dark segmented switchers, sidebar section headers, Swiss `3px` corner-radius consistency, and real `Fit to View` auto-scaling in `GraphView`.
+
 ## [0.5.1] - 2026-12-16
 
 ### Added & Fixed
