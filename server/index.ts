@@ -1,57 +1,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import express from 'express';
+import express, { type Response } from 'express';
 import multer from 'multer';
-import {
-  seedInitialSamplesIfNeeded,
-  listDocuments,
-  listTimeline,
-  getDocumentWithVersions,
-  createDocumentWithVersion,
-  addVersionToDocument,
-  getVersionById,
-  updateDocument,
-  updateVersionMeta,
-  deleteVersion,
-  deleteDocument,
-  listTrash,
-  restoreDocument,
-  restoreVersion,
-  permanentlyDeleteDocument,
-  permanentlyDeleteVersion,
-  emptyTrash,
-  clearSampleDocuments,
-  getFacets,
-  readBlob,
-} from './db.js';
-import { decodeUploadedFilename, parseFileBuffer } from './parser.js';
-import {
-  setWatcherBroadcaster,
-  initAllWatchers,
-  listWatchers,
-  addWatcher,
-  toggleWatcher,
-  removeWatcher,
-  scanWatcherFolder,
-  closeAllWatchers,
-} from './watcher.js';
+import { WorkbenchDatabase } from '../core/database.js';
+import { decodeUploadedFilename, parseFileBuffer } from '../core/parser.js';
+import { FolderWatcherService } from '../core/watcher.js';
+import { finalizeExportFileName } from '../shared/sendName.js';
+import type { WorkbenchEvent } from '../shared/types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DIST_DIR = path.resolve(__dirname, '..', 'dist');
+const ROOT_DIR = path.resolve(__dirname, '..');
+const DIST_DIR = path.join(ROOT_DIR, 'dist');
+const DATA_DIR = process.env.MOXU_DATA_DIR
+  ? path.resolve(process.env.MOXU_DATA_DIR)
+  : path.join(ROOT_DIR, 'data');
 const PORT = Number(process.env.PORT || 3456);
 
-const app = express();
-app.use(express.json({ limit: '25mb' }));
-
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 35 * 1024 * 1024 },
-});
+const store = new WorkbenchDatabase(DATA_DIR);
 
 // SSE clients
-const sseClients = new Set();
-function broadcast(payload) {
+const sseClients = new Set<Response>();
+function broadcast(payload: WorkbenchEvent | Record<string, unknown>): void {
   const msg = `data: ${JSON.stringify(payload)}\n\n`;
   for (const res of sseClients) {
     try {
@@ -61,7 +31,25 @@ function broadcast(payload) {
     }
   }
 }
-setWatcherBroadcaster(broadcast);
+
+const watcherService = new FolderWatcherService(store, (evt) => broadcast(evt));
+
+const app = express();
+app.use(express.json({ limit: '25mb' }));
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 35 * 1024 * 1024 },
+});
+
+function queryStr(val: string | string[] | undefined): string {
+  if (Array.isArray(val)) return String(val[0] ?? '');
+  return String(val ?? '');
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
 
 // Health check
 app.get('/api/health', (_req, res) => {
@@ -81,18 +69,18 @@ app.get('/api/events', (req, res) => {
 
 // Facets & stats
 app.get('/api/facets', (_req, res) => {
-  res.json(getFacets());
+  res.json(store.getFacets());
 });
 
 // Document list
 app.get('/api/documents', (req, res) => {
-  const { q = '', aiModel = '', status = '', category = '', pinnedOnly = '' } = req.query;
+  const pinnedOnly = queryStr(req.query.pinnedOnly);
   res.json({
-    documents: listDocuments({
-      q: String(q),
-      aiModel: String(aiModel),
-      status: String(status),
-      category: String(category),
+    documents: store.listDocuments({
+      q: queryStr(req.query.q),
+      aiModel: queryStr(req.query.aiModel),
+      status: queryStr(req.query.status),
+      category: queryStr(req.query.category),
       pinnedOnly: pinnedOnly === '1' || pinnedOnly === 'true',
     }),
   });
@@ -100,22 +88,23 @@ app.get('/api/documents', (req, res) => {
 
 // Chronological timeline across all versions
 app.get('/api/timeline', (req, res) => {
-  const { q = '', aiModel = '', status = '', category = '', pinnedOnly = '', limit = '200' } = req.query;
+  const pinnedOnly = queryStr(req.query.pinnedOnly);
+  const limitRaw = Number(queryStr(req.query.limit) || '200');
   res.json({
-    items: listTimeline({
-      q: String(q),
-      aiModel: String(aiModel),
-      status: String(status),
-      category: String(category),
+    items: store.listTimeline({
+      q: queryStr(req.query.q),
+      aiModel: queryStr(req.query.aiModel),
+      status: queryStr(req.query.status),
+      category: queryStr(req.query.category),
       pinnedOnly: pinnedOnly === '1' || pinnedOnly === 'true',
-      limit: Math.min(Number(limit) || 200, 500),
+      limit: Math.min(Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 200, 500),
     }),
   });
 });
 
 // Document detail + full version tree
 app.get('/api/documents/:id', (req, res) => {
-  const doc = getDocumentWithVersions(req.params.id);
+  const doc = store.getDocumentWithVersions(req.params.id);
   if (!doc) return res.status(404).json({ error: '文档不存在' });
   res.json(doc);
 });
@@ -126,19 +115,20 @@ app.post('/api/documents', upload.single('file'), async (req, res) => {
     const body = req.body || {};
     let title = String(body.title || '').trim();
     const category = String(body.category || '默认').trim() || '默认';
-    const status = ['draft', 'iterating', 'final'].includes(body.status) ? body.status : 'draft';
+    const rawStatus = String(body.status || '');
+    const status = ['draft', 'iterating', 'final'].includes(rawStatus) ? rawStatus : 'draft';
     const aiModel = String(body.aiModel || '未指定').trim() || '未指定';
     const prompt = String(body.prompt || '');
     const note = String(body.note || '');
 
-    let payload;
+    let payload: { docId: string; verId: string };
     if (req.file) {
       const fileName = decodeUploadedFilename(req.file.originalname);
       if (!title) {
         title = path.basename(fileName, path.extname(fileName)) || fileName;
       }
       const parsed = await parseFileBuffer(req.file.buffer, fileName);
-      payload = createDocumentWithVersion({
+      payload = store.createDocumentWithVersion({
         title,
         category,
         status,
@@ -160,7 +150,7 @@ app.post('/api/documents', upload.single('file'), async (req, res) => {
         const firstLine = contentText.split(/\r?\n/).find((l) => l.trim()) || '未命名草稿';
         title = firstLine.replace(/^#+\s*/, '').slice(0, 48).trim() || '未命名草稿';
       }
-      payload = createDocumentWithVersion({
+      payload = store.createDocumentWithVersion({
         title,
         category,
         status,
@@ -172,25 +162,25 @@ app.post('/api/documents', upload.single('file'), async (req, res) => {
       });
     }
 
-    const doc = getDocumentWithVersions(payload.docId);
+    const doc = store.getDocumentWithVersions(payload.docId);
     broadcast({ type: 'document_created', documentId: payload.docId, versionId: payload.verId });
     res.status(201).json(doc);
   } catch (err) {
-    res.status(400).json({ error: err.message || '创建失败' });
+    res.status(400).json({ error: errorMessage(err, '创建失败') });
   }
 });
 
 // Update document metadata (title, category, status, pinned, current_version_id)
 app.patch('/api/documents/:id', (req, res) => {
-  const updated = updateDocument(req.params.id, req.body || {});
+  const updated = store.updateDocument(req.params.id, req.body || {});
   if (!updated) return res.status(404).json({ error: '文档不存在' });
   broadcast({ type: 'document_updated', documentId: req.params.id });
   res.json(updated);
 });
 
-// Delete document
+// Soft-delete document into Recycle Bin
 app.delete('/api/documents/:id', (req, res) => {
-  const ok = deleteDocument(req.params.id);
+  const ok = store.deleteDocument(req.params.id);
   if (!ok) return res.status(404).json({ error: '文档不存在' });
   broadcast({ type: 'document_deleted', documentId: req.params.id });
   res.json({ deleted: true });
@@ -204,13 +194,16 @@ app.post('/api/documents/:id/versions', upload.single('file'), async (req, res) 
     const aiModel = String(body.aiModel || '未指定').trim() || '未指定';
     const prompt = String(body.prompt || '');
     const note = String(body.note || '');
-    const setAsCurrent = body.setAsCurrent === undefined ? true : !(body.setAsCurrent === 'false' || body.setAsCurrent === false);
+    const setAsCurrent =
+      body.setAsCurrent === undefined
+        ? true
+        : !(body.setAsCurrent === 'false' || body.setAsCurrent === false);
 
     let ver;
     if (req.file) {
       const fileName = decodeUploadedFilename(req.file.originalname);
       const parsed = await parseFileBuffer(req.file.buffer, fileName);
-      ver = addVersionToDocument({
+      ver = store.addVersionToDocument({
         documentId: req.params.id,
         parentVersionId,
         aiModel,
@@ -228,7 +221,7 @@ app.post('/api/documents/:id/versions', upload.single('file'), async (req, res) 
     } else {
       const contentText = String(body.contentText || '');
       const fileExt = String(body.fileExt || '.md');
-      ver = addVersionToDocument({
+      ver = store.addVersionToDocument({
         documentId: req.params.id,
         parentVersionId,
         aiModel,
@@ -243,55 +236,48 @@ app.post('/api/documents/:id/versions', upload.single('file'), async (req, res) 
     broadcast({ type: 'version_created', documentId: req.params.id, versionId: ver.id });
     res.status(201).json(ver);
   } catch (err) {
-    res.status(400).json({ error: err.message || '新增版本失败' });
+    res.status(400).json({ error: errorMessage(err, '新增版本失败') });
   }
 });
 
 // Version detail
 app.get('/api/versions/:id', (req, res) => {
-  const ver = getVersionById(req.params.id);
+  const ver = store.getVersionById(req.params.id);
   if (!ver) return res.status(404).json({ error: '版本不存在' });
   res.json(ver);
 });
 
 // Update version metadata
 app.patch('/api/versions/:id', (req, res) => {
-  const updated = updateVersionMeta(req.params.id, req.body || {});
+  const updated = store.updateVersionMeta(req.params.id, req.body || {});
   if (!updated) return res.status(404).json({ error: '版本不存在' });
   broadcast({ type: 'version_updated', documentId: updated.document_id, versionId: updated.id });
   res.json(updated);
 });
 
-// Delete version
+// Soft-delete version into Recycle Bin
 app.delete('/api/versions/:id', (req, res) => {
-  const result = deleteVersion(req.params.id);
+  const result = store.deleteVersion(req.params.id);
   if (!result.deleted) return res.status(404).json({ error: '版本不存在' });
-  broadcast({ type: 'version_deleted', ...result });
+  broadcast({ type: 'version_deleted', documentId: result.documentId });
   res.json(result);
 });
 
 // Raw blob preview / download
 app.get('/api/versions/:id/raw', (req, res) => {
-  const ver = getVersionById(req.params.id);
+  const ver = store.getVersionById(req.params.id);
   if (!ver) return res.status(404).json({ error: '版本不存在' });
-  const buf = readBlob(ver.blob_hash);
+  const buf = store.readBlob(ver.blob_hash);
   if (!buf) return res.status(404).json({ error: '原始快照文件丢失' });
 
   const ext = ver.file_ext || '.md';
-  const customRaw = typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
-  let fileName = ver.file_name || `${ver.document_title}_${ver.version_label}${ext}`;
-  if (customRaw) {
-    const safeStem = customRaw
-      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-      .replace(/^[.\s]+|[.\s]+$/g, '')
-      .slice(0, 140);
-    if (safeStem) {
-      fileName = safeStem.toLowerCase().endsWith(ext.toLowerCase()) ? safeStem : `${safeStem}${ext}`;
-    }
-  }
+  const customRaw = queryStr(req.query.filename).trim();
+  const defaultName = ver.file_name || `${ver.document_title}_${ver.version_label}${ext}`;
+  const fileName = customRaw ? finalizeExportFileName(customRaw, ext, ver.document_title) : defaultName;
   const encodedName = encodeURIComponent(fileName);
   res.setHeader('Content-Type', ver.mime_type || 'application/octet-stream');
-  if (req.query.download === '1' || req.query.download === 'true') {
+  const dl = queryStr(req.query.download);
+  if (dl === '1' || dl === 'true') {
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodedName}`);
   } else {
     res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodedName}`);
@@ -301,28 +287,22 @@ app.get('/api/versions/:id/raw', (req, res) => {
 
 // Attached PDF deliverable preview / download
 app.get('/api/versions/:id/pdf', (req, res) => {
-  const ver = getVersionById(req.params.id);
+  const ver = store.getVersionById(req.params.id);
   if (!ver || !ver.pdf_blob_hash) return res.status(404).json({ error: '该版本尚未生成 PDF' });
-  const buf = readBlob(ver.pdf_blob_hash);
+  const buf = store.readBlob(ver.pdf_blob_hash);
   if (!buf) return res.status(404).json({ error: 'PDF 快照文件丢失' });
 
   const baseName = ver.file_name
     ? path.basename(ver.file_name, path.extname(ver.file_name))
     : ver.document_title || 'document';
-  const customRaw = typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
-  let pdfName = `${baseName}_${ver.version_label}.pdf`;
-  if (customRaw) {
-    const safeStem = customRaw
-      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-      .replace(/^[.\s]+|[.\s]+$/g, '')
-      .slice(0, 140);
-    if (safeStem) {
-      pdfName = safeStem.toLowerCase().endsWith('.pdf') ? safeStem : `${safeStem}.pdf`;
-    }
-  }
+  const customRaw = queryStr(req.query.filename).trim();
+  const pdfName = customRaw
+    ? finalizeExportFileName(customRaw, '.pdf', ver.document_title)
+    : `${baseName}_${ver.version_label}.pdf`;
   const encodedName = encodeURIComponent(pdfName);
   res.setHeader('Content-Type', 'application/pdf');
-  if (req.query.download === '1' || req.query.download === 'true') {
+  const dl = queryStr(req.query.download);
+  if (dl === '1' || dl === 'true') {
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodedName}`);
   } else {
     res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodedName}`);
@@ -332,83 +312,83 @@ app.get('/api/versions/:id/pdf', (req, res) => {
 
 // Clear initial sample documents
 app.post('/api/samples/clear', (_req, res) => {
-  const removed = clearSampleDocuments();
+  const removed = store.clearSampleDocuments();
   broadcast({ type: 'samples_cleared', removed });
   res.json({ removed });
 });
 
 // Recycle Bin / Trash endpoints
 app.get('/api/trash', (_req, res) => {
-  res.json({ items: listTrash() });
+  res.json({ items: store.listTrash() });
 });
 
 app.post('/api/trash/documents/:id/restore', (req, res) => {
-  const restored = restoreDocument(req.params.id);
+  const restored = store.restoreDocument(req.params.id);
   if (!restored) return res.status(404).json({ error: '回收站中未找到该文档' });
   broadcast({ type: 'document_updated', documentId: restored.id });
   res.json(restored);
 });
 
 app.post('/api/trash/versions/:id/restore', (req, res) => {
-  const restored = restoreVersion(req.params.id);
+  const restored = store.restoreVersion(req.params.id);
   if (!restored) return res.status(404).json({ error: '回收站中未找到该版本' });
   broadcast({ type: 'version_updated', documentId: restored.document_id, versionId: restored.id });
   res.json(restored);
 });
 
 app.delete('/api/trash/documents/:id', (req, res) => {
-  const ok = permanentlyDeleteDocument(req.params.id);
+  const ok = store.permanentlyDeleteDocument(req.params.id);
   if (!ok) return res.status(404).json({ error: '文档不存在' });
   res.json({ deleted: true });
 });
 
 app.delete('/api/trash/versions/:id', (req, res) => {
-  const ok = permanentlyDeleteVersion(req.params.id);
+  const ok = store.permanentlyDeleteVersion(req.params.id);
   if (!ok) return res.status(404).json({ error: '版本不存在' });
   res.json({ deleted: true });
 });
 
 app.delete('/api/trash', (_req, res) => {
-  const removed = emptyTrash();
+  const removed = store.emptyTrash();
   res.json({ removed });
 });
 
 // Watched folders endpoints
 app.get('/api/watchers', (_req, res) => {
-  res.json({ watchers: listWatchers() });
+  res.json({ watchers: watcherService.listWatchers() });
 });
 
 app.post('/api/watchers', (req, res) => {
   try {
-    const row = addWatcher({
-      folderPath: req.body?.folderPath,
-      aiModelDefault: req.body?.aiModelDefault,
-      categoryDefault: req.body?.categoryDefault,
+    const row = watcherService.addWatcher({
+      folderPath: String(req.body?.folderPath || ''),
+      aiModelDefault: req.body?.aiModelDefault ? String(req.body.aiModelDefault) : undefined,
+      categoryDefault: req.body?.categoryDefault ? String(req.body.categoryDefault) : undefined,
     });
     res.status(201).json(row);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(400).json({ error: errorMessage(err, '添加监听目录失败') });
   }
 });
 
 app.patch('/api/watchers/:id', (req, res) => {
-  const updated = toggleWatcher(req.params.id, Boolean(req.body?.enabled));
+  const updated = watcherService.toggleWatcher(req.params.id, Boolean(req.body?.enabled));
   if (!updated) return res.status(404).json({ error: '监听目录不存在' });
   res.json(updated);
 });
 
 app.delete('/api/watchers/:id', (req, res) => {
-  const ok = removeWatcher(req.params.id);
+  const ok = watcherService.removeWatcher(req.params.id);
   if (!ok) return res.status(404).json({ error: '监听目录不存在' });
   res.json({ deleted: true });
 });
 
 app.post('/api/watchers/:id/scan', async (req, res) => {
   try {
-    const result = await scanWatcherFolder(req.params.id);
+    const result = await watcherService.scanWatcherFolder(req.params.id);
     res.json(result);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(400).json({ error: errorMessage(err, '扫描目录失败') });
   }
 });
 
@@ -421,19 +401,24 @@ if (fs.existsSync(DIST_DIR)) {
   });
 }
 
-// Initialize sample data & watchers
-seedInitialSamplesIfNeeded();
-initAllWatchers();
+// Initialize sample data, parser upgrades & watchers
+store.seedInitialSamplesIfNeeded();
+store.reparseStoredOfficeVersionsIfNeeded(parseFileBuffer).catch((err) => {
+  console.warn('[WebServer] office reparse skipped:', err);
+});
+watcherService.initAll();
 
 const server = app.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  ✦ 墨序 (Moxu) 已启动: http://127.0.0.1:${PORT}\n`);
 });
 
-process.on('SIGINT', () => {
-  closeAllWatchers();
-  server.close(() => process.exit(0));
-});
-process.on('SIGTERM', () => {
-  closeAllWatchers();
-  server.close(() => process.exit(0));
-});
+function shutdown(): void {
+  watcherService.closeAll();
+  server.close(() => {
+    store.close();
+    process.exit(0);
+  });
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
