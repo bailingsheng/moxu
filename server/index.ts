@@ -8,14 +8,22 @@ import { decodeUploadedFilename, parseFileBuffer } from '../core/parser.js';
 import { FolderWatcherService } from '../core/watcher.js';
 import { finalizeExportFileName } from '../shared/sendName.js';
 import type { WorkbenchEvent } from '../shared/types.js';
+import { createWebAuthManager } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
+const SITE_DIR = path.join(ROOT_DIR, 'website');
 const DATA_DIR = process.env.MOXU_DATA_DIR
   ? path.resolve(process.env.MOXU_DATA_DIR)
   : path.join(ROOT_DIR, 'data');
+const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 3456);
+
+const auth = createWebAuthManager(
+  process.env.MOXU_ACCESS_TOKEN || process.env.MOXU_PASSWORD,
+  { cookieSecure: process.env.MOXU_COOKIE_SECURE || 'auto' }
+);
 
 const store = new WorkbenchDatabase(DATA_DIR);
 
@@ -51,9 +59,61 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
-// Health check
+// Health check (always public for Docker / reverse-proxy probes)
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, time: new Date().toISOString() });
+  res.json({ ok: true, authEnabled: auth.enabled, time: new Date().toISOString() });
+});
+
+// Authentication status & cookie session endpoints
+app.get('/api/auth/status', (req, res) => {
+  res.json({
+    enabled: auth.enabled,
+    authenticated: auth.isRequestAuthenticated(req),
+  });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  if (!auth.enabled) {
+    return res.json({ ok: true, enabled: false });
+  }
+  const clientIp =
+    String(req.headers['x-forwarded-for'] || '')
+      .split(',')[0]
+      .trim() ||
+    req.socket?.remoteAddress ||
+    'unknown';
+  const limit = auth.checkRateLimit(clientIp);
+  if (!limit.allowed) {
+    return res
+      .status(429)
+      .json({ error: `尝试次数过多，请 ${limit.retryAfterSec || 60} 秒后再试` });
+  }
+
+  const candidate = String(req.body?.token ?? req.body?.password ?? '');
+  if (!auth.verifySecret(candidate)) {
+    auth.recordFailedAttempt(clientIp);
+    return res.status(401).json({ error: '访问口令不正确' });
+  }
+
+  auth.clearFailedAttempts(clientIp);
+  const sessionVal = auth.createSessionValue();
+  res.setHeader('Set-Cookie', auth.buildSetCookieHeader(req, sessionVal));
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  res.setHeader('Set-Cookie', auth.buildClearCookieHeader(req));
+  res.json({ ok: true });
+});
+
+// Enforce access token for all remaining /api/* endpoints when MOXU_ACCESS_TOKEN is configured
+app.use('/api', (req, res, next) => {
+  if (!auth.enabled) return next();
+  if (req.path === '/health' || req.path.startsWith('/auth/')) return next();
+  if (!auth.isRequestAuthenticated(req)) {
+    return res.status(401).json({ error: '请先输入访问口令登录' });
+  }
+  next();
 });
 
 // Live SSE stream
@@ -392,11 +452,16 @@ app.post('/api/watchers/:id/scan', async (req, res) => {
   }
 });
 
+// Serve static product website at /site if present
+if (fs.existsSync(SITE_DIR)) {
+  app.use('/site', express.static(SITE_DIR));
+}
+
 // Serve built frontend in production
 if (fs.existsSync(DIST_DIR)) {
   app.use(express.static(DIST_DIR));
   app.get('/{*splat}', (req, res, next) => {
-    if (req.path.startsWith('/api/')) return next();
+    if (req.path.startsWith('/api/') || req.path.startsWith('/site')) return next();
     res.sendFile(path.join(DIST_DIR, 'index.html'));
   });
 }
@@ -408,8 +473,9 @@ store.reparseStoredOfficeVersionsIfNeeded(parseFileBuffer).catch((err) => {
 });
 watcherService.initAll();
 
-const server = app.listen(PORT, '127.0.0.1', () => {
-  console.log(`\n  ✦ 墨序 (Moxu) 已启动: http://127.0.0.1:${PORT}\n`);
+const server = app.listen(PORT, HOST, () => {
+  const authNote = auth.enabled ? ' [访问口令已启用]' : '';
+  console.log(`\n  ✦ 墨序 (Moxu) 已启动: http://${HOST}:${PORT}${authNote}\n`);
 });
 
 function shutdown(): void {

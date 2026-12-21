@@ -1,0 +1,21 @@
+services:
+  moxu:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: moxu-web
+    restart: unless-stopped
+    ports:
+      # 默认仅绑定宿主机回环地址，推荐前置 Nginx / Caddy 反代并开启 HTTPS；
+      # 如需局域网或公网直连，可改为 "3456:3456"（务必同时设置强访问口令）
+      - "127.0.0.1:3456:3456"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=3456
+      - MOXU_DATA_DIR=/data
+      # 强烈建议在公网服务器设置访问口令（可在同目录创建 .env 写入 MOXU_ACCESS_TOKEN=你的强口令）
+      - MOXU_ACCESS_TOKEN=${MOXU_ACCESS_TOKEN:-}
+      - MOXU_COOKIE_SECURE=${MOXU_COOKIE_SECURE:-auto}
+    volumes:
+      # SQLite 数据库与内容寻址 blobs 持久化目录，升级镜像不会丢数据
+      - ./moxu-data:/data

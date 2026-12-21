@@ -26,6 +26,8 @@ declare module 'express' {
   export type RequestHandler = (req: Request, res: Response, next: NextFunction) => unknown;
 
   export interface ExpressApp {
+    use(path: string, ...handlers: RequestHandler[]): this;
+    use(...handlers: RequestHandler[]): this;
     use(...handlers: unknown[]): this;
     get(path: string, ...handlers: RequestHandler[]): this;
     post(path: string, ...handlers: RequestHandler[]): this;

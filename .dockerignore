@@ -1,0 +1,15 @@
+node_modules
+dist
+dist-electron
+dist-server
+release
+data
+.git
+.github
+.tmp-tests
+*.log
+.env
+.env.local
+launch.ps1
+launch_silent.vbs
+*.bat

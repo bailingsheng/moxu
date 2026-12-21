@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Send,
   Plus,
+  LogOut,
 } from 'lucide-react';
 import type { AppLocale, AppSettings, AppStylePreset, IntegrationInfo, SendNameTemplate, TrashItem } from '../types';
 import { api, isElectronApp } from '../api';
@@ -28,6 +29,8 @@ interface SettingsModalProps {
   stylePreset: AppStylePreset;
   sendTemplates?: SendNameTemplate[];
   onUpdateSendTemplates?: (next: SendNameTemplate[]) => Promise<void> | void;
+  authEnabled?: boolean;
+  onLogout?: () => Promise<void> | void;
   onLocaleChange: (loc: AppLocale) => void;
   onStylePresetChange: (preset: AppStylePreset) => void;
   onTrashChanged?: (restored?: { docId?: string; versionId?: string }) => Promise<void> | void;
@@ -41,6 +44,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   stylePreset,
   sendTemplates = [],
   onUpdateSendTemplates,
+  authEnabled = false,
+  onLogout,
   onLocaleChange,
   onStylePresetChange,
   onTrashChanged,
@@ -650,8 +655,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
 
               {!desktop && (
-                <div style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                  当前运行在浏览器预览模式。运行独立桌面客户端（Electron）即可启用系统托盘、全局快捷键、原生文件夹选择、Word 直开自动存版与一键归档导出。
+                <div className="settings-block" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                    当前运行在 Web 模式。下载独立桌面客户端（Electron）可进一步启用系统托盘、全局快捷键、原生文件拖出与 Word 直开自动存版。
+                  </div>
+                  {authEnabled && onLogout && (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="btn-outline"
+                        onClick={() => onLogout()}
+                      >
+                        <LogOut size={13} />
+                        {locale === 'en' ? 'Sign Out' : '退出当前登录'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </>

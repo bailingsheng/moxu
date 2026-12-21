@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="zh-CN" data-style="swiss" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>墨序 · Moxu — 落笔成墨，版本有序</title>
+    <meta
+      name="description"
+      content="墨序（Moxu）是一款本地优先、极简克制的 AI 草稿与文档版本操作台。内置 MCP 直出、版本演进树、中英字词级 Diff、Word/Excel/PPT 数学公式预览与服务器自托管。"
+    />
+    <meta property="og:title" content="墨序 · Moxu — 落笔成墨，版本有序" />
+    <meta
+      property="og:description"
+      content="告别 最终版_v3_修改.docx 的文件夹灾难。把每一次 AI 草稿与文档版本，安静地收进同一张本地操作台。"
+    />
+    <link rel="icon" type="image/png" href="./assets/moxu-icon.png" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <!-- Sticky Header -->
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand-link" href="#top">
+          <img src="./assets/moxu-icon.png" alt="墨序" class="brand-icon" />
+          <span class="brand-name">墨序</span>
+          <span class="brand-en">Moxu</span>
+        </a>
+
+        <nav class="header-nav" aria-label="主导航">
+          <a href="#features">核心特性</a>
+          <a href="#aesthetics">双主题美学</a>
+          <a href="#deploy">下载与部署</a>
+          <a href="https://github.com/bailingsheng/moxu" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+
+        <div class="header-controls">
+          <div class="style-toggle" role="group" aria-label="界面风格">
+            <button type="button" class="style-btn active" data-set-style="swiss">瑞士</button>
+            <button type="button" class="style-btn" data-set-style="craft">浮纸</button>
+          </div>
+          <button type="button" class="icon-btn" id="themeToggle" title="切换浅色 / 深色模式" aria-label="切换深浅色">
+            <svg class="icon-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <svg class="icon-sun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+          </button>
+          <a
+            class="btn-solid btn-sm"
+            href="https://github.com/bailingsheng/moxu/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            免费下载
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- Hero -->
+      <section class="hero-section">
+        <div class="container hero-inner">
+          <div class="hero-eyebrow">
+            <span class="eyebrow-dot"></span>
+            <span>MIT 开源 · 本地优先 · 桌面端 &amp; 服务器自托管</span>
+          </div>
+
+          <h1 class="hero-title">落笔成墨，版本有序。</h1>
+
+          <p class="hero-subtitle">
+            告别 <code>论文_v2_Claude改_最终提交版.docx</code> 的文件夹灾难。<br />
+            墨序把多 AI 产出的草稿、版本演进、数学公式与字词级 Diff，收进一张安静克制的本地操作台。
+          </p>
+
+          <div class="hero-actions">
+            <a
+              class="btn-solid"
+              href="https://github.com/bailingsheng/moxu/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              下载桌面客户端
+            </a>
+            <a class="btn-outline" href="#deploy">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg>
+              Docker 自托管部署
+            </a>
+            <a
+              class="btn-ghost"
+              href="https://github.com/bailingsheng/moxu"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              GitHub 源码 →
+            </a>
+          </div>
+
+          <!-- Interactive Workbench Showcase -->
+          <div class="showcase-shell">
+            <div class="showcase-topbar">
+              <div class="showcase-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <div class="showcase-mode-tabs" role="tablist" aria-label="交互预览模式">
+                <button type="button" class="mode-tab active" data-demo-tab="preview">文档与公式预览</button>
+                <button type="button" class="mode-tab" data-demo-tab="diff">中英字词级 Diff</button>
+                <button type="button" class="mode-tab" data-demo-tab="rename">改名发送 + 模板</button>
+              </div>
+              <div class="showcase-hint">可点击下方版本与标签亲自体验</div>
+            </div>
+
+            <div class="mock-app">
+              <!-- Mock Sidebar -->
+              <aside class="mock-sidebar">
+                <div class="mock-brand-row">
+                  <img src="./assets/moxu-icon.png" alt="" class="mock-mini-icon" />
+                  <span>墨序</span>
+                </div>
+                <div class="mock-cta">+ 收录草稿 / 文件</div>
+                <div class="mock-nav-group">
+                  <div class="mock-nav-title">工作台视图</div>
+                  <div class="mock-nav-item active"><span>全部</span><em>15</em></div>
+                  <div class="mock-nav-item"><span>已定稿</span><em>4</em></div>
+                </div>
+                <div class="mock-nav-group">
+                  <div class="mock-nav-title">来源 AI</div>
+                  <div class="mock-nav-item"><span><i class="dot" style="background:#7c3aed"></i>Antigravity</span><em>9</em></div>
+                  <div class="mock-nav-item"><span><i class="dot" style="background:#d97706"></i>Claude</span><em>4</em></div>
+                  <div class="mock-nav-item"><span><i class="dot" style="background:#4f46e5"></i>Gemini</span><em>2</em></div>
+                </div>
+              </aside>
+
+              <!-- Mock List Column -->
+              <div class="mock-list">
+                <div class="mock-search">
+                  <span>搜索标题、内容、AI...</span>
+                  <kbd>Ctrl K</kbd>
+                </div>
+                <div class="mock-group-label">今天</div>
+                <div class="mock-doc-card active">
+                  <div class="mock-doc-top">
+                    <span class="mock-doc-title">实验报告5 · 反应堆温度效应分析</span>
+                    <span class="mock-doc-time">15:37</span>
+                  </div>
+                  <div class="mock-doc-meta">
+                    <span class="dot-stack"><i class="dot" style="background:#d97706"></i><i class="dot" style="background:#7c3aed"></i></span>
+                    <span>Antigravity</span>
+                    <span class="mono">.docx</span>
+                  </div>
+                </div>
+                <div class="mock-doc-card">
+                  <div class="mock-doc-top">
+                    <span class="mock-doc-title">个人知识库与 AI 工作流方案</span>
+                    <span class="mock-doc-time">13:19</span>
+                  </div>
+                  <div class="mock-doc-meta">
+                    <span class="dot-stack"><i class="dot" style="background:#059669"></i><i class="dot" style="background:#4f46e5"></i><i class="dot" style="background:#d97706"></i></span>
+                    <span>Claude</span>
+                    <span class="mono">.md</span>
+                  </div>
+                </div>
+                <div class="mock-group-label">昨天</div>
+                <div class="mock-doc-card">
+                  <div class="mock-doc-top">
+                    <span class="mock-doc-title">周度实验进展与文献精读纪要</span>
+                    <span class="mock-doc-time">21:04</span>
+                  </div>
+                  <div class="mock-doc-meta">
+                    <span class="dot-stack"><i class="dot" style="background:#0284c7"></i><i class="dot" style="background:#4f46e5"></i></span>
+                    <span>Gemini</span>
+                    <span class="mono">.docx</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Mock Version Rail -->
+              <div class="mock-rail">
+                <div class="mock-rail-head">
+                  <span>版本演进 (3)</span>
+                  <span class="mock-rail-pill">版本序</span>
+                </div>
+                <div class="mock-rail-spine">
+                  <button type="button" class="mock-ver-node" data-demo-ver="v1">
+                    <div class="mock-ver-top">
+                      <span class="ver-badge">v1</span>
+                      <span class="mock-ver-time">14:12</span>
+                    </div>
+                    <div class="mock-ver-ai"><i class="dot" style="background:#d97706"></i>Claude</div>
+                    <div class="mock-ver-note">初稿整理：推导多普勒与慢化剂温度系数</div>
+                  </button>
+
+                  <button type="button" class="mock-ver-node" data-demo-ver="v2">
+                    <div class="mock-ver-top">
+                      <span class="ver-badge">v2</span>
+                      <span class="mock-ver-time">14:58</span>
+                    </div>
+                    <div class="mock-ver-ai"><i class="dot" style="background:#7c3aed"></i>Antigravity</div>
+                    <div class="mock-ver-note">补全 POAH 工况说明与原生 OMML 数学分式</div>
+                  </button>
+
+                  <button type="button" class="mock-ver-node active" data-demo-ver="v3">
+                    <div class="mock-ver-top">
+                      <span class="ver-badge current">v3</span>
+                      <span class="ver-star">★ 当前版</span>
+                    </div>
+                    <div class="mock-ver-ai"><i class="dot" style="background:#7c3aed"></i><span class="muted-same">15:37</span></div>
+                    <div class="mock-ver-note">压缩思考题篇幅并静默生成可拖出打印版 PDF</div>
+                    <div class="mock-pdf-strip">
+                      <span>⋮⋮ PDF · 142 KB</span>
+                      <span class="mono">可拖出</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Mock Preview Stage -->
+              <div class="mock-stage">
+                <div class="mock-stage-bar">
+                  <div class="mock-stage-left">
+                    <span class="mono" id="demoFileChip">.docx · 42.1 KB</span>
+                    <span class="mock-format-pill">PDF · 142 KB</span>
+                  </div>
+                  <div class="mock-stage-right">
+                    <span class="mock-tool-tag" id="demoActionHint">用 Word 打开</span>
+                    <span class="mock-tool-tag accent">改名发</span>
+                  </div>
+                </div>
+
+                <!-- Tab 1: Document + Formula Preview -->
+                <div class="mock-stage-body" id="demoPanePreview">
+                  <div class="demo-doc-kicker" id="demoVerBanner">v3 · Antigravity · 已锁定为当前正式版</div>
+                  <h3 class="demo-doc-h1" id="demoDocTitle">实验报告5 · 反应堆温度效应分析</h3>
+                  <p class="demo-doc-p" id="demoDocPara1">
+                    在压水堆运行中，温度效应主要由燃料温度变化引起的多普勒效应与慢化剂温度变化引起的慢化剂效应两部分组成，其总和构成等温温度系数：
+                  </p>
+                  <div class="demo-math-block" aria-label="等温温度系数公式">
+                    <span class="math-var">ITC</span>
+                    <span class="math-op">=</span>
+                    <span class="math-frac">
+                      <span class="math-num">Δρ</span>
+                      <span class="math-den">ΔT</span>
+                    </span>
+                    <span class="math-op">=</span>
+                    <span class="math-var">DTC</span>
+                    <span class="math-op">+</span>
+                    <span class="math-var">MTC</span>
+                  </div>
+                  <p class="demo-doc-p" id="demoDocPara2">
+                    当回路可溶硼浓度保持在安全上限以内时，负温度反馈使堆芯在升温瞬间自动引入负反应性，保障系统固有安全。
+                  </p>
+                </div>
+
+                <!-- Tab 2: Word-level Diff -->
+                <div class="mock-stage-body hidden" id="demoPaneDiff">
+                  <div class="demo-diff-header">
+                    <span class="ver-badge">v2</span>
+                    <span>→</span>
+                    <span class="ver-badge current">v3</span>
+                    <span class="diff-stat-add">+18 字</span>
+                    <span class="diff-stat-del">-9 字</span>
+                  </div>
+                  <div class="demo-diff-paper">
+                    <p>
+                      在压水堆<del>常规</del><ins>热备用及功率</ins>运行中，温度效应主要由燃料温度变化引起的多普勒效应与慢化剂温度变化引起的慢化剂效应组成。
+                    </p>
+                    <p>
+                      当低于 POAH 点时，核功率微小扰动不会引起燃料升温，因此可通过外部调节蒸汽发生器<del>阀门</del><ins>对空排放阀压力设定值</ins>改变一回路冷却剂温度，从而精确测定等温温度系数。
+                    </p>
+                  </div>
+                </div>
+
+                <!-- Tab 3: Rename & Send with Templates -->
+                <div class="mock-stage-body hidden" id="demoPaneRename">
+                  <div class="demo-rename-card">
+                    <div class="demo-rename-head">
+                      <strong>改名发送</strong>
+                      <span>不改本地原文件与墨序标题</span>
+                    </div>
+                    <div class="demo-rename-input-box">
+                      <input
+                        type="text"
+                        id="demoRenameInput"
+                        value="20230001_张三_实验报告5-反应堆温度效应分析"
+                        aria-label="发送文件名示例"
+                      />
+                      <span class="demo-ext-lock">.docx</span>
+                    </div>
+                    <div class="demo-tpl-row">
+                      <span class="demo-tpl-label">快捷模板：</span>
+                      <button type="button" class="demo-tpl-chip active" data-demo-tpl="20230001_张三_实验报告5-反应堆温度效应分析">交作业</button>
+                      <button type="button" class="demo-tpl-chip" data-demo-tpl="实验报告5-反应堆温度效应分析">纯标题</button>
+                      <button type="button" class="demo-tpl-chip" data-demo-tpl="实验报告5-反应堆温度效应分析_20261221">带日期</button>
+                      <button type="button" class="demo-tpl-chip" data-demo-tpl="双面打印_实验报告5">发打印店</button>
+                    </div>
+                    <div class="demo-rename-foot">
+                      <span class="demo-rename-result" id="demoRenameResult">
+                        将复制：20230001_张三_实验报告5-反应堆温度效应分析.docx（微信 Ctrl+V 直发）
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Problem -> Order Strip -->
+      <section class="contrast-section">
+        <div class="container">
+          <div class="contrast-grid">
+            <div class="contrast-card muted-card">
+              <div class="contrast-tag">过去 · 文件夹失控</div>
+              <ul class="messy-files">
+                <li><code>实验报告_初稿.docx</code></li>
+                <li><code>实验报告_Claude润色版.docx</code></li>
+                <li><code>实验报告_最终版.docx</code></li>
+                <li><code>实验报告_最终版_改公式(2).docx</code></li>
+                <li><code>实验报告_真的最终提交版.pdf</code></li>
+              </ul>
+              <p class="contrast-note">版本散落、分不清来源 AI、改完不敢覆盖、桌面堆满临时 PDF 副本。</p>
+            </div>
+
+            <div class="contrast-card order-card">
+              <div class="contrast-tag accent-tag">现在 · 墨序成章</div>
+              <div class="order-timeline">
+                <div class="order-row"><span class="ver-badge">v1</span><span>Claude · 初稿起草</span><em>14:12</em></div>
+                <div class="order-row"><span class="ver-badge">v2</span><span>Antigravity · 补齐公式与实验推导</span><em>14:58</em></div>
+                <div class="order-row indent"><span class="ver-badge">↳ v2.1</span><span>Gemini · 一页精简汇报分叉</span><em>15:10</em></div>
+                <div class="order-row highlight"><span class="ver-badge current">v3 ★</span><span>Antigravity · 定稿 + 附属 PDF</span><em>15:37</em></div>
+              </div>
+              <p class="contrast-note">一篇文档只占一条记录，完整演进、任意对比、一键拖出或改名直发。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Core Features -->
+      <section class="section" id="features">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">核心能力</div>
+            <h2 class="section-title">为高频 AI 写作与改稿而设计的每一处细节</h2>
+            <p class="section-desc">隐藏繁琐的底层文件目录，只把真正帮助你决策和交付的信息留在台面上。</p>
+          </div>
+
+          <div class="features-grid">
+            <article class="feature-card">
+              <div class="feature-num">01</div>
+              <h3>AI 工具直出 · 内置 MCP</h3>
+              <p>内置零依赖 MCP Stdio Server 与 AI 直出目录，直接接入 Antigravity、Claude Code、Cursor、Codex，AI 生成文档自动串联为 <code>v1 → v2 → v3</code>。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-num">02</div>
+              <h3>时间序 × 版本树 × 脉络图</h3>
+              <p>主列表一篇一卡、多 AI 色点叠放；单文档展开清晰版本演进栏与 AI 泳道脉络画布，支持并行分叉与 <strong>★ 锁定当前正式版</strong>。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-num">03</div>
+              <h3>Office 与离线数学公式</h3>
+              <p>离线 KaTeX 引擎原生解析 Word（<code>.docx</code>）OMML 公式与 Markdown LaTeX，同时支持 <code>.xlsx</code> 多表、<code>.pptx</code> 幻灯片卡片与 PDF 原地阅读。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-num">04</div>
+              <h3>零桌面中转 · 改名发送</h3>
+              <p>一键静默转原排版 PDF 附着在版本下，支持原生拖出、<code>Ctrl+V</code> 复制发微信，以及自定义<strong>发送命名模板</strong>（交作业加学号姓名，绝不改原文件）。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-num">05</div>
+              <h3>中英字词级 Diff 精读</h3>
+              <p>针对中文写作深度优化的字词级对比、并排视图与统一视图；不止 Markdown 与代码，连 Word、Excel、PPT 正文也能直接高亮对比。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-num">06</div>
+              <h3>本地优先 · 回收站 · 零锁定</h3>
+              <p>SQLite 事务 + 原子内容寻址存储，内置回收站防误删；随时可一键导出标准文件夹归档包（原始文件 + <code>manifest.json</code>），数据完全归你所有。</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Dual Aesthetics Showcase -->
+      <section class="section section-tinted" id="aesthetics">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">双套审美预设</div>
+            <h2 class="section-title">两种截然不同的桌面质感，实时切换</h2>
+            <p class="section-desc">点击下方卡片，即可让当前整个官网实时切换为对应的美术风格。</p>
+          </div>
+
+          <div class="theme-cards">
+            <button type="button" class="theme-card active" data-set-style="swiss">
+              <div class="theme-preview swiss-preview">
+                <div class="tp-side"><i></i><span></span><span></span></div>
+                <div class="tp-list"><div class="tp-card-on"></div><div class="tp-card"></div></div>
+                <div class="tp-paper"><b></b><span></span><span></span></div>
+              </div>
+              <div class="theme-card-foot">
+                <div>
+                  <h3>瑞士编辑部 · Swiss Editorial</h3>
+                  <p>纯粹 1px 建筑网格、极简零阴影与克制钴蓝高亮，适合专注审校与高密度信息排布。</p>
+                </div>
+                <span class="theme-badge">默认风格</span>
+              </div>
+            </button>
+
+            <button type="button" class="theme-card" data-set-style="craft">
+              <div class="theme-preview craft-preview">
+                <div class="tp-side"><i></i><span></span><span></span></div>
+                <div class="tp-list"><div class="tp-card-on"></div><div class="tp-card"></div></div>
+                <div class="tp-paper"><b></b><span></span><span></span></div>
+              </div>
+              <div class="theme-card-foot">
+                <div>
+                  <h3>柔砂浮纸 · Tactile Craft</h3>
+                  <p>温润暖砂画布托起洁白纸页，柔和圆角与琥珀墨金点缀，带来书桌般的纸面阅读触感。</p>
+                </div>
+                <span class="theme-badge">点击体验</span>
+              </div>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Download & Self-Hosting -->
+      <section class="section" id="deploy">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">安装与自托管</div>
+            <h2 class="section-title">既能装在自己电脑，也能一键部署到云服务器</h2>
+            <p class="section-desc">Electron 桌面端与自托管 Web 版共享同一套统一 <code>core/</code> 内核，支持访问口令门禁、Docker 持久化卷与 Nginx 反向代理。</p>
+          </div>
+
+          <div class="deploy-panel">
+            <div class="deploy-tabs" role="tablist">
+              <button type="button" class="deploy-tab active" data-deploy-tab="docker">Docker 自托管服务器</button>
+              <button type="button" class="deploy-tab" data-deploy-tab="desktop">桌面客户端 / 源码</button>
+              <button type="button" class="deploy-tab" data-deploy-tab="mcp">接入 AI 工具 (MCP)</button>
+            </div>
+
+            <div class="deploy-body">
+              <!-- Docker Tab -->
+              <div class="deploy-pane" id="deployPaneDocker">
+                <div class="code-box">
+                  <div class="code-box-head">
+                    <span>云服务器一键部署（含访问口令 + 数据持久化）</span>
+                    <button type="button" class="copy-btn" data-copy-target="codeDocker">复制命令</button>
+                  </div>
+                  <pre><code id="codeDocker">git clone https://github.com/bailingsheng/moxu.git
+cd moxu
+
+# 设置私有访问口令（强烈建议公网部署配置 16 位以上随机口令）
+echo "MOXU_ACCESS_TOKEN=replace-with-your-strong-secret" &gt; .env
+
+# 构建并后台启动（数据自动持久化至 ./moxu-data）
+docker compose up -d --build</code></pre>
+                </div>
+                <div class="deploy-notes">
+                  <span>✓ 默认绑定 <code>127.0.0.1:3456</code>，配合仓库内 <code>deploy/nginx.conf.example</code> 反代与 Certbot HTTPS 即可公网安全使用。</span>
+                  <span>✓ 完整步骤见仓库 <a href="https://github.com/bailingsheng/moxu/blob/main/deploy/DEPLOY.md" target="_blank" rel="noopener noreferrer">deploy/DEPLOY.md</a>。</span>
+                </div>
+              </div>
+
+              <!-- Desktop Tab -->
+              <div class="deploy-pane hidden" id="deployPaneDesktop">
+                <div class="code-box">
+                  <div class="code-box-head">
+                    <span>从源码运行独立桌面端（需 Node.js ≥ 22.15）</span>
+                    <button type="button" class="copy-btn" data-copy-target="codeDesktop">复制命令</button>
+                  </div>
+                  <pre><code id="codeDesktop">git clone https://github.com/bailingsheng/moxu.git
+cd moxu
+npm install
+npm run start:electron</code></pre>
+                </div>
+                <div class="deploy-notes">
+                  <span>✓ 想直接安装免配置？前往 <a href="https://github.com/bailingsheng/moxu/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a> 下载 Windows 安装包与便携版。</span>
+                </div>
+              </div>
+
+              <!-- MCP Tab -->
+              <div class="deploy-pane hidden" id="deployPaneMcp">
+                <div class="code-box">
+                  <div class="code-box-head">
+                    <span>MCP 配置示例（可在桌面端「偏好设置」中一键复制绝对路径）</span>
+                    <button type="button" class="copy-btn" data-copy-target="codeMcp">复制配置</button>
+                  </div>
+                  <pre><code id="codeMcp">{
+  "mcpServers": {
+    "moxu": {
+      "command": "node",
+      "args": ["/path/to/moxu/dist-electron/mcp-server.cjs"],
+      "env": {
+        "MOXU_DATA_DIR": "/path/to/moxu/data"
+      }
+    }
+  }
+}</code></pre>
+                </div>
+                <div class="deploy-notes">
+                  <span>✓ 兼容 Antigravity、Claude Code、Cursor、Codex，支持直接归档草稿与二进制文件（<code>.docx</code> / <code>.pdf</code> / <code>.xlsx</code> / 图片）。</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <img src="./assets/moxu-icon.png" alt="墨序" class="footer-icon" />
+          <div>
+            <div class="footer-name">墨序 · Moxu</div>
+            <div class="footer-sub">落笔成墨，版本有序 · MIT Open Source</div>
+          </div>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/bailingsheng/moxu" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/bailingsheng/moxu/releases" target="_blank" rel="noopener noreferrer">下载版本</a>
+          <a href="https://github.com/bailingsheng/moxu/blob/main/deploy/DEPLOY.md" target="_blank" rel="noopener noreferrer">部署文档</a>
+          <a href="https://github.com/bailingsheng/moxu/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT 协议</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

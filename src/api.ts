@@ -29,9 +29,18 @@ export function getVersionPdfUrl(verId: string): string {
   return `/api/versions/${encodeURIComponent(verId)}/pdf`;
 }
 
+let unauthorizedListener: (() => void) | null = null;
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedListener = fn;
+}
+
 async function httpRequest<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, options);
+  const res = await fetch(url, { credentials: 'same-origin', ...options });
   if (!res.ok) {
+    if (res.status === 401 && !url.startsWith('/api/auth/')) {
+      unauthorizedListener?.();
+    }
     let msg = `请求失败 (${res.status})`;
     try {
       const data = await res.json();
@@ -57,6 +66,24 @@ function toQuery(params: ListFilterParams): string {
 }
 
 export const api = {
+  getAuthStatus: async (): Promise<{ enabled: boolean; authenticated: boolean }> => {
+    if (window.folioDesktop) return { enabled: false, authenticated: true };
+    return httpRequest<{ enabled: boolean; authenticated: boolean }>('/api/auth/status');
+  },
+
+  loginWithToken: async (token: string): Promise<{ ok: boolean }> => {
+    return httpRequest<{ ok: boolean }>('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+  },
+
+  logout: async (): Promise<{ ok: boolean }> => {
+    if (window.folioDesktop) return { ok: true };
+    return httpRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+  },
+
   getFacets: (): Promise<Facets> => {
     if (window.folioDesktop) return window.folioDesktop.getFacets();
     return httpRequest<Facets>('/api/facets');

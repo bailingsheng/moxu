@@ -25,7 +25,7 @@ import type {
   VersionItem,
   WatcherFolder,
 } from './types';
-import { api, isElectronApp } from './api';
+import { api, isElectronApp, setUnauthorizedHandler } from './api';
 import { DEFAULT_SEND_NAME_TEMPLATES, normalizeSendNameTemplates } from '../shared/sendName';
 import { t } from './i18n';
 import { STATUS_META } from './utils';
@@ -40,6 +40,7 @@ import { BatchImportModal } from './components/BatchImportModal';
 import { WatcherModal } from './components/WatcherModal';
 import { SearchModal } from './components/SearchModal';
 import { SettingsModal } from './components/SettingsModal';
+import { LoginScreen } from './components/LoginScreen';
 
 export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -128,6 +129,36 @@ export function App() {
   const isWinElectron = isElectron && window.folioDesktop?.platform === 'win32';
   const isMacElectron = isElectron && window.folioDesktop?.platform === 'darwin';
 
+  const [authState, setAuthState] = useState<{
+    checked: boolean;
+    enabled: boolean;
+    authenticated: boolean;
+  }>(() => ({
+    checked: isElectron,
+    enabled: false,
+    authenticated: isElectron,
+  }));
+
+  useEffect(() => {
+    if (isElectron) return;
+    setUnauthorizedHandler(() => {
+      setAuthState({ checked: true, enabled: true, authenticated: false });
+    });
+    api
+      .getAuthStatus()
+      .then((res) => {
+        setAuthState({
+          checked: true,
+          enabled: Boolean(res.enabled),
+          authenticated: Boolean(res.authenticated),
+        });
+      })
+      .catch(() => {
+        setAuthState({ checked: true, enabled: false, authenticated: true });
+      });
+    return () => setUnauthorizedHandler(null);
+  }, [isElectron]);
+
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -213,6 +244,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!authState.checked || !authState.authenticated) return;
     let alive = true;
     const timer = setTimeout(() => {
       refreshAll()
@@ -228,10 +260,11 @@ export function App() {
       alive = false;
       clearTimeout(timer);
     };
-  }, [refreshAll, loadDocument, view]);
+  }, [refreshAll, loadDocument, view, authState.checked, authState.authenticated]);
 
   // Subscribe to real-time desktop IPC or web SSE events
   useEffect(() => {
+    if (!authState.checked || !authState.authenticated) return;
     return api.subscribeEvents((data) => {
       if (data.type === 'quick_capture_clipboard') {
         setCaptureContext({
@@ -267,7 +300,7 @@ export function App() {
         }
       }
     });
-  }, [refreshAll, loadDocument, showToast]);
+  }, [refreshAll, loadDocument, showToast, authState.checked, authState.authenticated]);
 
   // Global file drag-and-drop (single file -> CaptureModal, 2+ files -> Smart BatchImportModal!)
   useEffect(() => {
@@ -445,6 +478,22 @@ export function App() {
   ]
     .filter(Boolean)
     .join(' ');
+
+  if (!authState.checked) {
+    return <div className="auth-shell" />;
+  }
+
+  if (!authState.authenticated) {
+    return (
+      <LoginScreen
+        theme={theme}
+        onToggleTheme={() => setTheme((cur) => (cur === 'light' ? 'dark' : 'light'))}
+        onAuthenticated={() => {
+          setAuthState({ checked: true, enabled: true, authenticated: true });
+        }}
+      />
+    );
+  }
 
   return (
     <div
@@ -904,6 +953,16 @@ export function App() {
         stylePreset={stylePreset}
         sendTemplates={sendTemplates}
         onUpdateSendTemplates={handleUpdateSendTemplates}
+        authEnabled={!isElectron && authState.enabled}
+        onLogout={async () => {
+          await api.logout();
+          setSettingsOpen(false);
+          setActiveDoc(null);
+          setSelectedDocId(null);
+          setSelectedVersionId(null);
+          setDocuments([]);
+          setAuthState({ checked: true, enabled: true, authenticated: false });
+        }}
         onLocaleChange={setLocale}
         onStylePresetChange={setStylePreset}
         onTrashChanged={async (restored) => {
