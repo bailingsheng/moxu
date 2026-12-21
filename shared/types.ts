@@ -158,7 +158,7 @@ export interface ListFilterParams {
   limit?: number;
 }
 
-export interface DesktopEvent {
+export interface WorkbenchEvent {
   type:
     | 'version_created'
     | 'document_created'
@@ -177,6 +177,9 @@ export interface DesktopEvent {
   source?: string;
   clipboardText?: string;
 }
+
+/** Backwards-compatible alias for desktop bridge callers */
+export type DesktopEvent = WorkbenchEvent;
 
 export interface SerializedUploadFile {
   name: string;

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import chokidar, { type FSWatcher } from 'chokidar';
-import type { DesktopEvent, WatcherFolder } from '../shared/types.js';
+import type { WatcherFolder, WorkbenchEvent } from '../shared/types.js';
 import { WorkbenchDatabase, newId, sanitizeFileName } from './database.js';
 import { SUPPORTED_WATCH_EXTS, parseFileBuffer } from './parser.js';
 import { normalizeFileNameForGrouping } from '../shared/grouping.js';
@@ -27,7 +27,7 @@ interface LiveEditSession {
 
 export class FolderWatcherService {
   private readonly store: WorkbenchDatabase;
-  private readonly broadcast: (evt: DesktopEvent) => void;
+  private readonly broadcast: (evt: WorkbenchEvent) => void;
   private readonly activeWatchers = new Map<string, FSWatcher>();
   private readonly debounceTimers = new Map<string, NodeJS.Timeout>();
   private readonly liveEdits = new Map<string, LiveEditSession>(); // documentId -> session
@@ -35,7 +35,7 @@ export class FolderWatcherService {
   private inboxWatcher: FSWatcher | null = null;
   public readonly inboxDir: string;
 
-  constructor(store: WorkbenchDatabase, broadcast: (evt: DesktopEvent) => void) {
+  constructor(store: WorkbenchDatabase, broadcast: (evt: WorkbenchEvent) => void = () => {}) {
     this.store = store;
     this.broadcast = broadcast;
     this.inboxDir = path.join(store.dataDir, 'inbox');

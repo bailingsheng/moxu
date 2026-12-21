@@ -65,16 +65,22 @@ export class WorkbenchDatabase {
   public readonly blobsDir: string;
   public readonly dbPath: string;
   public readonly db: DatabaseSync;
+  private txDepth = 0;
 
   constructor(dataDir: string) {
-    this.dataDir = dataDir;
-    this.blobsDir = path.join(dataDir, 'blobs');
-    this.dbPath = path.join(dataDir, 'workbench.db');
+    if (!dataDir || !String(dataDir).trim()) {
+      throw new Error('WorkbenchDatabase requires an explicit dataDir path');
+    }
+    this.dataDir = path.resolve(dataDir);
+    this.blobsDir = path.join(this.dataDir, 'blobs');
+    this.dbPath = path.join(this.dataDir, 'workbench.db');
     fs.mkdirSync(this.blobsDir, { recursive: true });
 
     this.db = new DatabaseSync(this.dbPath);
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
+    this.db.exec('PRAGMA synchronous = NORMAL;');
     this.runMigrations();
   }
 
@@ -82,104 +88,171 @@ export class WorkbenchDatabase {
     this.db.close();
   }
 
+  /**
+   * Executes a synchronous callback inside an atomic SQLite transaction.
+   * Reentrant: nested calls automatically use SAVEPOINTs so compound operations compose safely.
+   */
+  withTransaction<T>(fn: () => T): T {
+    const depth = this.txDepth;
+    const spName = `moxu_sp_${depth}`;
+    if (depth === 0) {
+      this.db.exec('BEGIN IMMEDIATE');
+    } else {
+      this.db.exec(`SAVEPOINT ${spName}`);
+    }
+    this.txDepth = depth + 1;
+    try {
+      const result = fn();
+      if (depth === 0) {
+        this.db.exec('COMMIT');
+      } else {
+        this.db.exec(`RELEASE SAVEPOINT ${spName}`);
+      }
+      return result;
+    } catch (err) {
+      try {
+        if (depth === 0) {
+          this.db.exec('ROLLBACK');
+        } else {
+          this.db.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
+          this.db.exec(`RELEASE SAVEPOINT ${spName}`);
+        }
+      } catch {
+        // ignore secondary rollback failure
+      }
+      throw err;
+    } finally {
+      this.txDepth = depth;
+    }
+  }
+
   private runMigrations(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS meta (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
+    this.withTransaction(() => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS documents (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT '默认',
+          status TEXT NOT NULL DEFAULT 'draft',
+          current_version_id TEXT,
+          pinned INTEGER NOT NULL DEFAULT 0,
+          source_path TEXT,
+          is_sample INTEGER NOT NULL DEFAULT 0,
+          deleted_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS versions (
+          id TEXT PRIMARY KEY,
+          document_id TEXT NOT NULL,
+          parent_version_id TEXT,
+          version_number INTEGER NOT NULL,
+          version_label TEXT NOT NULL,
+          ai_model TEXT NOT NULL DEFAULT '未指定',
+          prompt TEXT NOT NULL DEFAULT '',
+          note TEXT NOT NULL DEFAULT '',
+          content_text TEXT NOT NULL DEFAULT '',
+          rendered_html TEXT NOT NULL DEFAULT '',
+          file_name TEXT NOT NULL DEFAULT '',
+          file_ext TEXT NOT NULL DEFAULT '.md',
+          mime_type TEXT NOT NULL DEFAULT 'text/markdown; charset=utf-8',
+          file_size INTEGER NOT NULL DEFAULT 0,
+          blob_hash TEXT NOT NULL,
+          pdf_blob_hash TEXT,
+          pdf_size INTEGER NOT NULL DEFAULT 0,
+          is_binary INTEGER NOT NULL DEFAULT 0,
+          deleted_at TEXT,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS watched_folders (
+          id TEXT PRIMARY KEY,
+          folder_path TEXT NOT NULL UNIQUE,
+          ai_model_default TEXT NOT NULL DEFAULT '本地自动捕获',
+          category_default TEXT NOT NULL DEFAULT '自动收录',
+          enabled INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          last_event_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_versions_doc ON versions(document_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_versions_created ON versions(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_documents_updated ON documents(updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_path);
+      `);
+
+      // Safe idempotent column migrations for existing databases
+      const docCols = new Set(
+        (this.db.prepare('PRAGMA table_info(documents)').all() as { name: string }[]).map((c) => c.name)
       );
+      if (!docCols.has('deleted_at')) {
+        this.db.exec('ALTER TABLE documents ADD COLUMN deleted_at TEXT;');
+      }
 
-      CREATE TABLE IF NOT EXISTS documents (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        category TEXT NOT NULL DEFAULT '默认',
-        status TEXT NOT NULL DEFAULT 'draft',
-        current_version_id TEXT,
-        pinned INTEGER NOT NULL DEFAULT 0,
-        source_path TEXT,
-        is_sample INTEGER NOT NULL DEFAULT 0,
-        deleted_at TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+      const verCols = new Set(
+        (this.db.prepare('PRAGMA table_info(versions)').all() as { name: string }[]).map((c) => c.name)
       );
+      if (!verCols.has('pdf_blob_hash')) {
+        this.db.exec('ALTER TABLE versions ADD COLUMN pdf_blob_hash TEXT;');
+      }
+      if (!verCols.has('pdf_size')) {
+        this.db.exec('ALTER TABLE versions ADD COLUMN pdf_size INTEGER NOT NULL DEFAULT 0;');
+      }
+      if (!verCols.has('deleted_at')) {
+        this.db.exec('ALTER TABLE versions ADD COLUMN deleted_at TEXT;');
+      }
 
-      CREATE TABLE IF NOT EXISTS versions (
-        id TEXT PRIMARY KEY,
-        document_id TEXT NOT NULL,
-        parent_version_id TEXT,
-        version_number INTEGER NOT NULL,
-        version_label TEXT NOT NULL,
-        ai_model TEXT NOT NULL DEFAULT '未指定',
-        prompt TEXT NOT NULL DEFAULT '',
-        note TEXT NOT NULL DEFAULT '',
-        content_text TEXT NOT NULL DEFAULT '',
-        rendered_html TEXT NOT NULL DEFAULT '',
-        file_name TEXT NOT NULL DEFAULT '',
-        file_ext TEXT NOT NULL DEFAULT '.md',
-        mime_type TEXT NOT NULL DEFAULT 'text/markdown; charset=utf-8',
-        file_size INTEGER NOT NULL DEFAULT 0,
-        blob_hash TEXT NOT NULL,
-        pdf_blob_hash TEXT,
-        pdf_size INTEGER NOT NULL DEFAULT 0,
-        is_binary INTEGER NOT NULL DEFAULT 0,
-        deleted_at TEXT,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
-      );
-
-      CREATE TABLE IF NOT EXISTS watched_folders (
-        id TEXT PRIMARY KEY,
-        folder_path TEXT NOT NULL UNIQUE,
-        ai_model_default TEXT NOT NULL DEFAULT '本地自动捕获',
-        category_default TEXT NOT NULL DEFAULT '自动收录',
-        enabled INTEGER NOT NULL DEFAULT 1,
-        created_at TEXT NOT NULL,
-        last_event_at TEXT
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_versions_doc ON versions(document_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_versions_created ON versions(created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_documents_updated ON documents(updated_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_path);
-    `);
-
-    // Safe idempotent column migrations for existing databases
-    const docCols = new Set(
-      (this.db.prepare('PRAGMA table_info(documents)').all() as { name: string }[]).map((c) => c.name)
-    );
-    if (!docCols.has('deleted_at')) {
-      this.db.exec('ALTER TABLE documents ADD COLUMN deleted_at TEXT;');
-    }
-
-    const verCols = new Set(
-      (this.db.prepare('PRAGMA table_info(versions)').all() as { name: string }[]).map((c) => c.name)
-    );
-    if (!verCols.has('pdf_blob_hash')) {
-      this.db.exec('ALTER TABLE versions ADD COLUMN pdf_blob_hash TEXT;');
-    }
-    if (!verCols.has('pdf_size')) {
-      this.db.exec('ALTER TABLE versions ADD COLUMN pdf_size INTEGER NOT NULL DEFAULT 0;');
-    }
-    if (!verCols.has('deleted_at')) {
-      this.db.exec('ALTER TABLE versions ADD COLUMN deleted_at TEXT;');
-    }
-
-    const row = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as
-      | { value: string }
-      | undefined;
-    const current = row ? Number(row.value) : 0;
-    if (current < CURRENT_SCHEMA_VERSION) {
-      this.db
-        .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)")
-        .run(String(CURRENT_SCHEMA_VERSION));
-    }
+      const row = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as
+        | { value: string }
+        | undefined;
+      const current = row ? Number(row.value) : 0;
+      if (current < CURRENT_SCHEMA_VERSION) {
+        this.db
+          .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)")
+          .run(String(CURRENT_SCHEMA_VERSION));
+      }
+    });
   }
 
   saveBlob(buffer: Buffer): string {
     const hash = sha256(buffer);
     const blobPath = path.join(this.blobsDir, hash);
-    if (!fs.existsSync(blobPath)) {
-      fs.writeFileSync(blobPath, buffer);
+    if (fs.existsSync(blobPath)) {
+      try {
+        if (fs.statSync(blobPath).size === buffer.length) return hash;
+      } catch {
+        // rewrite atomically below
+      }
+    }
+    const tmpPath = path.join(
+      this.blobsDir,
+      `.${hash}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+    );
+    try {
+      fs.writeFileSync(tmpPath, buffer);
+      try {
+        fs.renameSync(tmpPath, blobPath);
+      } catch (err) {
+        if (fs.existsSync(blobPath) && fs.statSync(blobPath).size === buffer.length) {
+          return hash;
+        }
+        throw err;
+      }
+    } finally {
+      if (fs.existsSync(tmpPath)) {
+        try {
+          fs.rmSync(tmpPath, { force: true });
+        } catch {
+          // ignore temp cleanup errors
+        }
+      }
     }
     return hash;
   }
@@ -255,106 +328,112 @@ export class WorkbenchDatabase {
     const title = (input.title || '').trim() || '未命名文档';
     const safeFileName = input.fileName || `${sanitizeFileName(title)}${fileExt}`;
 
-    this.db
-      .prepare(
-        `INSERT INTO documents (id, title, category, status, current_version_id, pinned, source_path, is_sample, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
-      )
-      .run(
-        docId,
-        title,
-        (input.category || '默认').trim() || '默认',
-        ['draft', 'iterating', 'final'].includes(input.status || '') ? input.status! : 'draft',
-        verId,
-        input.sourcePath ?? null,
-        input.isSample ? 1 : 0,
-        now,
-        now
-      );
+    this.withTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO documents (id, title, category, status, current_version_id, pinned, source_path, is_sample, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
+        )
+        .run(
+          docId,
+          title,
+          (input.category || '默认').trim() || '默认',
+          ['draft', 'iterating', 'final'].includes(input.status || '') ? input.status! : 'draft',
+          verId,
+          input.sourcePath ?? null,
+          input.isSample ? 1 : 0,
+          now,
+          now
+        );
 
-    this.db
-      .prepare(
-        `INSERT INTO versions (
-           id, document_id, parent_version_id, version_number, version_label,
-           ai_model, prompt, note, content_text, rendered_html,
-           file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
-         )
-         VALUES (?, ?, NULL, 1, 'v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        verId,
-        docId,
-        (input.aiModel || '未指定').trim() || '未指定',
-        input.prompt || '',
-        input.note || '',
-        contentText,
-        input.renderedHtml || '',
-        safeFileName,
-        fileExt,
-        input.mimeType || 'text/markdown; charset=utf-8',
-        buf.length,
-        blobHash,
-        input.isBinary ? 1 : 0,
-        now
-      );
+      this.db
+        .prepare(
+          `INSERT INTO versions (
+             id, document_id, parent_version_id, version_number, version_label,
+             ai_model, prompt, note, content_text, rendered_html,
+             file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
+           )
+           VALUES (?, ?, NULL, 1, 'v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          verId,
+          docId,
+          (input.aiModel || '未指定').trim() || '未指定',
+          input.prompt || '',
+          input.note || '',
+          contentText,
+          input.renderedHtml || '',
+          safeFileName,
+          fileExt,
+          input.mimeType || 'text/markdown; charset=utf-8',
+          buf.length,
+          blobHash,
+          input.isBinary ? 1 : 0,
+          now
+        );
+    });
 
     return { docId, verId };
   }
 
   addVersionToDocument(input: AddVersionInput): VersionItem {
-    const doc = this.db.prepare('SELECT * FROM documents WHERE id = ?').get(input.documentId) as
-      | { id: string; title: string }
-      | undefined;
-    if (!doc) throw new Error('文档不存在');
-
-    const now = input.createdAt || new Date().toISOString();
-    const verId = newId('ver_');
     const contentText = input.contentText || '';
     const fileExt = input.fileExt || '.md';
     const buf = input.fileBuffer || Buffer.from(contentText, 'utf8');
     const blobHash = this.saveBlob(buf);
 
-    const meta = this.computeNextVersionMeta(input.documentId, input.parentVersionId ?? null);
-    const versionLabel = input.versionLabelOverride || meta.versionLabel;
-    const safeFileName = input.fileName || `${sanitizeFileName(doc.title)}_${versionLabel}${fileExt}`;
-    const setAsCurrent = input.setAsCurrent !== false;
+    const verId = this.withTransaction(() => {
+      const doc = this.db
+        .prepare('SELECT id, title FROM documents WHERE id = ? AND deleted_at IS NULL')
+        .get(input.documentId) as { id: string; title: string } | undefined;
+      if (!doc) throw new Error('文档不存在');
 
-    this.db
-      .prepare(
-        `INSERT INTO versions (
-           id, document_id, parent_version_id, version_number, version_label,
-           ai_model, prompt, note, content_text, rendered_html,
-           file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
-         )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        verId,
-        input.documentId,
-        meta.resolvedParentId,
-        meta.versionNumber,
-        versionLabel,
-        (input.aiModel || '未指定').trim() || '未指定',
-        input.prompt || '',
-        input.note || '',
-        contentText,
-        input.renderedHtml || '',
-        safeFileName,
-        fileExt,
-        input.mimeType || 'text/markdown; charset=utf-8',
-        buf.length,
-        blobHash,
-        input.isBinary ? 1 : 0,
-        now
-      );
+      const now = input.createdAt || new Date().toISOString();
+      const nextVerId = newId('ver_');
+      const meta = this.computeNextVersionMeta(input.documentId, input.parentVersionId ?? null);
+      const versionLabel = input.versionLabelOverride || meta.versionLabel;
+      const safeFileName = input.fileName || `${sanitizeFileName(doc.title)}_${versionLabel}${fileExt}`;
+      const setAsCurrent = input.setAsCurrent !== false;
 
-    if (setAsCurrent) {
       this.db
-        .prepare('UPDATE documents SET current_version_id = ?, updated_at = ? WHERE id = ?')
-        .run(verId, now, input.documentId);
-    } else {
-      this.db.prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run(now, input.documentId);
-    }
+        .prepare(
+          `INSERT INTO versions (
+             id, document_id, parent_version_id, version_number, version_label,
+             ai_model, prompt, note, content_text, rendered_html,
+             file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          nextVerId,
+          input.documentId,
+          meta.resolvedParentId,
+          meta.versionNumber,
+          versionLabel,
+          (input.aiModel || '未指定').trim() || '未指定',
+          input.prompt || '',
+          input.note || '',
+          contentText,
+          input.renderedHtml || '',
+          safeFileName,
+          fileExt,
+          input.mimeType || 'text/markdown; charset=utf-8',
+          buf.length,
+          blobHash,
+          input.isBinary ? 1 : 0,
+          now
+        );
+
+      if (setAsCurrent) {
+        this.db
+          .prepare('UPDATE documents SET current_version_id = ?, updated_at = ? WHERE id = ?')
+          .run(nextVerId, now, input.documentId);
+      } else {
+        this.db.prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run(now, input.documentId);
+      }
+
+      return nextVerId;
+    });
 
     return this.getVersionById(verId)!;
   }
@@ -603,41 +682,43 @@ export class WorkbenchDatabase {
     documentId?: string;
     fallbackVersionId?: string;
   } {
-    const ver = this.db
-      .prepare('SELECT * FROM versions WHERE id = ? AND deleted_at IS NULL')
-      .get(verId) as VersionItem | undefined;
-    if (!ver) return { deleted: false };
+    return this.withTransaction(() => {
+      const ver = this.db
+        .prepare('SELECT * FROM versions WHERE id = ? AND deleted_at IS NULL')
+        .get(verId) as VersionItem | undefined;
+      if (!ver) return { deleted: false };
 
-    const now = new Date().toISOString();
-    const siblings = this.db
-      .prepare(
-        'SELECT id FROM versions WHERE document_id = ? AND id != ? AND deleted_at IS NULL ORDER BY created_at DESC, version_number DESC'
-      )
-      .all(ver.document_id, verId) as { id: string }[];
+      const now = new Date().toISOString();
+      const siblings = this.db
+        .prepare(
+          'SELECT id FROM versions WHERE document_id = ? AND id != ? AND deleted_at IS NULL ORDER BY created_at DESC, version_number DESC'
+        )
+        .all(ver.document_id, verId) as { id: string }[];
 
-    if (siblings.length === 0) {
-      // Soft-delete the whole document while keeping its last version intact so restoring brings back everything
-      this.db.prepare('UPDATE documents SET deleted_at = ? WHERE id = ?').run(now, ver.document_id);
-      return { deleted: true, documentDeleted: true, documentId: ver.document_id };
-    }
+      if (siblings.length === 0) {
+        // Soft-delete the whole document while keeping its last version intact so restoring brings back everything
+        this.db.prepare('UPDATE documents SET deleted_at = ? WHERE id = ?').run(now, ver.document_id);
+        return { deleted: true, documentDeleted: true, documentId: ver.document_id };
+      }
 
-    this.db.prepare('UPDATE versions SET deleted_at = ? WHERE id = ?').run(now, verId);
+      this.db.prepare('UPDATE versions SET deleted_at = ? WHERE id = ?').run(now, verId);
 
-    const doc = this.db.prepare('SELECT current_version_id FROM documents WHERE id = ?').get(ver.document_id) as
-      | { current_version_id: string | null }
-      | undefined;
-    if (doc && doc.current_version_id === verId) {
-      this.db
-        .prepare('UPDATE documents SET current_version_id = ? WHERE id = ?')
-        .run(siblings[0].id, ver.document_id);
-    }
+      const doc = this.db.prepare('SELECT current_version_id FROM documents WHERE id = ?').get(ver.document_id) as
+        | { current_version_id: string | null }
+        | undefined;
+      if (doc && doc.current_version_id === verId) {
+        this.db
+          .prepare('UPDATE documents SET current_version_id = ? WHERE id = ?')
+          .run(siblings[0].id, ver.document_id);
+      }
 
-    return {
-      deleted: true,
-      documentDeleted: false,
-      documentId: ver.document_id,
-      fallbackVersionId: siblings[0].id,
-    };
+      return {
+        deleted: true,
+        documentDeleted: false,
+        documentId: ver.document_id,
+        fallbackVersionId: siblings[0].id,
+      };
+    });
   }
 
   deleteDocument(docId: string): boolean {
@@ -731,50 +812,54 @@ export class WorkbenchDatabase {
   }
 
   restoreDocument(docId: string): DocumentDetail | null {
-    const existing = this.db
-      .prepare('SELECT id, current_version_id FROM documents WHERE id = ? AND deleted_at IS NOT NULL')
-      .get(docId) as { id: string; current_version_id: string | null } | undefined;
-    if (!existing) return null;
+    return this.withTransaction(() => {
+      const existing = this.db
+        .prepare('SELECT id, current_version_id FROM documents WHERE id = ? AND deleted_at IS NOT NULL')
+        .get(docId) as { id: string; current_version_id: string | null } | undefined;
+      if (!existing) return null;
 
-    const now = new Date().toISOString();
-    this.db.prepare('UPDATE documents SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(now, docId);
+      const now = new Date().toISOString();
+      this.db.prepare('UPDATE documents SET deleted_at = NULL, updated_at = ? WHERE id = ?').run(now, docId);
 
-    // Ensure at least one version is active (in case all versions were individually trashed before doc was trashed)
-    const activeCount = this.db
-      .prepare('SELECT COUNT(*) AS c FROM versions WHERE document_id = ? AND deleted_at IS NULL')
-      .get(docId) as { c: number };
-    if (activeCount.c === 0) {
-      this.db.prepare('UPDATE versions SET deleted_at = NULL WHERE document_id = ?').run(docId);
-    }
-
-    const latest = this.getLatestVersionForDocument(docId);
-    if (latest) {
-      const curOk = existing.current_version_id
-        ? this.db
-            .prepare('SELECT id FROM versions WHERE id = ? AND deleted_at IS NULL')
-            .get(existing.current_version_id)
-        : null;
-      if (!curOk) {
-        this.db.prepare('UPDATE documents SET current_version_id = ? WHERE id = ?').run(latest.id, docId);
+      // Ensure at least one version is active (in case all versions were individually trashed before doc was trashed)
+      const activeCount = this.db
+        .prepare('SELECT COUNT(*) AS c FROM versions WHERE document_id = ? AND deleted_at IS NULL')
+        .get(docId) as { c: number };
+      if (activeCount.c === 0) {
+        this.db.prepare('UPDATE versions SET deleted_at = NULL WHERE document_id = ?').run(docId);
       }
-    }
 
-    return this.getDocumentWithVersions(docId);
+      const latest = this.getLatestVersionForDocument(docId);
+      if (latest) {
+        const curOk = existing.current_version_id
+          ? this.db
+              .prepare('SELECT id FROM versions WHERE id = ? AND deleted_at IS NULL')
+              .get(existing.current_version_id)
+          : null;
+        if (!curOk) {
+          this.db.prepare('UPDATE documents SET current_version_id = ? WHERE id = ?').run(latest.id, docId);
+        }
+      }
+
+      return this.getDocumentWithVersions(docId);
+    });
   }
 
   restoreVersion(verId: string): VersionItem | null {
-    const existing = this.db
-      .prepare('SELECT id, document_id FROM versions WHERE id = ? AND deleted_at IS NOT NULL')
-      .get(verId) as { id: string; document_id: string } | undefined;
-    if (!existing) return null;
+    return this.withTransaction(() => {
+      const existing = this.db
+        .prepare('SELECT id, document_id FROM versions WHERE id = ? AND deleted_at IS NOT NULL')
+        .get(verId) as { id: string; document_id: string } | undefined;
+      if (!existing) return null;
 
-    const now = new Date().toISOString();
-    this.db.prepare('UPDATE versions SET deleted_at = NULL WHERE id = ?').run(verId);
-    this.db
-      .prepare('UPDATE documents SET deleted_at = NULL, updated_at = ? WHERE id = ?')
-      .run(now, existing.document_id);
+      const now = new Date().toISOString();
+      this.db.prepare('UPDATE versions SET deleted_at = NULL WHERE id = ?').run(verId);
+      this.db
+        .prepare('UPDATE documents SET deleted_at = NULL, updated_at = ? WHERE id = ?')
+        .run(now, existing.document_id);
 
-    return this.getVersionById(verId);
+      return this.getVersionById(verId);
+    });
   }
 
   cleanupUnreferencedBlobs(): number {
@@ -789,10 +874,23 @@ export class WorkbenchDatabase {
     }
 
     let removed = 0;
+    const nowMs = Date.now();
     try {
       for (const name of fs.readdirSync(this.blobsDir)) {
+        const full = path.join(this.blobsDir, name);
+        // Never remove an in-flight atomic temp file; only prune stale orphaned .tmp files (> 60s old)
+        if (name.endsWith('.tmp')) {
+          try {
+            if (nowMs - fs.statSync(full).mtimeMs > 60_000) {
+              fs.rmSync(full, { force: true });
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
         if (!used.has(name)) {
-          fs.rmSync(path.join(this.blobsDir, name), { force: true });
+          fs.rmSync(full, { force: true });
           removed++;
         }
       }
@@ -812,32 +910,37 @@ export class WorkbenchDatabase {
   }
 
   permanentlyDeleteVersion(verId: string): boolean {
-    const ver = this.db.prepare('SELECT id, document_id, parent_version_id FROM versions WHERE id = ?').get(verId) as
-      | { id: string; document_id: string; parent_version_id: string | null }
-      | undefined;
-    if (!ver) return false;
+    const deleted = this.withTransaction(() => {
+      const ver = this.db.prepare('SELECT id, document_id, parent_version_id FROM versions WHERE id = ?').get(verId) as
+        | { id: string; document_id: string; parent_version_id: string | null }
+        | undefined;
+      if (!ver) return false;
 
-    this.db
-      .prepare('UPDATE versions SET parent_version_id = ? WHERE parent_version_id = ?')
-      .run(ver.parent_version_id, verId);
-    const info = this.db.prepare('DELETE FROM versions WHERE id = ?').run(verId);
-    const remaining = this.db
-      .prepare('SELECT COUNT(*) AS c FROM versions WHERE document_id = ?')
-      .get(ver.document_id) as { c: number };
-    if (remaining.c === 0) {
-      this.db.prepare('DELETE FROM documents WHERE id = ?').run(ver.document_id);
-    }
-    if (Number(info.changes) > 0) {
+      this.db
+        .prepare('UPDATE versions SET parent_version_id = ? WHERE parent_version_id = ?')
+        .run(ver.parent_version_id, verId);
+      const info = this.db.prepare('DELETE FROM versions WHERE id = ?').run(verId);
+      const remaining = this.db
+        .prepare('SELECT COUNT(*) AS c FROM versions WHERE document_id = ?')
+        .get(ver.document_id) as { c: number };
+      if (remaining.c === 0) {
+        this.db.prepare('DELETE FROM documents WHERE id = ?').run(ver.document_id);
+      }
+      return Number(info.changes) > 0;
+    });
+
+    if (deleted) {
       this.cleanupUnreferencedBlobs();
-      return true;
     }
-    return false;
+    return deleted;
   }
 
   emptyTrash(): number {
-    const docInfo = this.db.prepare('DELETE FROM documents WHERE deleted_at IS NOT NULL').run();
-    const verInfo = this.db.prepare('DELETE FROM versions WHERE deleted_at IS NOT NULL').run();
-    const total = Number(docInfo.changes) + Number(verInfo.changes);
+    const total = this.withTransaction(() => {
+      const docInfo = this.db.prepare('DELETE FROM documents WHERE deleted_at IS NOT NULL').run();
+      const verInfo = this.db.prepare('DELETE FROM versions WHERE deleted_at IS NOT NULL').run();
+      return Number(docInfo.changes) + Number(verInfo.changes);
+    });
     if (total > 0) {
       this.cleanupUnreferencedBlobs();
     }
@@ -917,7 +1020,9 @@ export class WorkbenchDatabase {
   }): void {
     try {
       const sigPath = path.join(this.dataDir, '.sync-signal');
-      fs.writeFileSync(sigPath, JSON.stringify({ ...event, ts: Date.now() }), 'utf8');
+      const tmpPath = `${sigPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify({ ...event, ts: Date.now() }), 'utf8');
+      fs.renameSync(tmpPath, sigPath);
     } catch {
       // ignore signal write failure
     }
@@ -989,10 +1094,11 @@ export class WorkbenchDatabase {
   }
 
   seedInitialSamplesIfNeeded(): void {
-    const row = this.db.prepare("SELECT value FROM meta WHERE key = 'seeded_v1'").get();
-    if (row) return;
+    this.withTransaction(() => {
+      const row = this.db.prepare("SELECT value FROM meta WHERE key = 'seeded_v1'").get();
+      if (row) return;
 
-    const now = Date.now();
+      const now = Date.now();
     const min = (m: number) => new Date(now - m * 60 * 1000).toISOString();
     const hr = (h: number) => new Date(now - h * 3600 * 1000).toISOString();
 
@@ -1174,6 +1280,7 @@ export class WorkbenchDatabase {
     });
 
     this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded_v1', '1')").run();
+    });
   }
 
   /**

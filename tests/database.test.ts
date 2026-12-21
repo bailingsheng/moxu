@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { WorkbenchDatabase } from '../electron/database';
+import { WorkbenchDatabase } from '../core/database';
 
 function createTempDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'draftdesk-db-test-'));
@@ -286,6 +286,66 @@ test('soft-deletes documents and versions into Trash, restores without label col
     // Active v1 blob must remain intact
     const a1BlobHash = store.getVersionById(a1)!.blob_hash;
     assert.equal(fs.existsSync(path.join(blobsDir, a1BlobHash)), true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('enforces explicit dataDir, atomic blob writes, and transactional rollback with nested savepoints', () => {
+  assert.throws(() => new WorkbenchDatabase(''), /explicit dataDir/);
+
+  const { store, dir, cleanup } = createTempDb();
+  try {
+    const blobsDir = path.join(dir, 'blobs');
+    const payload = Buffer.from('原子写入测试内容-atomic-blob-payload', 'utf8');
+    const hash = store.saveBlob(payload);
+    assert.deepEqual(store.readBlob(hash), payload);
+    // Atomic rename leaves zero .tmp residue behind
+    const leftoverTmp = fs.readdirSync(blobsDir).filter((f) => f.endsWith('.tmp'));
+    assert.equal(leftoverTmp.length, 0);
+
+    // An in-flight .tmp file must NOT be deleted by cleanupUnreferencedBlobs
+    const inflightTmp = path.join(blobsDir, '.inflight-test.tmp');
+    fs.writeFileSync(inflightTmp, Buffer.from('partial'));
+    store.cleanupUnreferencedBlobs();
+    assert.equal(fs.existsSync(inflightTmp), true);
+    fs.rmSync(inflightTmp, { force: true });
+
+    // Top-level transaction rollback leaves zero partial documents/versions
+    assert.throws(() => {
+      store.withTransaction(() => {
+        store.createDocumentWithVersion({
+          title: '应当回滚的文档',
+          aiModel: 'Claude',
+          contentText: '事务内写入但随后失败',
+        });
+        assert.equal(store.listDocuments().length, 1);
+        throw new Error('simulated mid-transaction failure');
+      });
+    }, /simulated mid-transaction failure/);
+    assert.equal(store.listDocuments().length, 0);
+
+    // Nested savepoint rollback preserves outer transaction work cleanly
+    store.withTransaction(() => {
+      store.createDocumentWithVersion({
+        title: '外层保留文档',
+        aiModel: 'Gemini',
+        contentText: '外层成功提交',
+      });
+      assert.throws(() => {
+        store.withTransaction(() => {
+          store.createDocumentWithVersion({
+            title: '内层回滚文档',
+            aiModel: 'Claude',
+            contentText: '内层抛错应回滚',
+          });
+          throw new Error('inner savepoint failure');
+        });
+      }, /inner savepoint failure/);
+    });
+    const finalDocs = store.listDocuments();
+    assert.equal(finalDocs.length, 1);
+    assert.equal(finalDocs[0].title, '外层保留文档');
   } finally {
     cleanup();
   }

@@ -16,13 +16,13 @@ import {
   shell,
   Tray,
 } from 'electron';
-import type { DesktopEvent, ListFilterParams, SerializedUploadFile } from '../shared/types.js';
+import type { WorkbenchEvent, ListFilterParams, SerializedUploadFile } from '../shared/types.js';
 import { finalizeExportFileName } from '../shared/sendName.js';
-import { WorkbenchDatabase, sanitizeFileName } from './database.js';
-import { parseFileBuffer } from './parser.js';
+import { WorkbenchDatabase, sanitizeFileName } from '../core/database.js';
+import { parseFileBuffer } from '../core/parser.js';
 import { copyFileToSystemClipboard, exportDocumentToPdf } from './pdfExport.js';
 import { SettingsStore } from './settings.js';
-import { FolderWatcherService } from './watcher.js';
+import { FolderWatcherService } from '../core/watcher.js';
 
 // Register custom local protocol before app is ready (zero HTTP port needed!)
 protocol.registerSchemesAsPrivileged([
@@ -67,7 +67,7 @@ function resolveDataDir(): string {
   return path.join(app.getPath('userData'), 'data');
 }
 
-function broadcastEvent(evt: DesktopEvent): void {
+function broadcastEvent(evt: WorkbenchEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('folio:event', evt);
   }

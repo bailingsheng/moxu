@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { WorkbenchDatabase } from '../electron/database.js';
-import { parseFileBuffer } from '../electron/parser.js';
+import { WorkbenchDatabase } from '../core/database.js';
+import { parseFileBuffer } from '../core/parser.js';
 import { normalizeFileNameForGrouping } from '../shared/grouping.js';
 
 /**

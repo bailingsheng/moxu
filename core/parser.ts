@@ -67,6 +67,20 @@ export function sha256(buffer: Buffer): string {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+export function decodeUploadedFilename(originalName: string | null | undefined): string {
+  if (!originalName) return '未命名草稿.md';
+  // Multer sometimes decodes UTF-8 filenames as latin1
+  try {
+    const converted = Buffer.from(originalName, 'latin1').toString('utf8');
+    if (/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(converted) && !/[\u4e00-\u9fff]/.test(originalName)) {
+      return converted;
+    }
+  } catch {
+    // ignore
+  }
+  return originalName;
+}
+
 function isLikelyText(buf: Buffer): boolean {
   const sample = buf.subarray(0, Math.min(buf.length, 2048));
   let suspicious = 0;
