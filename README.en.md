@@ -26,15 +26,12 @@ Working across ChatGPT, Claude, Gemini, and DeepSeek produces dozens of fast-mov
 
 ## Highlights
 
-- **Timeline & Version Tree**: View every output chronologically across projects, or inspect a single document's version lineage (`v1 → v2 → ↳ v2.1 → v3 ★`) with branch support and a pinned "Current Official Version".
-- **Multi-Format Rich Preview, Math Equations & One-Click PDF Export**: Built-in offline **KaTeX** renders both **Word (`.docx`) native OMML equations** and **Markdown LaTeX math**; includes built-in **Excel (`.xlsx`)** table preview, **PowerPoint (`.pptx`)** slide cards, PDF viewer, images, and **one-click Export to PDF** (native Word / WPS / LibreOffice fidelity + A4 Chromium fallback).
-- **CJK-Aware Word-Level Diff & Evolution Canvas**: Editorial inline word diff (`Intl.Segmenter`), side-by-side & unified diffs across Markdown, code, and Office docs, plus an interactive single-document **Evolution Canvas** (AI swimlanes & branch tree) and native **Drag-Out** (`startDrag`).
-- **Built-in MCP Server & Output Inbox**: Connect Antigravity, Claude Code, Cursor, or Codex via zero-dependency stdio MCP (`save_draft` / `save_file`) so AI outputs land directly inside Moxu with real-time UI sync.
-- **Smart Batch Grouping**: Drag a pile of messy files (`thesis_v1.docx`, `thesis_revised.docx`, `thesis_final2.docx`) onto the window and watch Moxu auto-merge them into one clean version timeline sorted by timestamp.
-- **Native External Edit + Auto-Snapshot**: Open any version directly in Word / WPS / your default editor — every `Ctrl+S` save automatically captures a new `vN+1` snapshot.
-- **Folder Auto-Watcher**: Watch local directories with SHA-256 deduplication so overwrites never lose older drafts.
-- **System Tray & Global Shortcuts**: Summon/hide from anywhere (`Ctrl+Alt+G`) or capture your clipboard directly (`Ctrl+Alt+S`).
-- **100% Local-First & Zero Lock-In**: Built-in SQLite (`node:sqlite`, zero C++ native rebuilds), light & dark themes, EN/ZH UI, and one-click standard archive export.
+- **Unified Core Architecture (`core/`)**: Desktop (Electron), self-hosted Web (`dist-server/`), built-in MCP Server, and CLI all run on one pure-Node TypeScript core with SQLite transactions, atomic blob writes, and idle startup GC.
+- **Clean Organization & Lineage**: Deduplicated chronological list with multi-AI color stacks, dedicated **All / Finalized / Pinned** views, collapsible Version Rail (`v1 → v2 → ↳ v2.1 → v3 ★`), and interactive **Evolution Canvas**.
+- **Multi-Format Preview, Offline Math & Zero-Clutter Delivery**: Offline **KaTeX** renders **Word (`.docx`) OMML equations** and **Markdown LaTeX**, alongside `.xlsx` tables, `.pptx` slides, PDF viewer, version-attached silent PDFs, native **Drag-Out**, `Ctrl+V` file copy, and **Rename & Send** with reusable filename templates (never renaming local files).
+- **CJK-Aware Diff & Highlighted Search**: Word-level, side-by-side, and unified diffs across Markdown, code, and Office docs, plus `Ctrl+K` full-text history search with centered highlighted excerpts.
+- **Built-in MCP Server, Recycle Bin & Smart Folder Watcher**: Connect Antigravity, Claude Code, Cursor, or Codex via zero-dependency stdio MCP; recover deleted items inside **Settings → Trash**; incrementally scan large directories with `mtime + size` fast-path filtering.
+- **Desktop & Self-Hosted Ready**: Dual built-in themes (**Swiss Editorial** & **Tactile Craft**), global shortcut conflict warnings, standalone static product site (`website/`), and Docker + Nginx + optional access-token authentication ([deploy/DEPLOY.md](./deploy/DEPLOY.md)).
 
 ## Quick Start
 

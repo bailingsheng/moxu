@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.0] - 2026-12-22
+
+### Architecture & Reliability
+- **Unified `core/` Engine (`core/database.ts`, `core/parser.ts`, `core/watcher.ts`)**: eliminated ~1,200 lines of duplicated legacy JS between Electron and Web. Electron, self-hosted Web (`server/index.ts`), MCP Server, and CLI now share a single zero-Electron TypeScript core with explicit `dataDir` injection, neutral `WorkbenchEvent` callbacks, and a standalone Web server build (`npm run build:server` → `dist-server/index.mjs`).
+- **SQLite Transactions & Atomic Blob Storage**: wrapped all multi-statement DB writes and migrations in reentrant `withTransaction()` (`BEGIN IMMEDIATE` + nested `SAVEPOINT`) with `PRAGMA busy_timeout = 5000`; `saveBlobDetailed()` now uses atomic `.tmp` + rename writes, rolls back newly created orphan blobs on failed transactions without touching shared blobs, and runs an idle startup GC (`minAgeMs: 60_000`) via `setImmediate`.
+- **Incremental `mtime`-Indexed Folder Scan (Schema v4)**: stores `source_mtime_ms` and `source_size` on watched documents so unchanged files hit a zero-read/zero-parse fast path without consuming the batch quota (`INITIAL_SCAN_BATCH_LIMIT = 200`); returns full 7-field scan stats (`scanned`, `processed`, `imported`, `updated`, `unchanged`, `skipped`, `failed`) with clear continuation feedback.
+
+### Added & Refined
+- **Recycle Bin Inside Settings (`偏好设置 → 回收站`)**: soft-deletes documents and versions with `deleted_at`, supports one-click restore without version-label collisions, individual permanent deletion, and Empty Trash with automatic unreferenced blob cleanup.
+- **Rename & Send Popover with Quick Templates (`改名发送`)**: send any source file or attached PDF under a custom temporary filename (with locked extension, `Ctrl+V` file copy, native drag-out, and reusable templates like `交作业` / `纯标题` / `带日期`) without renaming local files or cluttering the Desktop.
+- **Standalone Product Website & Self-Hosting Kit (`website/`, `Dockerfile`, `docker-compose.yml`, `deploy/`)**: added a zero-dependency interactive landing page with live Swiss/Craft & Light/Dark switching, optional Web access-token authentication (`MOXU_ACCESS_TOKEN` with HMAC HttpOnly cookie + rate limiting + Login UI), Nginx reverse-proxy template (SSE & 40 MB upload ready), and deployment guide.
+- **Finalized vs. Pinned View Separation**: split sidebar views cleanly into **All (`全部`)**, **Finalized (`已定稿`, strictly `status = 'final'`)**, and **Pinned (`置顶收藏`, strictly `pinned = 1`)**.
+- **Global Shortcut Conflict Detection & Tray Sync**: detects shortcuts occupied by other apps, duplicate shortcuts, or invalid accelerators and shows inline warnings in Settings while syncing tray menu labels live.
+- **Contextual Search Highlighting (`Ctrl+K`)**: deep full-text hits now slice centered context excerpts and highlight matched terms safely in the command palette; refined middle list search placeholder and sample banner alignment.
+
 ## [0.5.2] - 2026-12-20
 
 ### Added & Refined
