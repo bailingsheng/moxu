@@ -350,3 +350,47 @@ test('enforces explicit dataDir, atomic blob writes, and transactional rollback 
     cleanup();
   }
 });
+
+test('separates pinned documents and finalized (status=final) documents cleanly in filters and facets', () => {
+  const { store, cleanup } = createTempDb();
+  try {
+    const pinnedDraft = store.createDocumentWithVersion({
+      title: '仅置顶草稿',
+      status: 'iterating',
+      aiModel: 'Claude',
+      contentText: '迭代中但置顶',
+    });
+    store.updateDocument(pinnedDraft.docId, { pinned: true });
+
+    const finalOnly = store.createDocumentWithVersion({
+      title: '仅已定稿文档',
+      status: 'final',
+      aiModel: 'Gemini',
+      contentText: '已定稿未置顶',
+    });
+
+    const both = store.createDocumentWithVersion({
+      title: '既置顶又定稿',
+      status: 'final',
+      aiModel: 'Antigravity',
+      contentText: '双属性文档',
+    });
+    store.updateDocument(both.docId, { pinned: true });
+
+    const stats = store.getFacets().stats;
+    assert.equal(stats.total_documents, 3);
+    assert.equal(stats.final_documents, 2);
+    assert.equal(stats.pinned_documents, 2);
+
+    const finals = store.listDocuments({ status: 'final' }).map((d) => d.id).sort();
+    assert.deepEqual(finals, [finalOnly.docId, both.docId].sort());
+
+    const pinned = store.listDocuments({ pinnedOnly: true }).map((d) => d.id).sort();
+    assert.deepEqual(pinned, [pinnedDraft.docId, both.docId].sort());
+
+    const pinnedTimeline = store.listTimeline({ pinnedOnly: true }).map((v) => v.document_id).sort();
+    assert.deepEqual(pinnedTimeline, [pinnedDraft.docId, both.docId].sort());
+  } finally {
+    cleanup();
+  }
+});

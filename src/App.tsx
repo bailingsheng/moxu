@@ -210,9 +210,9 @@ export function App() {
     const filterParams = {
       q: searchText,
       aiModel: filterModel,
-      status: filterStatus,
+      status: view === 'final' ? 'final' : filterStatus,
       category: filterCategory,
-      pinnedOnly: view === 'final',
+      pinnedOnly: view === 'pinned',
     };
     const [f, docs, w] = await Promise.all([
       api.getFacets(),

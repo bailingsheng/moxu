@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import {
   ChevronRight,
   Layers,
-  Star,
+  CheckCircle2,
+  Pin,
   Plus,
   FolderSync,
   Sun,
@@ -15,7 +16,7 @@ import { getModelColor } from '../utils';
 import { t } from '../i18n';
 import moxuIcon from '../assets/moxu-icon.png';
 
-export type NavView = 'all' | 'final';
+export type NavView = 'all' | 'final' | 'pinned';
 
 interface SidebarProps {
   locale: AppLocale;
@@ -108,10 +109,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={() => onViewChange('final')}
           >
             <span className="nav-item-left">
-              <Star size={14} />
+              <CheckCircle2 size={14} />
               <span className="nav-item-label">{t(locale, 'finalDocs')}</span>
             </span>
             <span className="nav-count">{stats?.final_documents ?? 0}</span>
+          </button>
+
+          <button
+            className={`nav-item ${view === 'pinned' ? 'active' : ''}`}
+            onClick={() => onViewChange('pinned')}
+          >
+            <span className="nav-item-left">
+              <Pin size={14} />
+              <span className="nav-item-label">{t(locale, 'pinnedDocs')}</span>
+            </span>
+            <span className="nav-count">{stats?.pinned_documents ?? 0}</span>
           </button>
         </div>
 

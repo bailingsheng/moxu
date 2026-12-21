@@ -94,6 +94,7 @@ export interface Facets {
     total_documents: number;
     total_versions: number;
     final_documents: number;
+    pinned_documents: number;
     sample_documents: number;
     trash_count?: number;
   };

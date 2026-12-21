@@ -463,7 +463,7 @@ export class WorkbenchDatabase {
       values.push(params.category);
     }
     if (params.pinnedOnly) {
-      clauses.push("(d.pinned = 1 OR d.status = 'final')");
+      clauses.push('d.pinned = 1');
     }
     if (params.aiModel) {
       clauses.push(
@@ -565,7 +565,7 @@ export class WorkbenchDatabase {
       values.push(params.category);
     }
     if (params.pinnedOnly) {
-      clauses.push("(d.pinned = 1 OR d.status = 'final')");
+      clauses.push('d.pinned = 1');
     }
     if (params.q && params.q.trim()) {
       const like = `%${params.q.trim()}%`;
@@ -978,7 +978,8 @@ export class WorkbenchDatabase {
         `SELECT
            (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL) AS total_documents,
            (SELECT COUNT(*) FROM versions v JOIN documents d ON d.id = v.document_id WHERE d.deleted_at IS NULL AND v.deleted_at IS NULL) AS total_versions,
-           (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND (pinned = 1 OR status = 'final')) AS final_documents,
+           (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND status = 'final') AS final_documents,
+           (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND pinned = 1) AS pinned_documents,
            (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND is_sample = 1) AS sample_documents,
            (
              (SELECT COUNT(*) FROM documents WHERE deleted_at IS NOT NULL) +
