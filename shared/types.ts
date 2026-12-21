@@ -130,6 +130,19 @@ export interface SendNameTemplate {
   pattern: string;
 }
 
+export type ShortcutRegistrationState = 'registered' | 'conflict' | 'invalid' | 'disabled';
+
+export interface ShortcutRegistrationInfo {
+  accelerator: string;
+  status: ShortcutRegistrationState;
+  reason?: 'occupied' | 'duplicate' | 'invalid_format';
+}
+
+export interface ShortcutStatusMap {
+  toggleWindowShortcut: ShortcutRegistrationInfo;
+  quickCaptureShortcut: ShortcutRegistrationInfo;
+}
+
 export interface AppSettings {
   minimizeToTray: boolean;
   launchAtStartup: boolean;
@@ -138,6 +151,7 @@ export interface AppSettings {
   locale: AppLocale;
   stylePreset: AppStylePreset;
   sendNameTemplates?: SendNameTemplate[];
+  shortcutStatus?: ShortcutStatusMap;
   dataDir: string;
 }
 

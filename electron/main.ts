@@ -16,12 +16,18 @@ import {
   shell,
   Tray,
 } from 'electron';
-import type { WorkbenchEvent, ListFilterParams, SerializedUploadFile } from '../shared/types.js';
+import type {
+  WorkbenchEvent,
+  ListFilterParams,
+  SerializedUploadFile,
+  ShortcutStatusMap,
+} from '../shared/types.js';
 import { finalizeExportFileName } from '../shared/sendName.js';
 import { WorkbenchDatabase, sanitizeFileName } from '../core/database.js';
 import { parseFileBuffer } from '../core/parser.js';
 import { copyFileToSystemClipboard, exportDocumentToPdf } from './pdfExport.js';
 import { SettingsStore } from './settings.js';
+import { registerAllShortcuts } from './shortcuts.js';
 import { FolderWatcherService } from '../core/watcher.js';
 
 // Register custom local protocol before app is ready (zero HTTP port needed!)
@@ -93,34 +99,24 @@ function triggerQuickCaptureClipboard(): void {
   });
 }
 
-function registerShortcuts(): void {
-  globalShortcut.unregisterAll();
+let lastShortcutStatus: ShortcutStatusMap | undefined;
+
+function registerShortcuts(): ShortcutStatusMap {
   const cfg = settingsStore.get();
-
-  if (cfg.toggleWindowShortcut) {
-    try {
-      globalShortcut.register(cfg.toggleWindowShortcut, () => {
-        if (!mainWindow) return;
-        if (mainWindow.isVisible() && mainWindow.isFocused()) {
-          mainWindow.hide();
-        } else {
-          showAndFocusWindow();
-        }
-      });
-    } catch (err) {
-      console.warn('[Shortcut] toggleWindowShortcut failed:', err);
-    }
-  }
-
-  if (cfg.quickCaptureShortcut) {
-    try {
-      globalShortcut.register(cfg.quickCaptureShortcut, () => {
-        triggerQuickCaptureClipboard();
-      });
-    } catch (err) {
-      console.warn('[Shortcut] quickCaptureShortcut failed:', err);
-    }
-  }
+  lastShortcutStatus = registerAllShortcuts(cfg, globalShortcut, {
+    onToggleWindow: () => {
+      if (!mainWindow) return;
+      if (mainWindow.isVisible() && mainWindow.isFocused()) {
+        mainWindow.hide();
+      } else {
+        showAndFocusWindow();
+      }
+    },
+    onQuickCapture: () => {
+      triggerQuickCaptureClipboard();
+    },
+  });
+  return lastShortcutStatus;
 }
 
 function applyLoginItemSetting(): void {
@@ -719,12 +715,18 @@ function registerIpcHandlers(): void {
     return { ok: true, path: pdfPath };
   });
 
-  ipcMain.handle('settings:get', () => settingsStore.get());
+  ipcMain.handle('settings:get', () => ({
+    ...settingsStore.get(),
+    shortcutStatus: lastShortcutStatus,
+  }));
   ipcMain.handle('settings:update', (_e, patch) => {
     const updated = settingsStore.update(patch || {});
-    registerShortcuts();
+    const shortcutStatus = registerShortcuts();
     applyLoginItemSetting();
-    return updated;
+    return {
+      ...updated,
+      shortcutStatus,
+    };
   });
 
   ipcMain.handle('desktop:openDataDir', async () => {

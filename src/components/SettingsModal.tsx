@@ -15,8 +15,17 @@ import {
   Send,
   Plus,
   LogOut,
+  AlertTriangle,
 } from 'lucide-react';
-import type { AppLocale, AppSettings, AppStylePreset, IntegrationInfo, SendNameTemplate, TrashItem } from '../types';
+import type {
+  AppLocale,
+  AppSettings,
+  AppStylePreset,
+  IntegrationInfo,
+  SendNameTemplate,
+  ShortcutRegistrationInfo,
+  TrashItem,
+} from '../types';
 import { api, isElectronApp } from '../api';
 import { formatDateTime, formatRelativeTime, getModelColor } from '../utils';
 import { DEFAULT_SEND_NAME_TEMPLATES, SEND_TEMPLATE_PLACEHOLDERS } from '../../shared/sendName';
@@ -100,13 +109,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   if (!open) return null;
 
+  const formatShortcutWarning = (info?: ShortcutRegistrationInfo): string | null => {
+    if (!info || info.status === 'registered' || info.status === 'disabled') return null;
+    if (info.status === 'invalid') {
+      return locale === 'en'
+        ? 'Invalid shortcut format (e.g. CommandOrControl+Alt+G)'
+        : '快捷键格式无效（示例：CommandOrControl+Alt+G）';
+    }
+    if (info.reason === 'duplicate') {
+      return locale === 'en'
+        ? 'Duplicates the other Moxu shortcut'
+        : '与另一项墨序快捷键重复，请更换组合键';
+    }
+    return locale === 'en'
+      ? 'Shortcut is already occupied by another app'
+      : '快捷键已被其他程序占用，请更换组合键';
+  };
+
   const updatePatch = async (patch: Partial<Omit<AppSettings, 'dataDir'>>) => {
     if (!desktop) return;
     setSaving(true);
     try {
       const updated = await api.updateSettings(patch);
       if (updated) setSettings(updated);
-      onToast(locale === 'en' ? 'Settings saved' : '偏好设置已保存');
+      const isShortcutPatch =
+        patch.toggleWindowShortcut !== undefined || patch.quickCaptureShortcut !== undefined;
+      if (isShortcutPatch && updated?.shortcutStatus) {
+        const statuses = [
+          updated.shortcutStatus.toggleWindowShortcut,
+          updated.shortcutStatus.quickCaptureShortcut,
+        ];
+        if (statuses.some((s) => s.status === 'conflict')) {
+          onToast(
+            locale === 'en'
+              ? 'Shortcut is occupied by another app — please pick another key combo'
+              : '快捷键已被其他程序占用，请更换组合键'
+          );
+        } else if (statuses.some((s) => s.status === 'invalid')) {
+          onToast(
+            locale === 'en' ? 'Invalid shortcut format' : '快捷键格式无效，请检查按键名称'
+          );
+        } else {
+          onToast(locale === 'en' ? 'Global shortcuts applied' : '全局快捷键已生效');
+        }
+      } else {
+        onToast(locale === 'en' ? 'Settings saved' : '偏好设置已保存');
+      }
     } finally {
       setSaving(false);
     }
@@ -512,50 +560,68 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   {/* Shortcuts */}
-                  <div className="settings-block">
-                    <div className="settings-label" style={{ marginBottom: 8 }}>
-                      <Keyboard size={13} />
-                      {locale === 'en' ? 'Global Shortcuts' : '全局快捷键'}
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                      <div className="field">
-                        <label className="field-label">
-                          {locale === 'en' ? 'Summon / Hide Window' : '呼出 / 隐藏墨序'}
-                        </label>
-                        <input
-                          className="input"
-                          style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
-                          value={toggleKey}
-                          onChange={(e) => setToggleKey(e.target.value)}
-                        />
+                  {(() => {
+                    const toggleWarn = formatShortcutWarning(settings.shortcutStatus?.toggleWindowShortcut);
+                    const captureWarn = formatShortcutWarning(settings.shortcutStatus?.quickCaptureShortcut);
+                    return (
+                      <div className="settings-block">
+                        <div className="settings-label" style={{ marginBottom: 8 }}>
+                          <Keyboard size={13} />
+                          {locale === 'en' ? 'Global Shortcuts' : '全局快捷键'}
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                          <div className="field">
+                            <label className="field-label">
+                              {locale === 'en' ? 'Summon / Hide Window' : '呼出 / 隐藏墨序'}
+                            </label>
+                            <input
+                              className={`input ${toggleWarn ? 'input-error' : ''}`}
+                              style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                              value={toggleKey}
+                              onChange={(e) => setToggleKey(e.target.value)}
+                            />
+                            {toggleWarn && (
+                              <div className="shortcut-warning">
+                                <AlertTriangle size={12} />
+                                <span>{toggleWarn}</span>
+                              </div>
+                            )}
+                          </div>
+                          <div className="field">
+                            <label className="field-label">
+                              {locale === 'en' ? 'Quick Capture Clipboard' : '剪贴板一键收录'}
+                            </label>
+                            <input
+                              className={`input ${captureWarn ? 'input-error' : ''}`}
+                              style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                              value={captureKey}
+                              onChange={(e) => setCaptureKey(e.target.value)}
+                            />
+                            {captureWarn && (
+                              <div className="shortcut-warning">
+                                <AlertTriangle size={12} />
+                                <span>{captureWarn}</span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+                          <button
+                            className="btn-outline"
+                            disabled={saving}
+                            onClick={() =>
+                              updatePatch({
+                                toggleWindowShortcut: toggleKey,
+                                quickCaptureShortcut: captureKey,
+                              })
+                            }
+                          >
+                            {locale === 'en' ? 'Apply Shortcuts' : '应用快捷键'}
+                          </button>
+                        </div>
                       </div>
-                      <div className="field">
-                        <label className="field-label">
-                          {locale === 'en' ? 'Quick Capture Clipboard' : '剪贴板一键收录'}
-                        </label>
-                        <input
-                          className="input"
-                          style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
-                          value={captureKey}
-                          onChange={(e) => setCaptureKey(e.target.value)}
-                        />
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
-                      <button
-                        className="btn-outline"
-                        disabled={saving}
-                        onClick={() =>
-                          updatePatch({
-                            toggleWindowShortcut: toggleKey,
-                            quickCaptureShortcut: captureKey,
-                          })
-                        }
-                      >
-                        {locale === 'en' ? 'Apply Shortcuts' : '应用快捷键'}
-                      </button>
-                    </div>
-                  </div>
+                    );
+                  })()}
 
                   {/* AI Direct Output Integration (MCP + Inbox) */}
                   {integration && (
