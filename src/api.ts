@@ -11,6 +11,7 @@ import type {
   TrashItem,
   VersionItem,
   WatcherFolder,
+  WatcherScanResult,
 } from './types';
 
 export const isElectronApp = (): boolean => Boolean(window.folioDesktop?.isElectron);
@@ -328,9 +329,9 @@ export const api = {
     return httpRequest<{ deleted: boolean }>(`/api/watchers/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
-  scanWatcher: (id: string): Promise<{ scanned: number; imported: number; updated: number }> => {
+  scanWatcher: (id: string): Promise<WatcherScanResult> => {
     if (window.folioDesktop) return window.folioDesktop.scanWatcher(id);
-    return httpRequest(`/api/watchers/${encodeURIComponent(id)}/scan`, { method: 'POST' });
+    return httpRequest<WatcherScanResult>(`/api/watchers/${encodeURIComponent(id)}/scan`, { method: 'POST' });
   },
 
   // Desktop-native helpers

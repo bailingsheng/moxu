@@ -851,6 +851,11 @@ if (!gotLock) {
     registerShortcuts();
     applyLoginItemSetting();
 
+    // Idle startup GC: prune unreferenced orphan blobs / stale .tmp older than 60s without blocking UI
+    setImmediate(() => {
+      dbStore.cleanupUnreferencedBlobs({ minAgeMs: 60_000 });
+    });
+
     // Seamlessly upgrade already-archived Word/Excel/PPT previews (e.g. OMML equations)
     dbStore
       .reparseStoredOfficeVersionsIfNeeded(parseFileBuffer)

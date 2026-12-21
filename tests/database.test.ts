@@ -394,3 +394,65 @@ test('separates pinned documents and finalized (status=final) documents cleanly 
     cleanup();
   }
 });
+
+test('rolls back newly created orphan blob on DB failure, preserves shared blobs, and honors minAgeMs in startup GC', () => {
+  const { store, dir, cleanup } = createTempDb();
+  try {
+    const blobsDir = path.join(dir, 'blobs');
+
+    // 1. Failing addVersionToDocument with brand-new content immediately cleans up the newly created orphan blob
+    const uniqueText = 'only-for-failed-tx-unique-content';
+    const expectedOrphanHash = store.saveBlobDetailed(Buffer.from('seed-check', 'utf8'));
+    assert.equal(expectedOrphanHash.created, true);
+    // Re-saving same buffer must report created: false
+    assert.equal(store.saveBlobDetailed(Buffer.from('seed-check', 'utf8')).created, false);
+
+    assert.throws(() => {
+      store.addVersionToDocument({
+        documentId: 'doc_non_existent_id',
+        aiModel: 'Claude',
+        contentText: uniqueText,
+      });
+    }, /文档不存在/);
+
+    // Verify no blob matching uniqueText was left behind on disk
+    const existingBlobsAfterFail = fs.readdirSync(blobsDir);
+    assert.equal(existingBlobsAfterFail.length, 1); // only 'seed-check' from above
+
+    // 2. Shared blob: docA owns sharedText; failing addVersionToDocument with identical sharedText must NOT delete it
+    const sharedText = 'shared-blob-protected-across-docs';
+    const { verId: vA } = store.createDocumentWithVersion({
+      title: '共享 Blob 文档 A',
+      aiModel: 'Gemini',
+      contentText: sharedText,
+    });
+    const sharedHash = store.getVersionById(vA)!.blob_hash;
+    assert.equal(fs.existsSync(path.join(blobsDir, sharedHash)), true);
+
+    assert.throws(() => {
+      store.addVersionToDocument({
+        documentId: 'doc_non_existent_id',
+        aiModel: 'Claude',
+        contentText: sharedText,
+      });
+    }, /文档不存在/);
+    // Shared blob must still be intact!
+    assert.equal(fs.existsSync(path.join(blobsDir, sharedHash)), true);
+    assert.deepEqual(store.readBlob(sharedHash), Buffer.from(sharedText, 'utf8'));
+
+    // 3. Startup GC with minAgeMs=60_000 skips fresh (<60s) orphan blobs and removes aged (>60s) orphan blobs
+    const freshOrphanHash = store.saveBlobDetailed(Buffer.from('fresh-orphan-under-60s', 'utf8')).hash;
+    const oldOrphanHash = store.saveBlobDetailed(Buffer.from('aged-orphan-over-60s', 'utf8')).hash;
+    const oldOrphanPath = path.join(blobsDir, oldOrphanHash);
+    const twoMinutesAgo = new Date(Date.now() - 120_000);
+    fs.utimesSync(oldOrphanPath, twoMinutesAgo, twoMinutesAgo);
+
+    const swept = store.cleanupUnreferencedBlobs({ minAgeMs: 60_000 });
+    assert.equal(swept, 1);
+    assert.equal(fs.existsSync(oldOrphanPath), false);
+    assert.equal(fs.existsSync(path.join(blobsDir, freshOrphanHash)), true);
+    assert.equal(fs.existsSync(path.join(blobsDir, sharedHash)), true);
+  } finally {
+    cleanup();
+  }
+});

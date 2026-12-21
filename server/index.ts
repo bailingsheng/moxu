@@ -471,6 +471,9 @@ store.seedInitialSamplesIfNeeded();
 store.reparseStoredOfficeVersionsIfNeeded(parseFileBuffer).catch((err) => {
   console.warn('[WebServer] office reparse skipped:', err);
 });
+setImmediate(() => {
+  store.cleanupUnreferencedBlobs({ minAgeMs: 60_000 });
+});
 watcherService.initAll();
 
 const server = app.listen(PORT, HOST, () => {

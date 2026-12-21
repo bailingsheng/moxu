@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import chokidar, { type FSWatcher } from 'chokidar';
-import type { WatcherFolder, WorkbenchEvent } from '../shared/types.js';
+import type { WatcherFolder, WatcherScanResult, WorkbenchEvent } from '../shared/types.js';
 import { WorkbenchDatabase, newId, sanitizeFileName } from './database.js';
 import { SUPPORTED_WATCH_EXTS, parseFileBuffer } from './parser.js';
 import { normalizeFileNameForGrouping } from '../shared/grouping.js';
+
+export const INITIAL_SCAN_BATCH_LIMIT = 200;
+const MAX_WATCH_FILE_BYTES = 35 * 1024 * 1024;
 
 interface WatcherRow {
   id: string;
@@ -61,25 +64,53 @@ export class FolderWatcherService {
     return !SUPPORTED_WATCH_EXTS.has(ext);
   }
 
-  private async ingestFilePath(filePath: string, watcherRow: WatcherRow, isInitialScan = false) {
+  private async ingestFilePath(
+    filePath: string,
+    watcherRow: WatcherRow,
+    isInitialScan = false,
+    prefetchedStat?: fs.Stats
+  ): Promise<
+    | { action: 'document_created'; documentId: string; versionId: string }
+    | { action: 'version_added'; documentId: string; versionId: string }
+    | { action: 'unchanged' }
+    | { action: 'ignored' }
+    | { action: 'failed'; error: string }
+  > {
     try {
-      if (this.isIgnoredFile(filePath)) return null;
-      if (!fs.existsSync(filePath)) return null;
-      const stat = fs.statSync(filePath);
-      if (!stat.isFile() || stat.size === 0 || stat.size > 35 * 1024 * 1024) return null;
-
+      if (this.isIgnoredFile(filePath)) return { action: 'ignored' };
       const normalizedPath = path.resolve(filePath);
+      const stat = prefetchedStat || fs.statSync(normalizedPath);
+      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_WATCH_FILE_BYTES) {
+        return { action: 'ignored' };
+      }
+
+      const mtimeMs = Math.floor(stat.mtimeMs);
+      const fileSize = stat.size;
+      const existingDoc = this.store.findDocumentBySourcePath(normalizedPath);
+
+      // Fast path: source_path + mtime + size identical -> skip reading & parsing completely
+      if (
+        existingDoc &&
+        existingDoc.source_mtime_ms !== null &&
+        existingDoc.source_size !== null &&
+        existingDoc.source_mtime_ms === mtimeMs &&
+        existingDoc.source_size === fileSize
+      ) {
+        return { action: 'unchanged' };
+      }
+
       const buffer = fs.readFileSync(normalizedPath);
       const fileName = path.basename(normalizedPath);
       const parsed = await parseFileBuffer(buffer, fileName);
-
-      const existingDoc = this.store.findDocumentBySourcePath(normalizedPath);
       const now = new Date().toISOString();
 
       if (existingDoc) {
         const latest = this.store.getLatestVersionForDocument(existingDoc.id);
         if (latest && latest.blob_hash === parsed.blobHash) {
-          return null;
+          // Content unchanged (e.g. legacy doc backfill or file re-saved with identical bytes):
+          // refresh stored source_mtime_ms & source_size so future scans hit the zero-parse fast path.
+          this.store.updateDocumentSourceMeta(existingDoc.id, mtimeMs, fileSize);
+          return { action: 'unchanged' };
         }
         const ver = this.store.addVersionToDocument({
           documentId: existingDoc.id,
@@ -94,6 +125,8 @@ export class FolderWatcherService {
           fileBuffer: buffer,
           isBinary: parsed.isBinary,
           setAsCurrent: true,
+          sourceMtimeMs: mtimeMs,
+          sourceSize: fileSize,
         });
         this.store.db.prepare('UPDATE watched_folders SET last_event_at = ? WHERE id = ?').run(now, watcherRow.id);
         this.broadcast({
@@ -112,6 +145,8 @@ export class FolderWatcherService {
           category: watcherRow.category_default || '自动收录',
           status: 'draft',
           sourcePath: normalizedPath,
+          sourceMtimeMs: mtimeMs,
+          sourceSize: fileSize,
           aiModel: watcherRow.ai_model_default || '本地自动捕获',
           note: isInitialScan
             ? `从监听目录导入：${path.basename(watcherRow.folder_path)}`
@@ -136,8 +171,9 @@ export class FolderWatcherService {
         return { action: 'document_created', documentId: docId, versionId: verId };
       }
     } catch (err: unknown) {
-      console.error('[Watcher] ingest error:', filePath, err instanceof Error ? err.message : err);
-      return null;
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[Watcher] ingest error:', filePath, msg);
+      return { action: 'failed', error: msg };
     }
   }
 
@@ -377,12 +413,18 @@ export class FolderWatcherService {
     return Number(info.changes) > 0;
   }
 
-  async scanWatcherFolder(id: string): Promise<{ scanned: number; imported: number; updated: number }> {
+  async scanWatcherFolder(
+    id: string,
+    options?: { batchLimit?: number }
+  ): Promise<WatcherScanResult> {
     const row = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow | undefined;
     if (!row) throw new Error('监听配置不存在');
     if (!fs.existsSync(row.folder_path)) throw new Error('该本地文件夹不存在');
 
-    const foundFiles: string[] = [];
+    const limit = Math.max(1, Math.floor(options?.batchLimit ?? INITIAL_SCAN_BATCH_LIMIT));
+    const candidates: { filePath: string; mtimeMs: number; size: number; stat: fs.Stats }[] = [];
+    let walkFailed = 0;
+
     const walk = (dir: string, depth: number) => {
       if (depth > 4) return;
       let entries: fs.Dirent[] = [];
@@ -394,20 +436,75 @@ export class FolderWatcherService {
       for (const entry of entries) {
         if (entry.name.startsWith('.') || entry.name.startsWith('~$') || entry.name === 'node_modules') continue;
         const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full, depth + 1);
-        else if (entry.isFile() && !this.isIgnoredFile(full)) foundFiles.push(full);
+        if (entry.isDirectory()) {
+          walk(full, depth + 1);
+        } else if (entry.isFile() && !this.isIgnoredFile(full)) {
+          try {
+            const stat = fs.statSync(full);
+            if (!stat.isFile() || stat.size === 0 || stat.size > MAX_WATCH_FILE_BYTES) continue;
+            candidates.push({
+              filePath: path.resolve(full),
+              mtimeMs: Math.floor(stat.mtimeMs),
+              size: stat.size,
+              stat,
+            });
+          } catch {
+            walkFailed++;
+          }
+        }
       }
     };
 
     walk(row.folder_path, 0);
+
+    // Prioritize most recently modified files first
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    // Fast-path skip files whose source_path + mtime + size match already-archived docs (no read/parse, no quota used)
+    const sourceIndex = this.store.listSourcePathIndex();
+    let unchanged = 0;
+    const pending: typeof candidates = [];
+    for (const c of candidates) {
+      const existing = sourceIndex.get(c.filePath);
+      if (
+        existing &&
+        existing.source_mtime_ms !== null &&
+        existing.source_size !== null &&
+        existing.source_mtime_ms === c.mtimeMs &&
+        existing.source_size === c.size
+      ) {
+        unchanged++;
+      } else {
+        pending.push(c);
+      }
+    }
+
+    const batch = pending.slice(0, limit);
+    const skipped = Math.max(0, pending.length - batch.length);
+
+    let processed = 0;
     let imported = 0;
     let updated = 0;
-    for (const f of foundFiles.slice(0, 120)) {
-      const res = await this.ingestFilePath(f, row, true);
-      if (res?.action === 'document_created') imported++;
-      if (res?.action === 'version_added') updated++;
+    let ingestFailed = 0;
+
+    for (const item of batch) {
+      const res = await this.ingestFilePath(item.filePath, row, true, item.stat);
+      processed++;
+      if (res.action === 'document_created') imported++;
+      else if (res.action === 'version_added') updated++;
+      else if (res.action === 'unchanged') unchanged++;
+      else if (res.action === 'failed') ingestFailed++;
     }
-    return { scanned: foundFiles.length, imported, updated };
+
+    return {
+      scanned: candidates.length + walkFailed,
+      processed,
+      imported,
+      updated,
+      unchanged,
+      skipped,
+      failed: walkFailed + ingestFailed,
+    };
   }
 
   /**

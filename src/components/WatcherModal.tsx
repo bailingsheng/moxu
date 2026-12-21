@@ -57,7 +57,19 @@ export const WatcherModal: React.FC<WatcherModalProps> = ({
     try {
       const res = await api.scanWatcher(id);
       await onRefresh();
-      onToast(`扫描完成：发现 ${res.scanned} 个文件，新收录 ${res.imported} 篇，新增 ${res.updated} 个版本`);
+      const parts = [`发现 ${res.scanned} 个`];
+      if (res.processed > 0) {
+        parts.push(`本次处理 ${res.processed} 个（新收录 ${res.imported} 篇，更新 ${res.updated} 版）`);
+      } else if (res.unchanged > 0) {
+        parts.push('全部已是最新');
+      }
+      if (res.failed > 0) {
+        parts.push(`失败 ${res.failed} 个`);
+      }
+      if (res.skipped > 0) {
+        parts.push(`剩余 ${res.skipped} 个待同步，可再次点击「同步已有」继续`);
+      }
+      onToast(`扫描完成：${parts.join('，')}`);
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : '扫描失败');
     } finally {

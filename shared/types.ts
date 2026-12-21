@@ -125,6 +125,16 @@ export interface WatcherFolder {
   active: boolean;
 }
 
+export interface WatcherScanResult {
+  scanned: number;
+  processed: number;
+  imported: number;
+  updated: number;
+  unchanged: number;
+  skipped: number;
+  failed: number;
+}
+
 export interface SendNameTemplate {
   id: string;
   label: string;
@@ -282,7 +292,7 @@ export interface FolioDesktopBridge {
   }) => Promise<WatcherFolder>;
   toggleWatcher: (id: string, enabled: boolean) => Promise<WatcherFolder>;
   deleteWatcher: (id: string) => Promise<{ deleted: boolean }>;
-  scanWatcher: (id: string) => Promise<{ scanned: number; imported: number; updated: number }>;
+  scanWatcher: (id: string) => Promise<WatcherScanResult>;
   pickFolder: () => Promise<string | null>;
   openVersionExternally: (verId: string, trackEdits: boolean) => Promise<{ ok: boolean; editPath: string; tracking: boolean }>;
   startDragVersion: (verId: string, customFileName?: string) => void;

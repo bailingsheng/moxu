@@ -18,6 +18,8 @@ export interface CreateDocInput {
   category?: string;
   status?: string;
   sourcePath?: string | null;
+  sourceMtimeMs?: number | null;
+  sourceSize?: number | null;
   isSample?: number;
   aiModel?: string;
   prompt?: string;
@@ -48,9 +50,11 @@ export interface AddVersionInput {
   setAsCurrent?: boolean;
   createdAt?: string | null;
   versionLabelOverride?: string | null;
+  sourceMtimeMs?: number | null;
+  sourceSize?: number | null;
 }
 
-const CURRENT_SCHEMA_VERSION = 3;
+const CURRENT_SCHEMA_VERSION = 4;
 
 export function newId(prefix = ''): string {
   return `${prefix}${crypto.randomBytes(8).toString('hex')}`;
@@ -142,6 +146,8 @@ export class WorkbenchDatabase {
           current_version_id TEXT,
           pinned INTEGER NOT NULL DEFAULT 0,
           source_path TEXT,
+          source_mtime_ms INTEGER,
+          source_size INTEGER,
           is_sample INTEGER NOT NULL DEFAULT 0,
           deleted_at TEXT,
           created_at TEXT NOT NULL,
@@ -195,6 +201,12 @@ export class WorkbenchDatabase {
       if (!docCols.has('deleted_at')) {
         this.db.exec('ALTER TABLE documents ADD COLUMN deleted_at TEXT;');
       }
+      if (!docCols.has('source_mtime_ms')) {
+        this.db.exec('ALTER TABLE documents ADD COLUMN source_mtime_ms INTEGER;');
+      }
+      if (!docCols.has('source_size')) {
+        this.db.exec('ALTER TABLE documents ADD COLUMN source_size INTEGER;');
+      }
 
       const verCols = new Set(
         (this.db.prepare('PRAGMA table_info(versions)').all() as { name: string }[]).map((c) => c.name)
@@ -221,12 +233,14 @@ export class WorkbenchDatabase {
     });
   }
 
-  saveBlob(buffer: Buffer): string {
+  saveBlobDetailed(buffer: Buffer): { hash: string; created: boolean } {
     const hash = sha256(buffer);
     const blobPath = path.join(this.blobsDir, hash);
     if (fs.existsSync(blobPath)) {
       try {
-        if (fs.statSync(blobPath).size === buffer.length) return hash;
+        if (fs.statSync(blobPath).size === buffer.length) {
+          return { hash, created: false };
+        }
       } catch {
         // rewrite atomically below
       }
@@ -235,13 +249,15 @@ export class WorkbenchDatabase {
       this.blobsDir,
       `.${hash}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
     );
+    let created = false;
     try {
       fs.writeFileSync(tmpPath, buffer);
       try {
         fs.renameSync(tmpPath, blobPath);
+        created = true;
       } catch (err) {
         if (fs.existsSync(blobPath) && fs.statSync(blobPath).size === buffer.length) {
-          return hash;
+          return { hash, created: false };
         }
         throw err;
       }
@@ -254,7 +270,24 @@ export class WorkbenchDatabase {
         }
       }
     }
-    return hash;
+    return { hash, created };
+  }
+
+  saveBlob(buffer: Buffer): string {
+    return this.saveBlobDetailed(buffer).hash;
+  }
+
+  private tryRemoveUnreferencedBlob(hash: string): void {
+    try {
+      const ref = this.db
+        .prepare('SELECT 1 FROM versions WHERE blob_hash = ? OR pdf_blob_hash = ? LIMIT 1')
+        .get(hash, hash);
+      if (!ref) {
+        fs.rmSync(path.join(this.blobsDir, hash), { force: true });
+      }
+    } catch {
+      // ignore cleanup failure; startup GC will sweep safely later
+    }
   }
 
   readBlob(hash: string): Buffer | null {
@@ -324,54 +357,69 @@ export class WorkbenchDatabase {
     const contentText = input.contentText || '';
     const fileExt = input.fileExt || '.md';
     const buf = input.fileBuffer || Buffer.from(contentText, 'utf8');
-    const blobHash = this.saveBlob(buf);
+    const { hash: blobHash, created: blobCreated } = this.saveBlobDetailed(buf);
     const title = (input.title || '').trim() || '未命名文档';
     const safeFileName = input.fileName || `${sanitizeFileName(title)}${fileExt}`;
+    const sourceMtimeMs =
+      typeof input.sourceMtimeMs === 'number' && Number.isFinite(input.sourceMtimeMs)
+        ? Math.floor(input.sourceMtimeMs)
+        : null;
+    const sourceSize =
+      typeof input.sourceSize === 'number' && Number.isFinite(input.sourceSize)
+        ? Math.floor(input.sourceSize)
+        : null;
 
-    this.withTransaction(() => {
-      this.db
-        .prepare(
-          `INSERT INTO documents (id, title, category, status, current_version_id, pinned, source_path, is_sample, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
-        )
-        .run(
-          docId,
-          title,
-          (input.category || '默认').trim() || '默认',
-          ['draft', 'iterating', 'final'].includes(input.status || '') ? input.status! : 'draft',
-          verId,
-          input.sourcePath ?? null,
-          input.isSample ? 1 : 0,
-          now,
-          now
-        );
+    try {
+      this.withTransaction(() => {
+        this.db
+          .prepare(
+            `INSERT INTO documents (id, title, category, status, current_version_id, pinned, source_path, source_mtime_ms, source_size, is_sample, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            docId,
+            title,
+            (input.category || '默认').trim() || '默认',
+            ['draft', 'iterating', 'final'].includes(input.status || '') ? input.status! : 'draft',
+            verId,
+            input.sourcePath ?? null,
+            sourceMtimeMs,
+            sourceSize,
+            input.isSample ? 1 : 0,
+            now,
+            now
+          );
 
-      this.db
-        .prepare(
-          `INSERT INTO versions (
-             id, document_id, parent_version_id, version_number, version_label,
-             ai_model, prompt, note, content_text, rendered_html,
-             file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
-           )
-           VALUES (?, ?, NULL, 1, 'v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          verId,
-          docId,
-          (input.aiModel || '未指定').trim() || '未指定',
-          input.prompt || '',
-          input.note || '',
-          contentText,
-          input.renderedHtml || '',
-          safeFileName,
-          fileExt,
-          input.mimeType || 'text/markdown; charset=utf-8',
-          buf.length,
-          blobHash,
-          input.isBinary ? 1 : 0,
-          now
-        );
-    });
+        this.db
+          .prepare(
+            `INSERT INTO versions (
+               id, document_id, parent_version_id, version_number, version_label,
+               ai_model, prompt, note, content_text, rendered_html,
+               file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
+             )
+             VALUES (?, ?, NULL, 1, 'v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            verId,
+            docId,
+            (input.aiModel || '未指定').trim() || '未指定',
+            input.prompt || '',
+            input.note || '',
+            contentText,
+            input.renderedHtml || '',
+            safeFileName,
+            fileExt,
+            input.mimeType || 'text/markdown; charset=utf-8',
+            buf.length,
+            blobHash,
+            input.isBinary ? 1 : 0,
+            now
+          );
+      });
+    } catch (err) {
+      if (blobCreated) this.tryRemoveUnreferencedBlob(blobHash);
+      throw err;
+    }
 
     return { docId, verId };
   }
@@ -380,60 +428,89 @@ export class WorkbenchDatabase {
     const contentText = input.contentText || '';
     const fileExt = input.fileExt || '.md';
     const buf = input.fileBuffer || Buffer.from(contentText, 'utf8');
-    const blobHash = this.saveBlob(buf);
+    const { hash: blobHash, created: blobCreated } = this.saveBlobDetailed(buf);
 
-    const verId = this.withTransaction(() => {
-      const doc = this.db
-        .prepare('SELECT id, title FROM documents WHERE id = ? AND deleted_at IS NULL')
-        .get(input.documentId) as { id: string; title: string } | undefined;
-      if (!doc) throw new Error('文档不存在');
+    let verId: string;
+    try {
+      verId = this.withTransaction(() => {
+        const doc = this.db
+          .prepare('SELECT id, title FROM documents WHERE id = ? AND deleted_at IS NULL')
+          .get(input.documentId) as { id: string; title: string } | undefined;
+        if (!doc) throw new Error('文档不存在');
 
-      const now = input.createdAt || new Date().toISOString();
-      const nextVerId = newId('ver_');
-      const meta = this.computeNextVersionMeta(input.documentId, input.parentVersionId ?? null);
-      const versionLabel = input.versionLabelOverride || meta.versionLabel;
-      const safeFileName = input.fileName || `${sanitizeFileName(doc.title)}_${versionLabel}${fileExt}`;
-      const setAsCurrent = input.setAsCurrent !== false;
+        const now = input.createdAt || new Date().toISOString();
+        const nextVerId = newId('ver_');
+        const meta = this.computeNextVersionMeta(input.documentId, input.parentVersionId ?? null);
+        const versionLabel = input.versionLabelOverride || meta.versionLabel;
+        const safeFileName = input.fileName || `${sanitizeFileName(doc.title)}_${versionLabel}${fileExt}`;
+        const setAsCurrent = input.setAsCurrent !== false;
+        const hasSourceMeta =
+          typeof input.sourceMtimeMs === 'number' &&
+          Number.isFinite(input.sourceMtimeMs) &&
+          typeof input.sourceSize === 'number' &&
+          Number.isFinite(input.sourceSize);
 
-      this.db
-        .prepare(
-          `INSERT INTO versions (
-             id, document_id, parent_version_id, version_number, version_label,
-             ai_model, prompt, note, content_text, rendered_html,
-             file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
-           )
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          nextVerId,
-          input.documentId,
-          meta.resolvedParentId,
-          meta.versionNumber,
-          versionLabel,
-          (input.aiModel || '未指定').trim() || '未指定',
-          input.prompt || '',
-          input.note || '',
-          contentText,
-          input.renderedHtml || '',
-          safeFileName,
-          fileExt,
-          input.mimeType || 'text/markdown; charset=utf-8',
-          buf.length,
-          blobHash,
-          input.isBinary ? 1 : 0,
-          now
-        );
-
-      if (setAsCurrent) {
         this.db
-          .prepare('UPDATE documents SET current_version_id = ?, updated_at = ? WHERE id = ?')
-          .run(nextVerId, now, input.documentId);
-      } else {
-        this.db.prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run(now, input.documentId);
-      }
+          .prepare(
+            `INSERT INTO versions (
+               id, document_id, parent_version_id, version_number, version_label,
+               ai_model, prompt, note, content_text, rendered_html,
+               file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
+             )
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            nextVerId,
+            input.documentId,
+            meta.resolvedParentId,
+            meta.versionNumber,
+            versionLabel,
+            (input.aiModel || '未指定').trim() || '未指定',
+            input.prompt || '',
+            input.note || '',
+            contentText,
+            input.renderedHtml || '',
+            safeFileName,
+            fileExt,
+            input.mimeType || 'text/markdown; charset=utf-8',
+            buf.length,
+            blobHash,
+            input.isBinary ? 1 : 0,
+            now
+          );
 
-      return nextVerId;
-    });
+        if (setAsCurrent) {
+          if (hasSourceMeta) {
+            this.db
+              .prepare(
+                'UPDATE documents SET current_version_id = ?, source_mtime_ms = ?, source_size = ?, updated_at = ? WHERE id = ?'
+              )
+              .run(
+                nextVerId,
+                Math.floor(input.sourceMtimeMs!),
+                Math.floor(input.sourceSize!),
+                now,
+                input.documentId
+              );
+          } else {
+            this.db
+              .prepare('UPDATE documents SET current_version_id = ?, updated_at = ? WHERE id = ?')
+              .run(nextVerId, now, input.documentId);
+          }
+        } else if (hasSourceMeta) {
+          this.db
+            .prepare('UPDATE documents SET source_mtime_ms = ?, source_size = ?, updated_at = ? WHERE id = ?')
+            .run(Math.floor(input.sourceMtimeMs!), Math.floor(input.sourceSize!), now, input.documentId);
+        } else {
+          this.db.prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run(now, input.documentId);
+        }
+
+        return nextVerId;
+      });
+    } catch (err) {
+      if (blobCreated) this.tryRemoveUnreferencedBlob(blobHash);
+      throw err;
+    }
 
     return this.getVersionById(verId)!;
   }
@@ -660,10 +737,15 @@ export class WorkbenchDatabase {
   attachPdfToVersion(verId: string, pdfBuffer: Buffer): VersionItem | null {
     const existing = this.getVersionById(verId);
     if (!existing) return null;
-    const pdfHash = this.saveBlob(pdfBuffer);
-    this.db
-      .prepare('UPDATE versions SET pdf_blob_hash = ?, pdf_size = ? WHERE id = ?')
-      .run(pdfHash, pdfBuffer.length, verId);
+    const { hash: pdfHash, created: blobCreated } = this.saveBlobDetailed(pdfBuffer);
+    try {
+      this.db
+        .prepare('UPDATE versions SET pdf_blob_hash = ?, pdf_size = ? WHERE id = ?')
+        .run(pdfHash, pdfBuffer.length, verId);
+    } catch (err) {
+      if (blobCreated) this.tryRemoveUnreferencedBlob(pdfHash);
+      throw err;
+    }
     return this.getVersionById(verId);
   }
 
@@ -862,7 +944,9 @@ export class WorkbenchDatabase {
     });
   }
 
-  cleanupUnreferencedBlobs(): number {
+  cleanupUnreferencedBlobs(options?: { minAgeMs?: number }): number {
+    const minAgeMs = Math.max(0, Number(options?.minAgeMs) || 0);
+    const tmpMinAgeMs = Math.max(minAgeMs, 60_000);
     const rows = this.db.prepare('SELECT blob_hash, pdf_blob_hash FROM versions').all() as {
       blob_hash: string | null;
       pdf_blob_hash: string | null;
@@ -878,10 +962,10 @@ export class WorkbenchDatabase {
     try {
       for (const name of fs.readdirSync(this.blobsDir)) {
         const full = path.join(this.blobsDir, name);
-        // Never remove an in-flight atomic temp file; only prune stale orphaned .tmp files (> 60s old)
+        // Never remove an in-flight atomic temp file; only prune stale orphaned .tmp files
         if (name.endsWith('.tmp')) {
           try {
-            if (nowMs - fs.statSync(full).mtimeMs > 60_000) {
+            if (nowMs - fs.statSync(full).mtimeMs >= tmpMinAgeMs) {
               fs.rmSync(full, { force: true });
             }
           } catch {
@@ -890,6 +974,15 @@ export class WorkbenchDatabase {
           continue;
         }
         if (!used.has(name)) {
+          if (minAgeMs > 0) {
+            try {
+              if (nowMs - fs.statSync(full).mtimeMs < minAgeMs) {
+                continue;
+              }
+            } catch {
+              continue;
+            }
+          }
           fs.rmSync(full, { force: true });
           removed++;
         }
@@ -995,10 +1088,54 @@ export class WorkbenchDatabase {
     };
   }
 
-  findDocumentBySourcePath(sourcePath: string): { id: string; title: string } | undefined {
+  findDocumentBySourcePath(
+    sourcePath: string
+  ): { id: string; title: string; source_mtime_ms: number | null; source_size: number | null } | undefined {
     return this.db
-      .prepare('SELECT id, title FROM documents WHERE source_path = ? AND deleted_at IS NULL')
-      .get(sourcePath) as { id: string; title: string } | undefined;
+      .prepare(
+        'SELECT id, title, source_mtime_ms, source_size FROM documents WHERE source_path = ? AND deleted_at IS NULL'
+      )
+      .get(sourcePath) as
+      | { id: string; title: string; source_mtime_ms: number | null; source_size: number | null }
+      | undefined;
+  }
+
+  listSourcePathIndex(): Map<
+    string,
+    { id: string; source_mtime_ms: number | null; source_size: number | null }
+  > {
+    const rows = this.db
+      .prepare(
+        'SELECT id, source_path, source_mtime_ms, source_size FROM documents WHERE source_path IS NOT NULL AND deleted_at IS NULL'
+      )
+      .all() as {
+      id: string;
+      source_path: string;
+      source_mtime_ms: number | null;
+      source_size: number | null;
+    }[];
+    const map = new Map<
+      string,
+      { id: string; source_mtime_ms: number | null; source_size: number | null }
+    >();
+    for (const r of rows) {
+      map.set(r.source_path, {
+        id: r.id,
+        source_mtime_ms: r.source_mtime_ms,
+        source_size: r.source_size,
+      });
+    }
+    return map;
+  }
+
+  updateDocumentSourceMeta(docId: string, sourceMtimeMs: number | null, sourceSize: number | null): void {
+    this.db
+      .prepare('UPDATE documents SET source_mtime_ms = ?, source_size = ? WHERE id = ?')
+      .run(
+        typeof sourceMtimeMs === 'number' && Number.isFinite(sourceMtimeMs) ? Math.floor(sourceMtimeMs) : null,
+        typeof sourceSize === 'number' && Number.isFinite(sourceSize) ? Math.floor(sourceSize) : null,
+        docId
+      );
   }
 
   findDocumentByTitle(title: string): { id: string; title: string } | undefined {
