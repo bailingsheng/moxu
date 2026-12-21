@@ -10,6 +10,44 @@ interface SearchModalProps {
   onPickResult: (item: TimelineItem) => void;
 }
 
+function HighlightMatch({ text, query }: { text: string; query: string }) {
+  const q = query.trim();
+  if (!q || !text) return <>{text}</>;
+  const lower = text.toLowerCase();
+  const qLower = q.toLowerCase();
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  let key = 0;
+  while (cursor < text.length) {
+    const idx = lower.indexOf(qLower, cursor);
+    if (idx < 0) {
+      nodes.push(text.slice(cursor));
+      break;
+    }
+    if (idx > cursor) {
+      nodes.push(text.slice(cursor, idx));
+    }
+    nodes.push(
+      <mark key={key++} className="search-hl">
+        {text.slice(idx, idx + q.length)}
+      </mark>
+    );
+    cursor = idx + q.length;
+  }
+  return <>{nodes}</>;
+}
+
+function pickResultSummary(item: TimelineItem, query: string): string {
+  const q = query.trim().toLowerCase();
+  const cleanExcerpt = stripMarkdownPreview(item.excerpt);
+  if (q) {
+    if (cleanExcerpt.toLowerCase().includes(q)) return cleanExcerpt;
+    if ((item.note || '').toLowerCase().includes(q)) return item.note;
+    if ((item.prompt || '').toLowerCase().includes(q)) return `Prompt：${item.prompt}`;
+  }
+  return item.note || cleanExcerpt || item.file_name;
+}
+
 export const SearchModal: React.FC<SearchModalProps> = ({ open, onClose, onPickResult }) => {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<TimelineItem[]>([]);
@@ -107,7 +145,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({ open, onClose, onPickR
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
                       <span style={{ fontWeight: 500, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {item.document_title}
+                        <HighlightMatch text={item.document_title} query={query} />
                       </span>
                       <span className={`ver-pill ${isCurrent ? 'current' : ''}`}>
                         {item.version_label}
@@ -115,7 +153,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({ open, onClose, onPickR
                       </span>
                       <span className="meta-pill">
                         <span className="model-dot" style={{ background: getModelColor(item.ai_model) }} />
-                        {item.ai_model}
+                        <HighlightMatch text={item.ai_model} query={query} />
                       </span>
                     </div>
                     <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>
@@ -131,7 +169,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({ open, onClose, onPickR
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {item.note || stripMarkdownPreview(item.excerpt) || item.file_name}
+                    <HighlightMatch text={pickResultSummary(item, query)} query={query} />
                   </div>
                 </button>
               );

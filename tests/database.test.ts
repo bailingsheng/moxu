@@ -456,3 +456,22 @@ test('rolls back newly created orphan blob on DB failure, preserves shared blobs
     cleanup();
   }
 });
+
+test('listTimeline extracts centered context excerpt around deep full-text search matches', () => {
+  const { store, cleanup } = createTempDb();
+  try {
+    const padding = '这是一段很长的前置实验背景描述文字。'.repeat(40);
+    store.createDocumentWithVersion({
+      title: '长篇核反应堆实验报告',
+      aiModel: 'Claude',
+      contentText: `${padding}这里出现了深处关键术语：慢化剂温度系数测定方法，以及后续结论。`,
+    });
+
+    const hits = store.listTimeline({ q: '慢化剂温度系数' });
+    assert.equal(hits.length, 1);
+    assert.ok(hits[0].excerpt.includes('慢化剂温度系数'));
+    assert.ok(hits[0].excerpt.startsWith('…'));
+  } finally {
+    cleanup();
+  }
+});

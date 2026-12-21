@@ -130,19 +130,16 @@ function applyLoginItemSetting(): void {
   }
 }
 
-function createTray(): void {
-  const iconPath = getIconPath();
-  if (!fs.existsSync(iconPath)) return;
-  const img = nativeImage.createFromPath(iconPath);
-  tray = new Tray(img);
-  tray.setToolTip('墨序 · Moxu');
-
-  const buildMenu = () => {
-    const cfg = settingsStore.get();
-    return Menu.buildFromTemplate([
+function refreshTrayMenu(): void {
+  if (!tray) return;
+  const cfg = settingsStore.get();
+  const captureHint = (cfg.quickCaptureShortcut || '').trim().replace('CommandOrControl', 'Ctrl');
+  const captureLabel = captureHint ? `剪贴板一键收录 (${captureHint})` : '剪贴板一键收录';
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
       { label: '打开墨序', click: () => showAndFocusWindow() },
       {
-        label: `剪贴板一键收录 (${cfg.quickCaptureShortcut.replace('CommandOrControl', 'Ctrl')})`,
+        label: captureLabel,
         click: () => triggerQuickCaptureClipboard(),
       },
       { type: 'separator' },
@@ -155,10 +152,18 @@ function createTray(): void {
           app.quit();
         },
       },
-    ]);
-  };
+    ])
+  );
+}
 
-  tray.setContextMenu(buildMenu());
+function createTray(): void {
+  const iconPath = getIconPath();
+  if (!fs.existsSync(iconPath)) return;
+  const img = nativeImage.createFromPath(iconPath);
+  tray = new Tray(img);
+  tray.setToolTip('墨序 · Moxu');
+
+  refreshTrayMenu();
   tray.on('click', () => {
     if (!mainWindow) return;
     if (mainWindow.isVisible() && mainWindow.isFocused()) {
@@ -722,6 +727,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('settings:update', (_e, patch) => {
     const updated = settingsStore.update(patch || {});
     const shortcutStatus = registerShortcuts();
+    refreshTrayMenu();
     applyLoginItemSetting();
     return {
       ...updated,

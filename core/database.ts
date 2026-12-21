@@ -625,9 +625,26 @@ export class WorkbenchDatabase {
     });
   }
 
+  private buildMatchedExcerpt(contentText: string | null | undefined, query: string): string {
+    const raw = String(contentText || '').replace(/\s+/g, ' ').trim();
+    if (!raw) return '';
+    const q = query.trim();
+    if (!q) return raw.slice(0, 200);
+
+    const idx = raw.toLowerCase().indexOf(q.toLowerCase());
+    if (idx < 0) return raw.slice(0, 200);
+
+    const start = Math.max(0, idx - 42);
+    const end = Math.min(raw.length, idx + q.length + 128);
+    const prefix = start > 0 ? '…' : '';
+    const suffix = end < raw.length ? '…' : '';
+    return `${prefix}${raw.slice(start, end).trim()}${suffix}`;
+  }
+
   listTimeline(params: ListFilterParams = {}): TimelineItem[] {
     const clauses: string[] = ['d.deleted_at IS NULL', 'v.deleted_at IS NULL'];
     const values: (string | number)[] = [];
+    const trimmedQ = (params.q || '').trim();
 
     if (params.aiModel) {
       clauses.push('v.ai_model = ?');
@@ -644,8 +661,8 @@ export class WorkbenchDatabase {
     if (params.pinnedOnly) {
       clauses.push('d.pinned = 1');
     }
-    if (params.q && params.q.trim()) {
-      const like = `%${params.q.trim()}%`;
+    if (trimmedQ) {
+      const like = `%${trimmedQ}%`;
       clauses.push(
         '(d.title LIKE ? OR v.content_text LIKE ? OR v.prompt LIKE ? OR v.note LIKE ? OR v.ai_model LIKE ? OR v.file_name LIKE ?)'
       );
@@ -654,12 +671,13 @@ export class WorkbenchDatabase {
 
     const limit = Math.min(Number(params.limit) || 200, 500);
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const excerptSelect = trimmedQ ? 'v.content_text AS excerpt' : 'SUBSTR(v.content_text, 1, 200) AS excerpt';
     const rows = this.db
       .prepare(
         `SELECT
            v.id, v.document_id, v.parent_version_id, v.version_number, v.version_label,
            v.ai_model, v.prompt, v.note, v.file_name, v.file_ext, v.mime_type, v.file_size, v.is_binary, v.created_at,
-           SUBSTR(v.content_text, 1, 200) AS excerpt,
+           ${excerptSelect},
            d.title AS document_title, d.status AS document_status, d.category AS document_category,
            d.current_version_id AS document_current_version_id, d.pinned AS document_pinned,
            (SELECT COUNT(*) FROM versions vc WHERE vc.document_id = d.id AND vc.deleted_at IS NULL) AS document_version_count
@@ -671,7 +689,10 @@ export class WorkbenchDatabase {
       )
       .all(...values, limit) as unknown as TimelineItem[];
 
-    return rows.map((r) => ({ ...r }));
+    return rows.map((r) => ({
+      ...r,
+      excerpt: trimmedQ ? this.buildMatchedExcerpt(r.excerpt, trimmedQ) : r.excerpt,
+    }));
   }
 
   getDocumentWithVersions(docId: string): DocumentDetail | null {

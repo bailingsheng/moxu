@@ -147,7 +147,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
             className="inline-search"
             value={searchText}
             onChange={(e) => onSearchTextChange(e.target.value)}
-            placeholder="搜索标题、内容、AI 或备注..."
+            placeholder="搜索文档或内容..."
           />
           {searchText ? (
             <button
@@ -196,7 +196,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
 
       {sampleCount > 0 && (
         <div className="sample-banner">
-          <span>当前含 {sampleCount} 份示例文档</span>
+          <span className="sample-banner-text">含 {sampleCount} 份示例文档</span>
           <button className="sample-banner-btn" onClick={onClearSamples}>
             一键清空
           </button>
