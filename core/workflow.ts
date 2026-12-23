@@ -5,11 +5,55 @@ import { parseFileBuffer } from './parser.js';
 import { phases, openSteps, inputVersion, compareText, type Task, type Plan, type WorkIndex,
   type WorkRequest, type TaskFields, type Entry, type Step } from '../shared/workflow.js';
 
-export function migrateWork(db: DatabaseSync) {
-  db.exec('CREATE TABLE IF NOT EXISTS work_tasks (id TEXT PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL, summary TEXT NOT NULL, updated TEXT NOT NULL);' +
-    'CREATE TABLE IF NOT EXISTS work_sources (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES work_tasks(id) ON DELETE CASCADE, name TEXT NOT NULL, data BLOB NOT NULL);' +
+export const MAX_WORK_FILES = 32;
+export const MAX_WORK_FILE_BYTES = 35 * 1024 * 1024;
+export const MAX_WORK_BATCH_BYTES = 128 * 1024 * 1024;
+
+export function migrateWork(store: WorkbenchDatabase) {
+  const db = store.db;
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS work_tasks (id TEXT PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL, summary TEXT NOT NULL, updated TEXT NOT NULL);' +
+    'CREATE TABLE IF NOT EXISTS work_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, plan TEXT NOT NULL);'
+  );
+
+  const existingTable = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'work_sources'")
+    .get();
+  if (!existingTable) {
+    db.exec(
+      'CREATE TABLE work_sources (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES work_tasks(id) ON DELETE CASCADE, name TEXT NOT NULL, blob_hash TEXT NOT NULL, file_size INTEGER NOT NULL DEFAULT 0);' +
+      'CREATE INDEX IF NOT EXISTS work_source_task ON work_sources(task_id);' +
+      'CREATE INDEX IF NOT EXISTS work_source_blob ON work_sources(blob_hash);'
+    );
+    return;
+  }
+
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(work_sources)').all() as { name: string }[]).map((c) => c.name)
+  );
+  if (cols.has('data') || !cols.has('blob_hash')) {
+    // Migrate legacy inline SQLite BLOBs out into Moxu's deduplicated content-addressed blobs/ directory
+    db.exec(
+      'CREATE TABLE work_sources_v2 (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES work_tasks(id) ON DELETE CASCADE, name TEXT NOT NULL, blob_hash TEXT NOT NULL, file_size INTEGER NOT NULL DEFAULT 0);'
+    );
+    const legacyRows = db
+      .prepare('SELECT id, task_id, name, data FROM work_sources')
+      .all() as { id: string; task_id: string; name: string; data: Uint8Array | Buffer }[];
+    const insert = db.prepare(
+      'INSERT INTO work_sources_v2 (id, task_id, name, blob_hash, file_size) VALUES (?, ?, ?, ?, ?)'
+    );
+    for (const row of legacyRows) {
+      const buf = Buffer.isBuffer(row.data) ? row.data : Buffer.from(row.data);
+      const { hash } = store.saveBlobDetailed(buf);
+      insert.run(row.id, row.task_id, row.name, hash, buf.length);
+    }
+    db.exec('DROP TABLE work_sources; ALTER TABLE work_sources_v2 RENAME TO work_sources;');
+  }
+
+  db.exec(
     'CREATE INDEX IF NOT EXISTS work_source_task ON work_sources(task_id);' +
-    'CREATE TABLE IF NOT EXISTS work_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, plan TEXT NOT NULL);');
+    'CREATE INDEX IF NOT EXISTS work_source_blob ON work_sources(blob_hash);'
+  );
 }
 function field(value: unknown, max = 300000, required = false) {
   if (typeof value !== 'string' || (required && !value.trim()) || value.length > max) throw Error('请检查必填内容或输入长度（上限 ' + max + ' 字符）');
@@ -76,20 +120,30 @@ export function versionBytes(store: WorkbenchDatabase, id: string): Uint8Array {
   if (!bytes) throw Error('无法读取版本原件，请检查回收站');
   return new Uint8Array(bytes);
 }
-export function sourceBytes(db: DatabaseSync, id: string): Uint8Array {
-  const row = db.prepare('SELECT data FROM work_sources WHERE id=?').get(id);
-  if (!row) throw Error('原始资料已移除');
-  return row.data as Uint8Array;
+export function sourceBytes(store: WorkbenchDatabase, id: string): Uint8Array {
+  const row = store.db.prepare('SELECT blob_hash FROM work_sources WHERE id=?').get(id) as
+    | { blob_hash: string }
+    | undefined;
+  const bytes = row && store.readBlob(String(row.blob_hash));
+  if (!bytes) throw Error('原始资料已移除');
+  return new Uint8Array(bytes);
 }
 type Upload = { name: string; bytes: Buffer };
 export async function changeWork(store: WorkbenchDatabase, req: WorkRequest, files: Upload[] = []): Promise<Task | null> {
   const db = store.db;
   const a = req.action;
-  if (files.length > 32 || files.some(f => !f.bytes.length || f.bytes.length > 35 * 1024 * 1024)) throw Error('一次最多 32 个文件，每个文件须非空且不超过 35 MB');
+  const totalBytes = files.reduce((sum, f) => sum + f.bytes.length, 0);
+  if (files.length > MAX_WORK_FILES || files.some(f => !f.bytes.length || f.bytes.length > MAX_WORK_FILE_BYTES)) {
+    throw Error('一次最多 32 个文件，每个文件须非空且不超过 35 MB');
+  }
+  if (totalBytes > MAX_WORK_BATCH_BYTES) {
+    throw Error('单次上传附件总大小不能超过 128 MB');
+  }
   if (files.length && !['create','attach','result'].includes(a.type)) throw Error('该操作不支持文件');
   const file = files[0];
   const parsed = a.type === 'result' && file ? await parseFileBuffer(file.bytes, file.name) : undefined;
-  return store.withTransaction(() => {
+  const removedSourceHashes: string[] = [];
+  const result = store.withTransaction(() => {
     const now = new Date().toISOString();
     if (a.type === 'template') {
       const name = field(a.name,80,true);
@@ -121,22 +175,32 @@ export async function changeWork(store: WorkbenchDatabase, req: WorkRequest, fil
     }
     const add = (e: Omit<Entry,'at'>) => t.history.push({...e, at:now});
     switch (a.type) {
-      case 'delete':
+      case 'delete': {
+        const rows = db.prepare('SELECT blob_hash FROM work_sources WHERE task_id=?').all(t.id) as { blob_hash: string }[];
+        for (const r of rows) if (r.blob_hash) removedSourceHashes.push(r.blob_hash);
         db.prepare('DELETE FROM work_tasks WHERE id=?').run(t.id);
         return null;
+      }
       case 'create':
       case 'attach':
         for (const f of files) {
           const name = field(f.name,255,true).replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_');
           const id = randomUUID();
-          db.prepare('INSERT INTO work_sources VALUES(?,?,?,?)').run(id,t.id,name,f.bytes);
+          const { hash } = store.saveBlobDetailed(f.bytes);
+          db.prepare('INSERT INTO work_sources (id, task_id, name, blob_hash, file_size) VALUES(?,?,?,?,?)')
+            .run(id,t.id,name,hash,f.bytes.length);
           t.sources.push({ id,name,size:f.bytes.length });
         }
         break;
-      case 'detach':
+      case 'detach': {
+        const row = db.prepare('SELECT blob_hash FROM work_sources WHERE id=? AND task_id=?').get(a.sourceId,t.id) as
+          | { blob_hash: string }
+          | undefined;
+        if (row?.blob_hash) removedSourceHashes.push(row.blob_hash);
         db.prepare('DELETE FROM work_sources WHERE id=? AND task_id=?').run(a.sourceId,t.id);
         t.sources = t.sources.filter(f => f.id !== a.sourceId);
         break;
+      }
       case 'edit':
         Object.assign(t,readFields(db,a.fields));
         break;
@@ -214,4 +278,8 @@ export async function changeWork(store: WorkbenchDatabase, req: WorkRequest, fil
       .run(t.rev,JSON.stringify(t),JSON.stringify(summary(t)),now,t.id);
     return t;
   });
+  for (const hash of new Set(removedSourceHashes)) {
+    store.tryRemoveUnreferencedBlob(hash);
+  }
+  return result;
 }

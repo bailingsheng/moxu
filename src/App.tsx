@@ -404,6 +404,16 @@ export function App() {
       } else if (data.source === 'watcher' && data.title) {
         showToast(`自动捕获更新：${data.title} (${data.versionLabel || '新版'})`);
       }
+      if (data.type === 'backup_restored') {
+        setActiveDoc(null);
+        setSelectedDocId(null);
+        setSelectedVersionId(null);
+        setDiffMode(false);
+        setGraphMode(false);
+        navigate('all');
+        Promise.all([refreshAll(), refreshLibrary(), refreshWork()]).catch(() => {});
+        return;
+      }
       if (data.type === 'work_updated') {
         refreshWork().catch(() => {});
         if (!data.documentId) return;
@@ -1182,6 +1192,15 @@ export function App() {
             if (collection && !spaces.members.has(restored.docId)) return;
             await loadDocument(restored.docId, spaces.members.get(restored.docId)?.fixed_version_id || restored.versionId);
           }
+        }}
+        onBackupRestored={async () => {
+          setActiveDoc(null);
+          setSelectedDocId(null);
+          setSelectedVersionId(null);
+          setDiffMode(false);
+          setGraphMode(false);
+          navigate('all');
+          await Promise.all([refreshAll(), refreshLibrary(), refreshWork()]);
         }}
         onClose={() => setSettingsOpen(false)}
         onToast={showToast}

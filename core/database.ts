@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { migrateWork } from './workflow.js';
+import { migrateWork, workIndex, workTask, sourceBytes } from './workflow.js';
 import { migrateLibrary, readLibrary, applyLibraryCommand } from './library.js';
 import type { LibraryCommand } from '../shared/types.js';
 import { sha256 } from './parser.js';
@@ -59,7 +59,7 @@ export interface AddVersionInput {
   sourceSize?: number | null;
 }
 
-const CURRENT_SCHEMA_VERSION = 7;
+const CURRENT_SCHEMA_VERSION = 8;
 
 export function newId(prefix = ''): string {
   return `${prefix}${crypto.randomBytes(8).toString('hex')}`;
@@ -75,6 +75,7 @@ export class WorkbenchDatabase {
   public readonly dbPath: string;
   public readonly db: DatabaseSync;
   private txDepth = 0;
+  private txCreatedBlobs: Set<string>[] = [];
 
   constructor(dataDir: string) {
     if (!dataDir || !String(dataDir).trim()) {
@@ -110,15 +111,24 @@ export class WorkbenchDatabase {
       this.db.exec(`SAVEPOINT ${spName}`);
     }
     this.txDepth = depth + 1;
+    const createdFrame = new Set<string>();
+    this.txCreatedBlobs.push(createdFrame);
     try {
       const result = fn();
       if (depth === 0) {
         this.db.exec('COMMIT');
+        this.txCreatedBlobs.pop();
       } else {
         this.db.exec(`RELEASE SAVEPOINT ${spName}`);
+        this.txCreatedBlobs.pop();
+        const parentFrame = this.txCreatedBlobs[this.txCreatedBlobs.length - 1];
+        if (parentFrame) {
+          for (const h of createdFrame) parentFrame.add(h);
+        }
       }
       return result;
     } catch (err) {
+      this.txCreatedBlobs.pop();
       try {
         if (depth === 0) {
           this.db.exec('ROLLBACK');
@@ -128,6 +138,9 @@ export class WorkbenchDatabase {
         }
       } catch {
         // ignore secondary rollback failure
+      }
+      for (const h of createdFrame) {
+        this.tryRemoveUnreferencedBlob(h);
       }
       throw err;
     } finally {
@@ -201,7 +214,7 @@ export class WorkbenchDatabase {
       `);
 
       migrateLibrary(this.db);
-      migrateWork(this.db);
+      migrateWork(this);
 
       // Safe idempotent column migrations for existing databases
       const docCols = new Set(
@@ -297,6 +310,9 @@ export class WorkbenchDatabase {
         }
       }
     }
+    if (created && this.txCreatedBlobs.length > 0) {
+      this.txCreatedBlobs[this.txCreatedBlobs.length - 1].add(hash);
+    }
     return { hash, created };
   }
 
@@ -304,14 +320,27 @@ export class WorkbenchDatabase {
     return this.saveBlobDetailed(buffer).hash;
   }
 
-  private tryRemoveUnreferencedBlob(hash: string): void {
+  tryRemoveUnreferencedBlob(hash: string): void {
     try {
-      const ref = this.db
+      const refVer = this.db
         .prepare('SELECT 1 FROM versions WHERE blob_hash = ? OR pdf_blob_hash = ? LIMIT 1')
         .get(hash, hash);
-      if (!ref) {
-        fs.rmSync(path.join(this.blobsDir, hash), { force: true });
+      if (refVer) return;
+      const hasWorkSources = this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'work_sources'")
+        .get();
+      if (hasWorkSources) {
+        const cols = new Set(
+          (this.db.prepare('PRAGMA table_info(work_sources)').all() as { name: string }[]).map((c) => c.name)
+        );
+        if (cols.has('blob_hash')) {
+          const refSrc = this.db
+            .prepare('SELECT 1 FROM work_sources WHERE blob_hash = ? LIMIT 1')
+            .get(hash);
+          if (refSrc) return;
+        }
       }
+      fs.rmSync(path.join(this.blobsDir, hash), { force: true });
     } catch {
       // ignore cleanup failure; startup GC will sweep safely later
     }
@@ -384,7 +413,6 @@ export class WorkbenchDatabase {
     const contentText = input.contentText || '';
     const fileExt = input.fileExt || '.md';
     const buf = input.fileBuffer || Buffer.from(contentText, 'utf8');
-    const { hash: blobHash, created: blobCreated } = this.saveBlobDetailed(buf);
     const title = (input.title || '').trim() || '未命名文档';
     const safeFileName = input.fileName || `${sanitizeFileName(title)}${fileExt}`;
     const sourceMtimeMs =
@@ -396,58 +424,54 @@ export class WorkbenchDatabase {
         ? Math.floor(input.sourceSize)
         : null;
 
-    try {
-      this.withTransaction(() => {
-        this.db
-          .prepare(
-            `INSERT INTO documents (id, title, category, status, current_version_id, pinned, source_path, source_mtime_ms, source_size, is_sample, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
-          )
-          .run(
-            docId,
-            title,
-            (input.category || '默认').trim() || '默认',
-            input.status === 'final' ? 'final' : 'iterating',
-            verId,
-            input.sourcePath ?? null,
-            sourceMtimeMs,
-            sourceSize,
-            input.isSample ? 1 : 0,
-            now,
-            now
-          );
+    this.withTransaction(() => {
+      const { hash: blobHash } = this.saveBlobDetailed(buf);
+      this.db
+        .prepare(
+          `INSERT INTO documents (id, title, category, status, current_version_id, pinned, source_path, source_mtime_ms, source_size, is_sample, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          docId,
+          title,
+          (input.category || '默认').trim() || '默认',
+          input.status === 'final' ? 'final' : 'iterating',
+          verId,
+          input.sourcePath ?? null,
+          sourceMtimeMs,
+          sourceSize,
+          input.isSample ? 1 : 0,
+          now,
+          now
+        );
 
-        this.db
-          .prepare(
-            `INSERT INTO versions (
-               id, document_id, parent_version_id, version_number, version_label,
-               ai_model, prompt, note, content_text, rendered_html,
-               file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
-             )
-             VALUES (?, ?, NULL, 1, 'v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          )
-          .run(
-            verId,
-            docId,
-            (input.aiModel || '未指定').trim() || '未指定',
-            input.prompt || '',
-            input.note || '',
-            contentText,
-            input.renderedHtml || '',
-            safeFileName,
-            fileExt,
-            input.mimeType || 'text/markdown; charset=utf-8',
-            buf.length,
-            blobHash,
-            input.isBinary ? 1 : 0,
-            now
-          );
-        this.linkCapture(input.collectionId, docId);
-      });
-    } catch (err) {
-      if (blobCreated) this.tryRemoveUnreferencedBlob(blobHash);
-      throw err;
-    }
+      this.db
+        .prepare(
+          `INSERT INTO versions (
+             id, document_id, parent_version_id, version_number, version_label,
+             ai_model, prompt, note, content_text, rendered_html,
+             file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
+           )
+           VALUES (?, ?, NULL, 1, 'v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          verId,
+          docId,
+          (input.aiModel || '未指定').trim() || '未指定',
+          input.prompt || '',
+          input.note || '',
+          contentText,
+          input.renderedHtml || '',
+          safeFileName,
+          fileExt,
+          input.mimeType || 'text/markdown; charset=utf-8',
+          buf.length,
+          blobHash,
+          input.isBinary ? 1 : 0,
+          now
+        );
+      this.linkCapture(input.collectionId, docId);
+    });
 
     return { docId, verId };
   }
@@ -456,15 +480,13 @@ export class WorkbenchDatabase {
     const contentText = input.contentText || '';
     const fileExt = input.fileExt || '.md';
     const buf = input.fileBuffer || Buffer.from(contentText, 'utf8');
-    const { hash: blobHash, created: blobCreated } = this.saveBlobDetailed(buf);
 
-    let verId: string;
-    try {
-      verId = this.withTransaction(() => {
-        const doc = this.db
-          .prepare('SELECT id, title, version_locked FROM documents WHERE id = ? AND deleted_at IS NULL')
-          .get(input.documentId) as { id: string; title: string; version_locked: number } | undefined;
-        if (!doc) throw new Error('文档不存在');
+    const verId = this.withTransaction(() => {
+      const { hash: blobHash } = this.saveBlobDetailed(buf);
+      const doc = this.db
+        .prepare('SELECT id, title, version_locked FROM documents WHERE id = ? AND deleted_at IS NULL')
+        .get(input.documentId) as { id: string; title: string; version_locked: number } | undefined;
+      if (!doc) throw new Error('文档不存在');
 
         const now = input.createdAt || new Date().toISOString();
         const nextVerId = newId('ver_');
@@ -537,10 +559,6 @@ export class WorkbenchDatabase {
         this.linkCapture(input.collectionId, input.documentId);
         return nextVerId;
       });
-    } catch (err) {
-      if (blobCreated) this.tryRemoveUnreferencedBlob(blobHash);
-      throw err;
-    }
 
     return this.getVersionById(verId)!;
   }
@@ -791,14 +809,15 @@ export class WorkbenchDatabase {
   attachPdfToVersion(verId: string, pdfBuffer: Buffer): VersionItem | null {
     const existing = this.getVersionById(verId);
     if (!existing) return null;
-    const { hash: pdfHash, created: blobCreated } = this.saveBlobDetailed(pdfBuffer);
-    try {
+    const prevHash = existing.pdf_blob_hash || null;
+    this.withTransaction(() => {
+      const { hash: pdfHash } = this.saveBlobDetailed(pdfBuffer);
       this.db
         .prepare('UPDATE versions SET pdf_blob_hash = ?, pdf_size = ? WHERE id = ?')
         .run(pdfHash, pdfBuffer.length, verId);
-    } catch (err) {
-      if (blobCreated) this.tryRemoveUnreferencedBlob(pdfHash);
-      throw err;
+    });
+    if (prevHash) {
+      this.tryRemoveUnreferencedBlob(prevHash);
     }
     return this.getVersionById(verId);
   }
@@ -806,9 +825,13 @@ export class WorkbenchDatabase {
   removePdfFromVersion(verId: string): VersionItem | null {
     const existing = this.getVersionById(verId);
     if (!existing) return null;
+    const prevHash = existing.pdf_blob_hash || null;
     this.db
       .prepare('UPDATE versions SET pdf_blob_hash = NULL, pdf_size = 0 WHERE id = ?')
       .run(verId);
+    if (prevHash) {
+      this.tryRemoveUnreferencedBlob(prevHash);
+    }
     return this.getVersionById(verId);
   }
 
@@ -1009,6 +1032,22 @@ export class WorkbenchDatabase {
     for (const r of rows) {
       if (r.blob_hash) used.add(r.blob_hash);
       if (r.pdf_blob_hash) used.add(r.pdf_blob_hash);
+    }
+    const hasWorkSources = this.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'work_sources'")
+      .get();
+    if (hasWorkSources) {
+      const cols = new Set(
+        (this.db.prepare('PRAGMA table_info(work_sources)').all() as { name: string }[]).map((c) => c.name)
+      );
+      if (cols.has('blob_hash')) {
+        const srcRows = this.db.prepare('SELECT blob_hash FROM work_sources').all() as {
+          blob_hash: string | null;
+        }[];
+        for (const r of srcRows) {
+          if (r.blob_hash) used.add(r.blob_hash);
+        }
+      }
     }
 
     let removed = 0;
@@ -1229,15 +1268,25 @@ export class WorkbenchDatabase {
   }
 
   /**
-   * Exports all documents & versions cleanly into standard readable folders + manifest.json
-   * so user data is never locked inside SQLite.
+   * Exports all documents, versions, attached PDFs, projects/collections, and workflow tasks/sources
+   * cleanly into human-readable folders so user data is never locked inside SQLite.
    */
-  exportAllToFolder(destDir: string): number {
+  exportAllToFolderDetailed(destDir: string): {
+    documents: number;
+    versions: number;
+    pdfs: number;
+    projects: number;
+    collections: number;
+    tasks: number;
+    sources: number;
+  } {
     fs.mkdirSync(destDir, { recursive: true });
     const docs = this.db
       .prepare('SELECT id FROM documents WHERE deleted_at IS NULL ORDER BY updated_at DESC')
       .all() as { id: string }[];
-    let count = 0;
+    let docCount = 0;
+    let verCount = 0;
+    let pdfCount = 0;
 
     for (const { id } of docs) {
       const detail = this.getDocumentWithVersions(id);
@@ -1245,6 +1294,42 @@ export class WorkbenchDatabase {
       const folderName = `${sanitizeFileName(detail.title)}_${detail.id.slice(-4)}`;
       const docDir = path.join(destDir, folderName);
       fs.mkdirSync(docDir, { recursive: true });
+
+      const manifestVersions = detail.versions.map((v) => {
+        const ext = v.file_ext || '.md';
+        const baseName = `${sanitizeFileName(v.version_label)}_${sanitizeFileName(v.ai_model)}`;
+        const outFile = path.join(docDir, `${baseName}${ext}`);
+        const blob = this.readBlob(v.blob_hash);
+        if (blob) {
+          fs.writeFileSync(outFile, blob);
+        } else {
+          fs.writeFileSync(outFile, v.content_text || '', 'utf8');
+        }
+        verCount++;
+
+        let pdfFileName: string | null = null;
+        if (v.pdf_blob_hash) {
+          const pdfBuf = this.readBlob(v.pdf_blob_hash);
+          if (pdfBuf) {
+            pdfFileName = `${baseName}${ext.toLowerCase() === '.pdf' ? '_attached' : ''}.pdf`;
+            fs.writeFileSync(path.join(docDir, pdfFileName), pdfBuf);
+            pdfCount++;
+          }
+        }
+
+        return {
+          id: v.id,
+          version_label: v.version_label,
+          parent_version_id: v.parent_version_id,
+          ai_model: v.ai_model,
+          prompt: v.prompt,
+          note: v.note,
+          file_name: v.file_name,
+          exported_file: `${baseName}${ext}`,
+          ...(pdfFileName ? { pdf_file: pdfFileName } : {}),
+          created_at: v.created_at,
+        };
+      });
 
       const manifest = {
         id: detail.id,
@@ -1255,35 +1340,129 @@ export class WorkbenchDatabase {
         version_locked: detail.version_locked,
         created_at: detail.created_at,
         updated_at: detail.updated_at,
-        versions: detail.versions.map((v) => ({
-          id: v.id,
-          version_label: v.version_label,
-          parent_version_id: v.parent_version_id,
-          ai_model: v.ai_model,
-          prompt: v.prompt,
-          note: v.note,
-          file_name: v.file_name,
-          created_at: v.created_at,
-        })),
+        versions: manifestVersions,
       };
       fs.writeFileSync(path.join(docDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+      docCount++;
+    }
 
-      for (const v of detail.versions) {
-        const blob = this.readBlob(v.blob_hash);
-        const ext = v.file_ext || '.md';
-        const outFile = path.join(
-          docDir,
-          `${sanitizeFileName(v.version_label)}_${sanitizeFileName(v.ai_model)}${ext}`
-        );
-        if (blob) {
-          fs.writeFileSync(outFile, blob);
-        } else {
-          fs.writeFileSync(outFile, v.content_text || '', 'utf8');
+    // Export Projects & Collections structure when present
+    const library = this.getLibrary();
+    if (library.projects.length > 0 || library.collections.length > 0) {
+      const projDir = path.join(destDir, '_projects');
+      fs.mkdirSync(projDir, { recursive: true });
+      fs.writeFileSync(path.join(projDir, 'library.json'), JSON.stringify(library, null, 2), 'utf8');
+
+      const lines: string[] = ['# 项目空间与资料集目录', ''];
+      for (const proj of library.projects) {
+        lines.push(`## ${proj.name}`);
+        if (proj.description) lines.push('', proj.description);
+        const projCols = library.collections.filter((c) => c.project_id === proj.id);
+        for (const col of projCols) {
+          const colMembers = library.members.filter((m) => m.collection_id === col.id);
+          lines.push('', `### 资料集：${col.name}（${colMembers.length} 篇）`);
+          if (col.description) lines.push(col.description);
+          for (const m of colMembers) {
+            lines.push(`- ${m.title}（${m.ai_model}${m.fixed_label ? ` · 固定 ${m.fixed_label}` : ''}）`);
+          }
+        }
+        lines.push('');
+      }
+      const standalone = library.collections.filter((c) => !c.project_id);
+      if (standalone.length > 0) {
+        lines.push('## 独立资料集', '');
+        for (const col of standalone) {
+          const colMembers = library.members.filter((m) => m.collection_id === col.id);
+          lines.push(`### ${col.name}（${colMembers.length} 篇）`);
+          for (const m of colMembers) {
+            lines.push(`- ${m.title}（${m.ai_model}${m.fixed_label ? ` · 固定 ${m.fixed_label}` : ''}）`);
+          }
+          lines.push('');
         }
       }
-      count++;
+      fs.writeFileSync(path.join(projDir, 'README.md'), lines.join('\n'), 'utf8');
     }
-    return count;
+
+    // Export AI Workflow tasks, templates & original source attachments when present
+    const work = workIndex(this.db);
+    let sourceCount = 0;
+    if (work.tasks.length > 0 || work.templates.length > 0) {
+      const wfDir = path.join(destDir, '_workflows');
+      fs.mkdirSync(wfDir, { recursive: true });
+      if (work.templates.length > 0) {
+        fs.writeFileSync(
+          path.join(wfDir, 'templates.json'),
+          JSON.stringify(work.templates, null, 2),
+          'utf8'
+        );
+      }
+      for (const row of work.tasks) {
+        let task;
+        try {
+          task = workTask(this.db, row.id);
+        } catch {
+          continue;
+        }
+        const taskDir = path.join(wfDir, `${sanitizeFileName(task.title)}_${task.id.slice(-4)}`);
+        fs.mkdirSync(taskDir, { recursive: true });
+        fs.writeFileSync(path.join(taskDir, 'task.json'), JSON.stringify(task, null, 2), 'utf8');
+
+        const md: string[] = [
+          `# ${task.title}`,
+          '',
+          `- 模型：${task.model}`,
+          `- 阶段：${task.finished ? '已完成' : task.phase}`,
+          `- 更新时间：${task.updated}`,
+        ];
+        if (task.goal) md.push('', '## 原始需求', '', task.goal);
+        if (task.decisions) md.push('', '## 已确认方案', '', task.decisions);
+        if (task.next) md.push('', '## 下一步', '', task.next);
+        if (task.plan.length > 0) {
+          md.push('', '## 协作编排');
+          task.plan.forEach((group, gi) => {
+            md.push(
+              `- 第 ${gi + 1} 组：${group.map((s) => `${s.name}（${s.model} · ${s.format}）`).join(' / ')}`
+            );
+          });
+        }
+        if (task.history.length > 0) {
+          md.push('', '## 记录与接力历史');
+          for (const e of task.history) {
+            md.push('', `### [${e.kind}] ${e.model} · ${e.at}`, '', e.text);
+            if (e.next) md.push('', `> 下一步：${e.next}`);
+          }
+        }
+        fs.writeFileSync(path.join(taskDir, 'task.md'), md.join('\n'), 'utf8');
+
+        if (task.sources.length > 0) {
+          const srcDir = path.join(taskDir, 'sources');
+          fs.mkdirSync(srcDir, { recursive: true });
+          task.sources.forEach((s, idx) => {
+            try {
+              const bytes = sourceBytes(this, s.id);
+              fs.writeFileSync(path.join(srcDir, `${idx + 1}-${sanitizeFileName(s.name)}`), bytes);
+              sourceCount++;
+            } catch {
+              // skip missing blob gracefully
+            }
+          });
+        }
+      }
+    }
+
+    return {
+      documents: docCount,
+      versions: verCount,
+      pdfs: pdfCount,
+      projects: library.projects.length,
+      collections: library.collections.length,
+      tasks: work.tasks.length,
+      sources: sourceCount,
+    };
+  }
+
+  exportAllToFolder(destDir: string): number {
+    return this.exportAllToFolderDetailed(destDir).documents;
   }
 
   seedInitialSamplesIfNeeded(): void {

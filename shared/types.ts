@@ -165,9 +165,55 @@ export interface AppSettings {
   quickCaptureShortcut: string;
   locale: AppLocale;
   stylePreset: AppStylePreset;
+  showProjects?: boolean;
+  showWorkflow?: boolean;
   sendNameTemplates?: SendNameTemplate[];
   shortcutStatus?: ShortcutStatusMap;
   dataDir: string;
+}
+
+export interface ExportArchiveResult {
+  exported: boolean;
+  path?: string;
+  count?: number;
+  pdfs?: number;
+  projects?: number;
+  collections?: number;
+  tasks?: number;
+  sources?: number;
+}
+
+export interface BackupManifest {
+  format: string;
+  formatVersion: number;
+  createdAt: string;
+  appVersion: string;
+  schemaVersion: number;
+  blobCount: number;
+  missingBlobCount: number;
+  hasSettings: boolean;
+  counts: {
+    documents: number;
+    versions: number;
+    pdfs: number;
+    projects: number;
+    collections: number;
+    tasks: number;
+    sources: number;
+  };
+}
+
+export interface BackupResult {
+  saved: boolean;
+  path?: string;
+  size?: number;
+  manifest?: BackupManifest;
+}
+
+export interface RestoreResult {
+  restored: boolean;
+  manifest?: BackupManifest;
+  safetyBackupDir?: string;
 }
 
 export interface IntegrationInfo {
@@ -252,6 +298,7 @@ export interface WorkbenchEvent {
     | 'library_updated'
     | 'watcher_updated'
     | 'samples_cleared'
+    | 'backup_restored'
     | 'quick_capture_clipboard'
     | 'live_edit_saved';
   documentId?: string;
@@ -388,7 +435,9 @@ export interface FolioDesktopBridge {
   openDataDir: () => Promise<void>;
   openInboxDir: () => Promise<void>;
   getIntegrationInfo: () => Promise<IntegrationInfo>;
-  exportAllArchive: () => Promise<{ exported: boolean; path?: string; count?: number }>;
+  exportAllArchive: () => Promise<ExportArchiveResult>;
+  createFullBackup: () => Promise<BackupResult>;
+  restoreFullBackup: () => Promise<RestoreResult>;
   readClipboardText: () => Promise<string>;
   setThemeColor: (theme: 'light' | 'dark', stylePreset?: AppStylePreset) => void;
   onEvent: (cb: (event: DesktopEvent) => void) => () => void;

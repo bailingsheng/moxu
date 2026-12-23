@@ -16,6 +16,8 @@ import {
   Plus,
   LogOut,
   AlertTriangle,
+  Archive,
+  Upload,
 } from 'lucide-react';
 import type {
   AppLocale,
@@ -43,6 +45,7 @@ interface SettingsModalProps {
   onLocaleChange: (loc: AppLocale) => void;
   onStylePresetChange: (preset: AppStylePreset) => void;
   onTrashChanged?: (restored?: { docId?: string; versionId?: string }) => Promise<void> | void;
+  onBackupRestored?: () => Promise<void> | void;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -58,6 +61,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onLocaleChange,
   onStylePresetChange,
   onTrashChanged,
+  onBackupRestored,
   onClose,
   onToast,
 }) => {
@@ -69,6 +73,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [captureKey, setCaptureKey] = useState('CommandOrControl+Alt+S');
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const backupFileInputRef = React.useRef<HTMLInputElement>(null);
   const [newTplLabel, setNewTplLabel] = useState('');
   const [newTplPattern, setNewTplPattern] = useState('');
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
@@ -695,12 +702,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           try {
                             const res = await api.exportAllArchive();
                             if (res.exported) {
+                              const extras = [
+                                res.pdfs ? `${res.pdfs} 份 PDF` : '',
+                                res.projects ? `${res.projects} 个项目` : '',
+                                res.tasks ? `${res.tasks} 项任务` : '',
+                              ].filter(Boolean);
                               onToast(
                                 locale === 'en'
-                                  ? `Exported ${res.count} documents to standard folders`
-                                  : `已导出 ${res.count} 篇文档及全部历史版本`
+                                  ? `Exported ${res.count || 0} docs${res.tasks ? `, ${res.tasks} tasks` : ''}`
+                                  : `已导出 ${res.count || 0} 篇文档${extras.length ? `（含 ${extras.join('、')}）` : ''}`
                               );
                             }
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : '导出失败');
                           } finally {
                             setExporting(false);
                           }
@@ -712,8 +726,76 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             ? 'Exporting...'
                             : '正在导出...'
                           : locale === 'en'
-                            ? 'Export Standard Archive'
-                            : '一键导出全部归档包'}
+                            ? 'Export Readable Folder'
+                            : '导出可读归档目录'}
+                      </button>
+                      <button
+                        className="btn-outline"
+                        disabled={backingUp || restoring}
+                        onClick={async () => {
+                          setBackingUp(true);
+                          try {
+                            const res = await api.createFullBackup();
+                            if (res.saved) {
+                              onToast(
+                                locale === 'en'
+                                  ? 'Full backup snapshot saved'
+                                  : '完整备份包已保存（含数据库、全部版本、PDF 与工作流资料）'
+                              );
+                            }
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : '创建完整备份失败');
+                          } finally {
+                            setBackingUp(false);
+                          }
+                        }}
+                      >
+                        <Archive size={13} />
+                        {backingUp
+                          ? locale === 'en'
+                            ? 'Backing up...'
+                            : '正在备份...'
+                          : locale === 'en'
+                            ? 'Create Full Backup (.zip)'
+                            : '创建完整备份'}
+                      </button>
+                      <button
+                        className="btn-outline"
+                        disabled={backingUp || restoring}
+                        onClick={async () => {
+                          const ok = window.confirm(
+                            locale === 'en'
+                              ? 'Restore from a Moxu full backup? Current data will be safely backed up first before replacing.'
+                              : '确定从完整备份包恢复？恢复前会自动保留当前数据的安全副本。'
+                          );
+                          if (!ok) return;
+                          setRestoring(true);
+                          try {
+                            const res = await api.restoreFullBackup();
+                            if (res.restored) {
+                              await onBackupRestored?.();
+                              onToast(
+                                locale === 'en'
+                                  ? 'Backup restored cleanly'
+                                  : `已恢复备份（${res.manifest?.counts.documents ?? 0} 篇文档，${res.manifest?.counts.tasks ?? 0} 项任务）`
+                              );
+                              onClose();
+                            }
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : '恢复备份失败');
+                          } finally {
+                            setRestoring(false);
+                          }
+                        }}
+                      >
+                        <Upload size={13} />
+                        {restoring
+                          ? locale === 'en'
+                            ? 'Restoring...'
+                            : '正在恢复...'
+                          : locale === 'en'
+                            ? 'Restore Backup'
+                            : '从备份恢复'}
                       </button>
                     </div>
                   </div>
@@ -722,8 +804,89 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {!desktop && (
                 <div className="settings-block" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div className="settings-label">
+                    <Archive size={13} />
+                    {locale === 'en' ? 'Full Backup & Restore' : '完整备份与恢复'}
+                  </div>
+                  <div className="settings-desc" style={{ lineHeight: 1.55 }}>
+                    {locale === 'en'
+                      ? 'Download a full snapshot (.zip) of SQLite, versions, PDFs, projects, and workflow sources, or restore one safely.'
+                      : '导出包含数据库、全部版本、PDF、项目资料集与工作流附件的完整快照（.zip），或随时安全恢复。'}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn-outline"
+                      disabled={backingUp || restoring}
+                      onClick={async () => {
+                        setBackingUp(true);
+                        try {
+                          const res = await api.createFullBackup();
+                          if (res.saved) {
+                            onToast(locale === 'en' ? 'Backup download started' : '已开始下载完整备份包');
+                          }
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : '备份失败');
+                        } finally {
+                          setBackingUp(false);
+                        }
+                      }}
+                    >
+                      <Archive size={13} />
+                      {backingUp
+                        ? locale === 'en' ? 'Backing up...' : '正在备份...'
+                        : locale === 'en' ? 'Download Full Backup' : '下载完整备份'}
+                    </button>
+                    <input
+                      ref={backupFileInputRef}
+                      type="file"
+                      accept=".zip"
+                      hidden
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        const ok = window.confirm(
+                          locale === 'en'
+                            ? `Restore backup "${file.name}"? Current data will be backed up automatically first.`
+                            : `确定从「${file.name}」恢复数据？恢复前会自动保留当前数据安全副本。`
+                        );
+                        if (!ok) return;
+                        setRestoring(true);
+                        try {
+                          const res = await api.restoreFullBackup(file);
+                          if (res.restored) {
+                            await onBackupRestored?.();
+                            onToast(
+                              locale === 'en'
+                                ? 'Backup restored cleanly'
+                                : `已恢复备份（${res.manifest?.counts.documents ?? 0} 篇文档，${res.manifest?.counts.tasks ?? 0} 项任务）`
+                            );
+                            onClose();
+                          }
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : '恢复备份失败');
+                        } finally {
+                          setRestoring(false);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-outline"
+                      disabled={backingUp || restoring}
+                      onClick={() => backupFileInputRef.current?.click()}
+                    >
+                      <Upload size={13} />
+                      {restoring
+                        ? locale === 'en' ? 'Restoring...' : '正在恢复...'
+                        : locale === 'en' ? 'Restore from Backup' : '上传备份恢复'}
+                    </button>
+                  </div>
                   <div style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                    当前运行在 Web 模式。下载独立桌面客户端（Electron）可进一步启用系统托盘、全局快捷键、原生文件拖出与 Word 直开自动存版。
+                    {locale === 'en'
+                      ? 'Running in Web mode. Install the desktop app (Electron) for system tray, global shortcuts, native drag-out, and Word live auto-versioning.'
+                      : '当前运行在 Web 模式。下载独立桌面客户端（Electron）可进一步启用系统托盘、全局快捷键、原生文件拖出与 Word 直开自动存版。'}
                   </div>
                   {authEnabled && onLogout && (
                     <div style={{ display: 'flex', justifyContent: 'flex-end' }}>

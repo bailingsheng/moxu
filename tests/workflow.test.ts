@@ -45,7 +45,7 @@ test('pre-output task survives reopen with conversation, checkpoint and file but
   assert.deepEqual(workTask(db.db,a.id),b);
   assert.equal(workIndex(db.db).tasks[0].chats,1);
   const source=b.sources[0].id;
-  assert.equal(Buffer.from(sourceBytes(db.db,source)).toString(),'source');
+  assert.equal(Buffer.from(sourceBytes(db,source)).toString(),'source');
   const prompt=handoffText(b,undefined,b.next,[b.history[1]],[],[],true,true);
   assert.match(prompt,/提取了考点/);
   assert.doesNotMatch(prompt,/原始对话|讲义.pdf/);
@@ -53,7 +53,7 @@ test('pre-output task survives reopen with conversation, checkpoint and file but
   assert.equal(db.getDocumentWithVersions(c.docId!)?.status,'iterating');
   assert.equal(c.history.length,3);
   await app.apply(c,{type:'delete'});
-  assert.throws(()=>sourceBytes(db.db,source));
+  assert.throws(()=>sourceBytes(db,source));
   assert.equal(db.listDocuments().length,1);
 });
 

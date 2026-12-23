@@ -24,6 +24,7 @@ import type {
 } from '../shared/types.js';
 import { finalizeExportFileName } from '../shared/sendName.js';
 import { changeWork, workIndex, workTask, sourceBytes, versionBytes } from '../core/workflow.js';
+import { writeFullBackupToFile, restoreFullBackupFromBuffer } from '../core/backup.js';
 import type { WorkRequest } from '../shared/workflow.js';
 import { WorkbenchDatabase, sanitizeFileName } from '../core/database.js';
 import { parseFileBuffer } from '../core/parser.js';
@@ -255,10 +256,11 @@ function toNodeBuffer(data: ArrayBuffer | Uint8Array): Buffer {
 function registerIpcHandlers(): void {
   ipcMain.handle('work:index', () => workIndex(dbStore.db));
   ipcMain.handle('work:task', (_e, id: string) => workTask(dbStore.db,id));
-  ipcMain.handle('work:source', (_e, id: string) => sourceBytes(dbStore.db,id));
+  ipcMain.handle('work:source', (_e, id: string) => sourceBytes(dbStore,id));
   ipcMain.handle('work:version', (_e, id: string) => versionBytes(dbStore,id));
-  ipcMain.handle('work:change', async (_e, request: WorkRequest, files: SerializedUploadFile[]) => {
-    const task = await changeWork(dbStore,request,files.map(f => ({ name:f.name,bytes:toNodeBuffer(f.data) })));
+  ipcMain.handle('work:change', async (_e, request: WorkRequest, files?: SerializedUploadFile[]) => {
+    const list = Array.isArray(files) ? files : [];
+    const task = await changeWork(dbStore,request,list.map(f => ({ name:f.name,bytes:toNodeBuffer(f.data) })));
     broadcastEvent({ type:'work_updated', documentId: task?.docId || undefined });
     return task;
   });
@@ -799,9 +801,61 @@ function registerIpcHandlers(): void {
     if (res.canceled || res.filePaths.length === 0) return { exported: false };
     const stamp = new Date().toISOString().slice(0, 10);
     const outDir = path.join(res.filePaths[0], `Moxu_Export_${stamp}`);
-    const count = dbStore.exportAllToFolder(outDir);
+    const summary = dbStore.exportAllToFolderDetailed(outDir);
     shell.openPath(outDir);
-    return { exported: true, path: outDir, count };
+    return {
+      exported: true,
+      path: outDir,
+      count: summary.documents,
+      pdfs: summary.pdfs,
+      projects: summary.projects,
+      collections: summary.collections,
+      tasks: summary.tasks,
+      sources: summary.sources,
+    };
+  });
+
+  ipcMain.handle('desktop:createFullBackup', async () => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      title: '保存墨序完整备份包',
+      defaultPath: `Moxu_Backup_${stamp}.moxu-backup.zip`,
+      filters: [{ name: '墨序完整备份包', extensions: ['zip'] }],
+    });
+    if (res.canceled || !res.filePath) return { saved: false };
+    const out = await writeFullBackupToFile(dbStore, res.filePath, {
+      appVersion: app.getVersion(),
+    });
+    shell.showItemInFolder(out.path);
+    return { saved: true, path: out.path, size: out.size, manifest: out.manifest };
+  });
+
+  ipcMain.handle('desktop:restoreFullBackup', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: '选择要恢复的墨序完整备份包',
+      properties: ['openFile'],
+      filters: [{ name: '墨序完整备份包', extensions: ['zip'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return { restored: false };
+    const zipBuffer = fs.readFileSync(res.filePaths[0]);
+    const dataDir = dbStore.dataDir;
+    const result = await restoreFullBackupFromBuffer(dataDir, zipBuffer, {
+      beforeSwap: () => {
+        watcherService.closeAll();
+        dbStore.close();
+      },
+      reopen: () => {
+        dbStore = new WorkbenchDatabase(dataDir);
+        settingsStore = new SettingsStore(dataDir);
+        watcherService = new FolderWatcherService(dbStore, broadcastEvent);
+        watcherService.initAll();
+        registerShortcuts();
+        refreshTrayMenu();
+        return dbStore;
+      },
+    });
+    broadcastEvent({ type: 'backup_restored' });
+    return result;
   });
 
   ipcMain.handle('desktop:readClipboardText', () => clipboard.readText() || '');
