@@ -6,6 +6,8 @@ import { pipeline } from 'node:stream/promises';
 import { DatabaseSync } from 'node:sqlite';
 import JSZip from 'jszip';
 import {
+  beginInProcessRestoreReopen,
+  endInProcessRestoreReopen,
   inspectRestoreLock,
   type RestoreLockPayload,
   type WorkbenchDatabase,
@@ -216,12 +218,38 @@ function verifyBlobFileHash(filePath: string, expectedHash: string): boolean {
   }
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function removeDirBestEffort(dirPath: string, retries = 4): Promise<{ removed: boolean; error?: string }> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      fs.rmSync(dirPath, { recursive: true, force: true });
+      if (!fs.existsSync(dirPath)) return { removed: true };
+    } catch (err) {
+      lastErr = err;
+      const code = (err as { code?: string })?.code;
+      if (code === 'ENOENT') return { removed: true };
+    }
+    if (attempt < retries - 1) {
+      await sleepMs(20 * (attempt + 1));
+    }
+  }
+  return {
+    removed: !fs.existsSync(dirPath),
+    error: lastErr instanceof Error ? lastErr.message : String(lastErr ?? 'unknown error'),
+  };
+}
+
 interface RestoreLockHandle {
   path: string;
   token: string;
   assertHeld: () => void;
   setPhase: (phase: 'packaging' | 'swapping' | 'reopening') => void;
-  release: () => void;
+  enterReopening: () => void;
+  releaseAsync: () => Promise<{ released: boolean; error?: string }>;
 }
 
 function acquireRestoreLock(dataDir: string): RestoreLockHandle {
@@ -279,37 +307,86 @@ function acquireRestoreLock(dataDir: string): RestoreLockHandle {
     }
   }
 
-  const assertHeld = () => {
-    let parsed: Partial<RestoreLockPayload> | null = null;
-    try {
-      parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as Partial<RestoreLockPayload>;
-    } catch {
-      parsed = null;
+  const readOwnerPayload = (): Partial<RestoreLockPayload> | null => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return JSON.parse(fs.readFileSync(lockPath, 'utf8')) as Partial<RestoreLockPayload>;
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'ENOENT') return null;
+        if (attempt === 2) return null;
+      }
     }
+    return null;
+  };
+
+  const assertHeld = () => {
+    const parsed = readOwnerPayload();
     if (!parsed || parsed.pid !== process.pid || parsed.token !== token) {
       throw new Error('恢复维护锁已失效或被其他进程接管，已中止恢复');
     }
+  };
+
+  const setPhase = (phase: 'packaging' | 'swapping' | 'reopening') => {
+    assertHeld();
+    writeFileAtomically(lockPath, Buffer.from(buildPayload(phase), 'utf8'));
+  };
+
+  const enterReopening = () => {
+    assertHeld();
+    // Register in-process reopen guard FIRST (zero disk I/O) so ENOSPC cannot block reopening/rollback
+    beginInProcessRestoreReopen(resolvedDir, token);
+    try {
+      writeFileAtomically(lockPath, Buffer.from(buildPayload('reopening'), 'utf8'));
+    } catch {
+      // Disk full / transient EBUSY while updating phase metadata is non-fatal as long as we still hold the lock
+      assertHeld();
+    }
+  };
+
+  const releaseAsync = async (): Promise<{ released: boolean; error?: string }> => {
+    endInProcessRestoreReopen(resolvedDir, token);
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      let parsed: Partial<RestoreLockPayload> | null = null;
+      try {
+        parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as Partial<RestoreLockPayload>;
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'ENOENT') return { released: true };
+        lastErr = err;
+        if (attempt < 5) {
+          await sleepMs(15 * (attempt + 1));
+          continue;
+        }
+        break;
+      }
+      if (parsed.pid !== process.pid || parsed.token !== token) {
+        // Lock no longer belongs to us -> never delete someone else's lock
+        return { released: true };
+      }
+      try {
+        fs.rmSync(lockPath, { force: true });
+        if (!fs.existsSync(lockPath)) return { released: true };
+      } catch (err) {
+        lastErr = err;
+        if ((err as { code?: string })?.code === 'ENOENT') return { released: true };
+      }
+      if (attempt < 5) {
+        await sleepMs(15 * (attempt + 1));
+      }
+    }
+    return {
+      released: !fs.existsSync(lockPath),
+      error: lastErr instanceof Error ? lastErr.message : String(lastErr ?? '无法删除 .restore.lock'),
+    };
   };
 
   return {
     path: lockPath,
     token,
     assertHeld,
-    setPhase: (phase) => {
-      assertHeld();
-      writeFileAtomically(lockPath, Buffer.from(buildPayload(phase), 'utf8'));
-    },
-    release: () => {
-      try {
-        if (!fs.existsSync(lockPath)) return;
-        const raw = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as Partial<RestoreLockPayload>;
-        if (raw.pid === process.pid && raw.token === token) {
-          fs.rmSync(lockPath, { force: true });
-        }
-      } catch {
-        // Never blindly delete a lock whose ownership cannot be verified
-      }
-    },
+    setPhase,
+    enterReopening,
+    releaseAsync,
   };
 }
 
@@ -340,30 +417,6 @@ function assertExclusiveDbAccess(db: DatabaseSync): void {
       db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(prevBusy))};`);
     } catch {
       // ignore
-    }
-  }
-}
-
-/**
- * Non-destructive Windows file-lock probe after closing our own DB handle, guarding against
- * another process opening workbench.db in the microsecond window after `beforeSwap()`.
- */
-function probeDbFilesExclusive(dbPath: string): void {
-  const targets = [dbPath, `${dbPath}-wal`, `${dbPath}-shm`];
-  for (const file of targets) {
-    if (!fs.existsSync(file)) continue;
-    const probe = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.probe`;
-    try {
-      fs.renameSync(file, probe);
-      fs.renameSync(probe, file);
-    } catch (err) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
-        throw new Error(
-          '恢复已中止：资料库文件正被其他进程或连接占用，请关闭占用端后重试（当前资料库未受影响）。'
-        );
-      }
-      throw err;
     }
   }
 }
@@ -785,17 +838,19 @@ export async function restoreFullBackupFromBuffer(
       if (prevSettingsBytes !== null) {
         fs.writeFileSync(path.join(rollbackDir, 'settings.json'), prevSettingsBytes);
       }
-      // Second-line exclusivity probe after closing our own handle, before modifying a single byte of live DB
-      probeDbFilesExclusive(liveDbPath);
     } catch (snapErr) {
       try {
-        lock.setPhase('reopening');
-        hooks.reopen();
+        if (!fs.existsSync(liveDbPath) && fs.existsSync(path.join(rollbackDir, 'workbench.db'))) {
+          copyFileAtomically(path.join(rollbackDir, 'workbench.db'), liveDbPath);
+        }
+        if (fs.existsSync(liveDbPath) && fs.statSync(liveDbPath).size > 0) {
+          lock.enterReopening();
+          hooks.reopen();
+        } else {
+          keepRollbackDirForRescue = true;
+        }
       } catch {
         keepRollbackDirForRescue = true;
-      }
-      if (snapErr instanceof Error && snapErr.message.startsWith('恢复已中止：')) {
-        throw snapErr;
       }
       throw new Error(
         `准备回滚副本失败，已保持原资料库不变：${snapErr instanceof Error ? snapErr.message : String(snapErr)}`
@@ -803,13 +858,22 @@ export async function restoreFullBackupFromBuffer(
     }
 
     // Phase 4: Swap live DB, heal/install verified blobs, update settings, and reopen
+    const activeLock = lock;
+    const activeRollbackDir = rollbackDir;
     let touchedLiveDb = false;
     let touchedSettings = false;
+    const hadOriginalDb = fs.existsSync(path.join(activeRollbackDir, 'workbench.db'));
     try {
-      touchedLiveDb = true;
-      if (fs.existsSync(liveWalPath)) fs.rmSync(liveWalPath, { force: true });
-      if (fs.existsSync(liveShmPath)) fs.rmSync(liveShmPath, { force: true });
+      if (fs.existsSync(liveWalPath)) {
+        fs.rmSync(liveWalPath, { force: true });
+        touchedLiveDb = true;
+      }
+      if (fs.existsSync(liveShmPath)) {
+        fs.rmSync(liveShmPath, { force: true });
+        touchedLiveDb = true;
+      }
       copyFileAtomically(incoming.stageDbPath, liveDbPath);
+      touchedLiveDb = true;
 
       const liveBlobsDir = path.join(resolvedDir, 'blobs');
       fs.mkdirSync(liveBlobsDir, { recursive: true });
@@ -822,32 +886,83 @@ export async function restoreFullBackupFromBuffer(
       }
 
       if (incoming.settingsBytes !== null) {
-        touchedSettings = true;
         writeFileAtomically(liveSettingsPath, incoming.settingsBytes);
+        touchedSettings = true;
       }
 
-      lock.setPhase('reopening');
+      activeLock.enterReopening();
       const reopened = hooks.reopen();
       // Safe to sweep old live blobs now because the standalone verified safety ZIP preserves every old blob & setting
       reopened.cleanupUnreferencedBlobs({ minAgeMs: 0, allowDuringRestoreReopen: true });
+
+      // Committed! Release lock & clean temp dirs BEFORE returning so non-fatal cleanup warnings never fail a committed restore
+      const restoredManifest = incoming.manifest;
+      const warnings: string[] = [];
+      const lockRel = await activeLock.releaseAsync();
+      lock = null;
+      if (!lockRel.released) {
+        warnings.push(`维护锁释放受阻（${lockRel.error || '请稍后重试'}），如后续无法保存可手动移除 .restore.lock`);
+      }
+      const stageClean = await removeDirBestEffort(incoming.stageDir);
+      incoming = null;
+      if (!stageClean.removed) {
+        warnings.push(`恢复暂存目录暂未清理（${stageClean.error || '文件占用'}），不影响已恢复的数据`);
+      }
+      if (!keepRollbackDirForRescue) {
+        const rbClean = await removeDirBestEffort(activeRollbackDir);
+        rollbackDir = null;
+        if (!rbClean.removed) {
+          warnings.push(`临时回滚目录暂未清理（${rbClean.error || '文件占用'}），不影响已恢复的数据`);
+        }
+      }
+
       return {
         restored: true,
-        manifest: incoming.manifest,
+        manifest: restoredManifest,
+        ...(warnings.length > 0 ? { warnings } : {}),
         safetyBackupDir: createdSafetyPath || safetyRoot,
       };
     } catch (swapErr) {
       // Automatic rollback of mutated DB/settings + guaranteed reopen so original library & preferences stay online
       let rollbackOk = false;
       try {
+        // Release any half-initialized DB handle or watcher opened by a partially failed hooks.reopen() before overwriting files
+        try {
+          hooks.beforeSwap();
+        } catch {
+          try {
+            const maybeOpen = hooks.getLiveStore?.();
+            if (maybeOpen && maybeOpen.db.isOpen) maybeOpen.close();
+          } catch {
+            // ignore
+          }
+        }
+
+        const restoreRollbackFile = (src: string, dest: string) => {
+          try {
+            copyFileAtomically(src, dest);
+          } catch (copyErr) {
+            // Zero-extra-space fallback under ENOSPC on the same volume
+            if ((copyErr as { code?: string })?.code === 'ENOSPC') {
+              fs.renameSync(src, dest);
+              return;
+            }
+            throw copyErr;
+          }
+        };
+
         if (touchedLiveDb) {
           if (fs.existsSync(liveWalPath)) fs.rmSync(liveWalPath, { force: true });
           if (fs.existsSync(liveShmPath)) fs.rmSync(liveShmPath, { force: true });
-          const safeDb = path.join(rollbackDir, 'workbench.db');
-          if (fs.existsSync(safeDb)) copyFileAtomically(safeDb, liveDbPath);
-          const safeWal = path.join(rollbackDir, 'workbench.db-wal');
-          if (fs.existsSync(safeWal)) copyFileAtomically(safeWal, liveWalPath);
-          const safeShm = path.join(rollbackDir, 'workbench.db-shm');
-          if (fs.existsSync(safeShm)) copyFileAtomically(safeShm, liveShmPath);
+          const safeDb = path.join(activeRollbackDir, 'workbench.db');
+          if (fs.existsSync(safeDb)) restoreRollbackFile(safeDb, liveDbPath);
+          const safeWal = path.join(activeRollbackDir, 'workbench.db-wal');
+          if (fs.existsSync(safeWal)) restoreRollbackFile(safeWal, liveWalPath);
+          const safeShm = path.join(activeRollbackDir, 'workbench.db-shm');
+          if (fs.existsSync(safeShm)) restoreRollbackFile(safeShm, liveShmPath);
+        } else if (hadOriginalDb && !fs.existsSync(liveDbPath)) {
+          // Guard against ever silently opening an empty DB if liveDbPath disappeared unexpectedly
+          restoreRollbackFile(path.join(activeRollbackDir, 'workbench.db'), liveDbPath);
         }
 
         if (touchedSettings) {
@@ -857,7 +972,13 @@ export async function restoreFullBackupFromBuffer(
             fs.rmSync(liveSettingsPath, { force: true });
           }
         }
-        lock.setPhase('reopening');
+
+        // Refuse to call hooks.reopen() on a missing existing DB (which would create a blank DB)
+        if (hadOriginalDb && (!fs.existsSync(liveDbPath) || fs.statSync(liveDbPath).size === 0)) {
+          throw new Error('无法确认原主数据库文件就位，已中止自动重开以避免创建空库');
+        }
+
+        activeLock.enterReopening();
         hooks.reopen();
         rollbackOk = true;
       } catch {
@@ -878,12 +999,26 @@ export async function restoreFullBackupFromBuffer(
       );
     }
   } finally {
-    lock?.release();
+    if (lock) {
+      try {
+        await lock.releaseAsync();
+      } catch {
+        // never override primary result/error from finally
+      }
+    }
     if (incoming) {
-      fs.rmSync(incoming.stageDir, { recursive: true, force: true });
+      try {
+        await removeDirBestEffort(incoming.stageDir);
+      } catch {
+        // ignore
+      }
     }
     if (rollbackDir && !keepRollbackDirForRescue) {
-      fs.rmSync(rollbackDir, { recursive: true, force: true });
+      try {
+        await removeDirBestEffort(rollbackDir);
+      } catch {
+        // ignore
+      }
     }
   }
 }

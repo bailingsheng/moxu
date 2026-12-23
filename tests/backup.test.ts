@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import { WorkbenchDatabase } from '../core/database';
+import { FolderWatcherService } from '../core/watcher';
 import { changeWork, sourceBytes, workIndex, workTask } from '../core/workflow';
 import {
   createFullBackupBuffer,
@@ -944,6 +945,131 @@ test('R3 P1 #3: idle second SQLite connection aborts restore cleanly before clos
     assert.equal(storeB.listDocuments()[0].title, '备份 A');
   } finally {
     if (idleOther?.db.isOpen) idleOther.close();
+    if (storeA?.db.isOpen) storeA.close();
+    if (storeB?.db.isOpen) storeB.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test('R4 P0/P1: rollback cleans half-opened reopen handle, non-fatal cleanup & lock-release EBUSY retry cleanly, lock read EBUSY never deletes active lock, and reopening survives ENOSPC', async () => {
+  const dirA = makeTempDir('moxu-r4-a-');
+  const dirB = makeTempDir('moxu-r4-b-');
+  let storeA: WorkbenchDatabase | null = null;
+  let storeB: WorkbenchDatabase | null = null;
+  const watchers: FolderWatcherService[] = [];
+  const origMkdirSync = fs.mkdirSync;
+  const origRmSync = fs.rmSync;
+  const origReadFileSync = fs.readFileSync;
+  const origWriteFileSync = fs.writeFileSync;
+  try {
+    storeA = new WorkbenchDatabase(dirA);
+    storeA.createDocumentWithVersion({ title: '备份 A', contentText: 'A' });
+    const { buffer: backupA } = await createFullBackupBuffer(storeA);
+
+    storeB = new WorkbenchDatabase(dirB);
+    const oldB = storeB.createDocumentWithVersion({ title: '原库 B', contentText: 'B' });
+
+    // 1. Half-opened DB + FolderWatcherService failure during reopen() -> closes half-opened DB and rolls back cleanly to B!
+    let injectedInbox = false;
+    fs.mkdirSync = function (file: fs.PathLike, ...args: unknown[]) {
+      if (!injectedInbox && String(file) === path.join(dirB, 'inbox')) {
+        injectedInbox = true;
+        throw Object.assign(new Error('EBUSY inbox'), { code: 'EBUSY' });
+      }
+      return (origMkdirSync as (...a: unknown[]) => string | undefined).call(fs, file, ...args);
+    } as typeof fs.mkdirSync;
+    await assert.rejects(
+      restoreFullBackupFromBuffer(dirB, backupA, {
+        getLiveStore: () => storeB,
+        beforeSwap: () => {
+          if (storeB?.db.isOpen) storeB.close();
+        },
+        reopen: () => {
+          storeB = new WorkbenchDatabase(dirB);
+          const w = new FolderWatcherService(storeB);
+          watchers.push(w);
+          w.initAll();
+          return storeB;
+        },
+      }),
+      /已自动回滚/
+    );
+    fs.mkdirSync = origMkdirSync;
+    for (const w of watchers.splice(0)) w.closeAll();
+    assert.equal(injectedInbox, true);
+    assert.equal(storeB.db.isOpen, true);
+    assert.equal(storeB.getDocumentWithVersions(oldB.docId)?.title, '原库 B');
+
+    // 2. Transient EBUSY reading a 21s-old active lock -> blocks write and NEVER deletes the active lock!
+    const lockPath = path.join(dirB, '.restore.lock');
+    const past = Date.now() - 21_000;
+    const fakeOwner = { pid: process.pid, token: 'active-token', phase: 'packaging', startedAt: past, updatedAt: past };
+    fs.writeFileSync(lockPath, JSON.stringify(fakeOwner), 'utf8');
+    fs.utimesSync(lockPath, new Date(past), new Date(past));
+    let injectedLockRead = false;
+    fs.readFileSync = function (p: fs.PathOrFileDescriptor, ...args: unknown[]) {
+      if (!injectedLockRead && String(p) === lockPath) {
+        injectedLockRead = true;
+        throw Object.assign(new Error('EBUSY lock read'), { code: 'EBUSY' });
+      }
+      return (origReadFileSync as (...a: unknown[]) => unknown).call(fs, p, ...args);
+    } as typeof fs.readFileSync;
+    assert.throws(() => storeB!.createDocumentWithVersion({ title: '应被拒绝', contentText: 'x' }), /恢复维护/);
+    fs.readFileSync = origReadFileSync;
+    assert.equal(injectedLockRead, true);
+    assert.equal(fs.existsSync(lockPath), true);
+    assert.equal(JSON.parse(fs.readFileSync(lockPath, 'utf8')).token, 'active-token');
+    fs.rmSync(lockPath, { force: true });
+
+    // 3. Transient EBUSY on rollback-dir cleanup + lock release + ENOSPC on reopening phase write -> still commits A cleanly & stays writable!
+    let injectedRbRm = false;
+    let injectedLockRm = false;
+    let injectedReopenEnospc = false;
+    fs.rmSync = function (p: fs.PathLike, ...args: unknown[]) {
+      if (!injectedRbRm && path.dirname(String(p)) === dirB && path.basename(String(p)).startsWith('.restore-rollback-')) {
+        injectedRbRm = true;
+        throw Object.assign(new Error('EBUSY rollback cleanup'), { code: 'EBUSY' });
+      }
+      if (!injectedLockRm && String(p) === lockPath) {
+        injectedLockRm = true;
+        throw Object.assign(new Error('EBUSY lock release'), { code: 'EBUSY' });
+      }
+      return (origRmSync as (...a: unknown[]) => void).call(fs, p, ...args);
+    } as typeof fs.rmSync;
+    fs.writeFileSync = function (p: fs.PathOrFileDescriptor, data: unknown, ...args: unknown[]) {
+      if (String(p).startsWith(`${lockPath}.`) && String(data).includes('"reopening"')) {
+        injectedReopenEnospc = true;
+        throw Object.assign(new Error('ENOSPC reopening'), { code: 'ENOSPC' });
+      }
+      return (origWriteFileSync as (...a: unknown[]) => void).call(fs, p, data, ...args);
+    } as typeof fs.writeFileSync;
+
+    const committed = await restoreFullBackupFromBuffer(dirB, backupA, {
+      getLiveStore: () => storeB,
+      beforeSwap: () => {
+        if (storeB?.db.isOpen) storeB.close();
+      },
+      reopen: () => {
+        storeB = new WorkbenchDatabase(dirB);
+        return storeB;
+      },
+    });
+    fs.rmSync = origRmSync;
+    fs.writeFileSync = origWriteFileSync;
+    assert.equal(committed.restored, true);
+    assert.equal(injectedRbRm, true);
+    assert.equal(injectedLockRm, true);
+    assert.equal(injectedReopenEnospc, true);
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.equal(storeB.listDocuments()[0].title, '备份 A');
+    assert.ok(storeB.createDocumentWithVersion({ title: '恢复后立即可写', contentText: 'ok' }).docId);
+  } finally {
+    fs.mkdirSync = origMkdirSync;
+    fs.rmSync = origRmSync;
+    fs.readFileSync = origReadFileSync;
+    fs.writeFileSync = origWriteFileSync;
+    for (const w of watchers) w.closeAll();
     if (storeA?.db.isOpen) storeA.close();
     if (storeB?.db.isOpen) storeB.close();
     fs.rmSync(dirA, { recursive: true, force: true });

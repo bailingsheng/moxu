@@ -835,10 +835,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             const res = await api.restoreFullBackup();
                             if (res.restored) {
                               await onBackupRestored?.();
+                              const warnSuffix = res.warnings?.length ? `（提示：${res.warnings[0]}）` : '';
                               onToast(
                                 locale === 'en'
-                                  ? 'Backup restored cleanly'
-                                  : `已恢复备份（${res.manifest?.counts.documents ?? 0} 篇文档，${res.manifest?.counts.tasks ?? 0} 项任务）`
+                                  ? `Backup restored cleanly${res.warnings?.length ? ` (${res.warnings[0]})` : ''}`
+                                  : `已恢复备份（${res.manifest?.counts.documents ?? 0} 篇文档，${res.manifest?.counts.tasks ?? 0} 项任务）${warnSuffix}`
                               );
                               onClose();
                             }
@@ -918,10 +919,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           const res = await api.restoreFullBackup(file);
                           if (res.restored) {
                             await onBackupRestored?.();
+                            const warnSuffix = res.warnings?.length ? `（提示：${res.warnings[0]}）` : '';
                             onToast(
                               locale === 'en'
-                                ? 'Backup restored cleanly'
-                                : `已恢复备份（${res.manifest?.counts.documents ?? 0} 篇文档，${res.manifest?.counts.tasks ?? 0} 项任务）`
+                                ? `Backup restored cleanly${res.warnings?.length ? ` (${res.warnings[0]})` : ''}`
+                                : `已恢复备份（${res.manifest?.counts.documents ?? 0} 篇文档，${res.manifest?.counts.tasks ?? 0} 项任务）${warnSuffix}`
                             );
                             onClose();
                           }

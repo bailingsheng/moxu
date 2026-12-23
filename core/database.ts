@@ -105,17 +105,55 @@ export function isProcessAlive(pid: number): boolean {
 
 const ORPHAN_CORRUPT_LOCK_GRACE_MS = 15_000;
 
+// In-process reopen registry: allows this exact process (matching active lock token) to run
+// post-swap/rollback migrations and GC without requiring extra disk writes on ENOSPC.
+const inProcessReopeningTokens = new Map<string, string>();
+
+export function beginInProcessRestoreReopen(dataDir: string, token: string): void {
+  inProcessReopeningTokens.set(path.resolve(dataDir), token);
+}
+
+export function endInProcessRestoreReopen(dataDir: string, token: string): void {
+  const key = path.resolve(dataDir);
+  if (inProcessReopeningTokens.get(key) === token) {
+    inProcessReopeningTokens.delete(key);
+  }
+}
+
 /**
  * Inspects `<dataDir>/.restore.lock`.
- * Never treats a lock held by an alive process as stale based on wall-clock duration alone,
- * so long-running backup/restore jobs (>10 min) never lose exclusivity.
+ * Strictly distinguishes:
+ *   1. ENOENT (genuinely absent) -> `none`
+ *   2. Read I/O error (EBUSY/EPERM/etc.) after bounded retries -> conservatively `active` (NEVER deletes lock!)
+ *   3. Successfully read content:
+ *      - Valid alive PID -> `active` (never expires by wall-clock duration)
+ *      - Valid dead PID -> `stale` (`dead_pid`)
+ *      - Empty or malformed JSON -> `stale` (`orphaned_corrupt`) only after grace window; else `active`
  */
 export function inspectRestoreLock(dataDir: string): RestoreLockInspection {
   const lockPath = path.join(path.resolve(dataDir), '.restore.lock');
-  if (!fs.existsSync(lockPath)) return { state: 'none' };
-  try {
-    const raw = fs.readFileSync(lockPath, 'utf8');
-    if (raw.trim().length > 0) {
+
+  let raw: string | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      raw = fs.readFileSync(lockPath, 'utf8');
+      break;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'ENOENT') return { state: 'none' };
+      // Transient read error (EBUSY/EPERM/EACCES/EAGAIN): retry briefly; if still unreadable, NEVER treat as corrupt
+      if (attempt === 2) {
+        return { state: 'active', payload: null };
+      }
+    }
+  }
+
+  if (raw === null) {
+    return { state: 'active', payload: null };
+  }
+
+  if (raw.trim().length > 0) {
+    try {
       const parsed = JSON.parse(raw) as Partial<RestoreLockPayload>;
       if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
         if (isProcessAlive(parsed.pid)) {
@@ -135,18 +173,20 @@ export function inspectRestoreLock(dataDir: string): RestoreLockInspection {
         }
         return { state: 'stale', reason: 'dead_pid' };
       }
+    } catch {
+      // Read succeeded, but JSON is malformed -> check mtime grace below
     }
-  } catch {
-    // Fall through to corrupt/in-flight mtime check below
   }
+
   try {
     const stat = fs.statSync(lockPath);
     const ageMs = Date.now() - stat.mtimeMs;
     if (ageMs > ORPHAN_CORRUPT_LOCK_GRACE_MS) {
       return { state: 'stale', reason: 'orphaned_corrupt' };
     }
-  } catch {
-    return { state: 'none' };
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'ENOENT') return { state: 'none' };
+    return { state: 'active', payload: null };
   }
   // Fresh empty/malformed lock could be mid-write by another process -> conservatively block
   return { state: 'active', payload: null };
@@ -156,8 +196,9 @@ export function assertDataDirWritable(
   dataDir: string,
   options?: { allowDuringReopen?: boolean }
 ): void {
-  const lockPath = path.join(path.resolve(dataDir), '.restore.lock');
-  const inspection = inspectRestoreLock(dataDir);
+  const resolvedDir = path.resolve(dataDir);
+  const lockPath = path.join(resolvedDir, '.restore.lock');
+  const inspection = inspectRestoreLock(resolvedDir);
   if (inspection.state === 'none') return;
   if (inspection.state === 'stale') {
     try {
@@ -168,12 +209,14 @@ export function assertDataDirWritable(
     return;
   }
   const lock = inspection.payload;
-  // Allow ONLY the restore process's own migration/GC pass during the reopening phase
+  const inProcessReopening =
+    Boolean(lock && lock.token && inProcessReopeningTokens.get(resolvedDir) === lock.token);
+  // Allow ONLY the restore process's own migration/GC pass during reopening (on-disk phase OR in-process token)
   if (
     lock &&
     options?.allowDuringReopen &&
     lock.pid === process.pid &&
-    lock.phase === 'reopening'
+    (lock.phase === 'reopening' || inProcessReopening)
   ) {
     return;
   }

@@ -256,13 +256,32 @@ app.post('/api/backup/restore', backupUpload.single('backup'), async (req, res) 
       getLiveStore: () => store,
       beforeSwap: () => {
         watcherService.closeAll();
-        store.close();
+        if (store.db.isOpen) store.close();
       },
       reopen: () => {
-        store = new WorkbenchDatabase(DATA_DIR);
-        watcherService = new FolderWatcherService(store, (evt) => broadcast(evt));
-        watcherService.initAll();
-        return store;
+        const nextStore = new WorkbenchDatabase(DATA_DIR);
+        let nextWatcher: FolderWatcherService | null = null;
+        try {
+          nextWatcher = new FolderWatcherService(nextStore, (evt) => broadcast(evt));
+          nextWatcher.initAll();
+          store = nextStore;
+          watcherService = nextWatcher;
+          return store;
+        } catch (err) {
+          try {
+            nextWatcher?.closeAll();
+          } catch {
+            // ignore
+          }
+          if (nextStore.db.isOpen) {
+            try {
+              nextStore.close();
+            } catch {
+              // ignore
+            }
+          }
+          throw err;
+        }
       },
     });
     broadcast({ type: 'backup_restored' });

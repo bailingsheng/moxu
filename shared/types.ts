@@ -215,6 +215,7 @@ export interface RestoreResult {
   restored: boolean;
   manifest?: BackupManifest;
   safetyBackupDir?: string;
+  warnings?: string[];
 }
 
 export interface IntegrationInfo {

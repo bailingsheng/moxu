@@ -846,16 +846,36 @@ function registerIpcHandlers(): void {
       getLiveStore: () => dbStore,
       beforeSwap: () => {
         watcherService.closeAll();
-        dbStore.close();
+        if (dbStore.db.isOpen) dbStore.close();
       },
       reopen: () => {
-        dbStore = new WorkbenchDatabase(dataDir);
-        settingsStore = new SettingsStore(dataDir);
-        watcherService = new FolderWatcherService(dbStore, broadcastEvent);
-        watcherService.initAll();
-        registerShortcuts();
-        refreshTrayMenu();
-        return dbStore;
+        const nextDb = new WorkbenchDatabase(dataDir);
+        let nextWatcher: FolderWatcherService | null = null;
+        try {
+          const nextSettings = new SettingsStore(dataDir);
+          nextWatcher = new FolderWatcherService(nextDb, broadcastEvent);
+          nextWatcher.initAll();
+          dbStore = nextDb;
+          settingsStore = nextSettings;
+          watcherService = nextWatcher;
+          registerShortcuts();
+          refreshTrayMenu();
+          return dbStore;
+        } catch (err) {
+          try {
+            nextWatcher?.closeAll();
+          } catch {
+            // ignore
+          }
+          if (nextDb.db.isOpen) {
+            try {
+              nextDb.close();
+            } catch {
+              // ignore
+            }
+          }
+          throw err;
+        }
       },
     });
     broadcastEvent({ type: 'backup_restored' });
