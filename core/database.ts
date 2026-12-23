@@ -77,40 +77,105 @@ export function sanitizeFileName(name: string): string {
   return (name || 'untitled').replace(/[\\/:*?"<>|]/g, '_').trim() || 'untitled';
 }
 
+export interface RestoreLockPayload {
+  pid: number;
+  token: string;
+  phase: 'packaging' | 'swapping' | 'reopening';
+  startedAt: number;
+  updatedAt?: number;
+}
+
+export type RestoreLockInspection =
+  | { state: 'none' }
+  | { state: 'active'; payload: RestoreLockPayload | null }
+  | { state: 'stale'; reason: 'dead_pid' | 'orphaned_corrupt' };
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    // EPERM means the process exists under another user/privilege boundary
+    return code === 'EPERM';
+  }
+}
+
+const ORPHAN_CORRUPT_LOCK_GRACE_MS = 15_000;
+
+/**
+ * Inspects `<dataDir>/.restore.lock`.
+ * Never treats a lock held by an alive process as stale based on wall-clock duration alone,
+ * so long-running backup/restore jobs (>10 min) never lose exclusivity.
+ */
+export function inspectRestoreLock(dataDir: string): RestoreLockInspection {
+  const lockPath = path.join(path.resolve(dataDir), '.restore.lock');
+  if (!fs.existsSync(lockPath)) return { state: 'none' };
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    if (raw.trim().length > 0) {
+      const parsed = JSON.parse(raw) as Partial<RestoreLockPayload>;
+      if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+        if (isProcessAlive(parsed.pid)) {
+          return {
+            state: 'active',
+            payload: {
+              pid: parsed.pid,
+              token: typeof parsed.token === 'string' ? parsed.token : '',
+              phase:
+                parsed.phase === 'swapping' || parsed.phase === 'reopening'
+                  ? parsed.phase
+                  : 'packaging',
+              startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : 0,
+              updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : undefined,
+            },
+          };
+        }
+        return { state: 'stale', reason: 'dead_pid' };
+      }
+    }
+  } catch {
+    // Fall through to corrupt/in-flight mtime check below
+  }
+  try {
+    const stat = fs.statSync(lockPath);
+    const ageMs = Date.now() - stat.mtimeMs;
+    if (ageMs > ORPHAN_CORRUPT_LOCK_GRACE_MS) {
+      return { state: 'stale', reason: 'orphaned_corrupt' };
+    }
+  } catch {
+    return { state: 'none' };
+  }
+  // Fresh empty/malformed lock could be mid-write by another process -> conservatively block
+  return { state: 'active', payload: null };
+}
+
 export function assertDataDirWritable(
   dataDir: string,
   options?: { allowDuringReopen?: boolean }
 ): void {
   const lockPath = path.join(path.resolve(dataDir), '.restore.lock');
-  if (!fs.existsSync(lockPath)) return;
-  try {
-    const raw = fs.readFileSync(lockPath, 'utf8');
-    const lock = JSON.parse(raw) as { pid?: number; phase?: string; startedAt?: number };
-    const ageMs = typeof lock.startedAt === 'number' ? Date.now() - lock.startedAt : 0;
-    // Treat locks older than 10 minutes or owned by a dead process as stale
-    let ownerAlive = true;
-    if (typeof lock.pid === 'number' && lock.pid > 0 && lock.pid !== process.pid) {
-      try {
-        process.kill(lock.pid, 0);
-      } catch (err) {
-        const code = (err as { code?: string })?.code;
-        if (code === 'ESRCH') ownerAlive = false;
-      }
+  const inspection = inspectRestoreLock(dataDir);
+  if (inspection.state === 'none') return;
+  if (inspection.state === 'stale') {
+    try {
+      fs.rmSync(lockPath, { force: true });
+    } catch {
+      // ignore
     }
-    if (!ownerAlive || ageMs > 10 * 60 * 1000) {
-      try {
-        fs.rmSync(lockPath, { force: true });
-      } catch {
-        // ignore
-      }
-      return;
-    }
-    // Allow ONLY the restore process's own migration/GC pass during the reopening phase
-    if (options?.allowDuringReopen && lock.pid === process.pid && lock.phase === 'reopening') {
-      return;
-    }
-  } catch {
-    // Malformed/in-flight lock file -> conservatively block writes during restore
+    return;
+  }
+  const lock = inspection.payload;
+  // Allow ONLY the restore process's own migration/GC pass during the reopening phase
+  if (
+    lock &&
+    options?.allowDuringReopen &&
+    lock.pid === process.pid &&
+    lock.phase === 'reopening'
+  ) {
+    return;
   }
   throw new Error('资料库正在执行恢复维护，写入已暂停，请等待恢复完成后重试');
 }
@@ -175,6 +240,12 @@ export class WorkbenchDatabase {
       if (depth === 0) {
         // Re-check maintenance lock while still holding SQLite's write lock to close WAL-mode race windows
         this.assertWritableOutsideRestore();
+        // Bump monotonic write revision inside the same atomic transaction so restore fingerprint catches even same-connection writes
+        if (!this.inMigration) {
+          this.db.exec(
+            "INSERT INTO meta (key, value) VALUES ('write_seq', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
+          );
+        }
         this.db.exec('COMMIT');
         this.txCreatedBlobs.pop();
         this.txPostCommitCleanupBlobs.pop();

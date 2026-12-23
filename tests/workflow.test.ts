@@ -5,7 +5,7 @@ import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import { WorkbenchDatabase } from '../core/database';
 import { changeWork, workTask, workIndex, sourceBytes, versionBytes } from '../core/workflow';
-import { branches, inputVersion, handoffText, lastCheckpoint, openSteps, studyPlan, type Task, type WorkAction, type TaskFields } from '../shared/workflow';
+import { branches, inputVersion, handoffText, lastCheckpoint, openSteps, stepNext, studyPlan, type Task, type WorkAction, type TaskFields } from '../shared/workflow';
 
 const fields:TaskFields = { title:'传热学', goal:'建立索引', decisions:'保留页码', model:'Gemini',
   next:'第五章', phase:'等待接力', collectionId:null, projectId:null };
@@ -310,4 +310,92 @@ test('R2 P1 #3: pure checkpoint/chat log preserves concurrently updated next/pha
   assert.equal(t4.next, '乙更新为第三章例题');
   assert.equal(t4.model, 'Claude');
   assert.equal(lastCheckpoint(t4, step0)?.next, '步骤专属下一步');
+});
+
+test('R3 P1 #4: stepNext preserves prior step next across untouched appends, respects explicit clear, and isolates parallel branches', async (ctx) => {
+  const { apply } = env(ctx);
+  const plan = studyPlan();
+  const [branchA, branchB] = plan[0];
+  branchA.goal = '通读全书';
+  branchB.goal = '整理例题';
+
+  let t = await apply(null, { type: 'create', fields: { ...fields, next: '全局下一步' } });
+  t = await apply(t, { type: 'plan', plan, start: true });
+
+  // Initially falls back to each step's blueprint goal
+  assert.equal(stepNext(t, branchA), '通读全书');
+  assert.equal(stepNext(t, branchB), '整理例题');
+  assert.equal(stepNext(t, undefined), '全局下一步');
+
+  // Checkpoint #1 on branchA sets custom step next
+  t = await apply(t, {
+    type: 'log',
+    kind: 'checkpoint',
+    stepId: branchA.id,
+    model: branchA.model,
+    keepModel: true,
+    text: '已检查前六章',
+    next: '核对第七章例题',
+  });
+  assert.equal(stepNext(t, branchA), '核对第七章例题');
+  assert.equal(stepNext(t, branchB), '整理例题');
+  assert.equal(t.next, '全局下一步');
+
+  // Checkpoint #2 and #3 on branchA omit `next` (user only typed progress text) -> MUST preserve '核对第七章例题'
+  t = await apply(t, {
+    type: 'log',
+    kind: 'checkpoint',
+    stepId: branchA.id,
+    model: branchA.model,
+    keepModel: true,
+    text: '补充了一条页码说明',
+  });
+  t = await apply(t, {
+    type: 'log',
+    kind: 'checkpoint',
+    stepId: branchA.id,
+    model: branchA.model,
+    keepModel: true,
+    text: '再次补充公式勘误',
+  });
+  assert.equal(stepNext(t, branchA), '核对第七章例题');
+  assert.equal(stepNext(t, branchB), '整理例题');
+
+  // Parallel branchB sets its own next without affecting branchA or global t.next
+  t = await apply(t, {
+    type: 'log',
+    kind: 'checkpoint',
+    stepId: branchB.id,
+    model: branchB.model,
+    keepModel: true,
+    text: '整理完前三章例题',
+    next: '继续第四章例题',
+  });
+  assert.equal(stepNext(t, branchA), '核对第七章例题');
+  assert.equal(stepNext(t, branchB), '继续第四章例题');
+  assert.equal(t.next, '全局下一步');
+
+  // Explicitly clearing branchA's next (`next: ''`) is distinct from untouched (`undefined`) -> resolves to ''
+  t = await apply(t, {
+    type: 'log',
+    kind: 'checkpoint',
+    stepId: branchA.id,
+    model: branchA.model,
+    keepModel: true,
+    text: '清空本步下一步',
+    next: '',
+  });
+  assert.equal(stepNext(t, branchA), '');
+  assert.equal(stepNext(t, branchB), '继续第四章例题');
+
+  // Subsequent untouched checkpoint on branchA keeps '' instead of resurrecting '核对第七章例题' or '通读全书'
+  t = await apply(t, {
+    type: 'log',
+    kind: 'checkpoint',
+    stepId: branchA.id,
+    model: branchA.model,
+    keepModel: true,
+    text: '仅记录状态',
+  });
+  assert.equal(stepNext(t, branchA), '');
 });

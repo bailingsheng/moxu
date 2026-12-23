@@ -72,6 +72,22 @@ export function branches(t: Task, s?: Step) {
 export function lastCheckpoint(t: Task, s?: Step) {
   return [...t.history].reverse().find(e => e.kind === 'checkpoint' && (!e.stepId || e.stepId === s?.id));
 }
+/**
+ * Resolves the effective "next step" for the task or a specific workflow step.
+ * Walks backwards through entries belonging to that step so appending a progress/chat note
+ * without modifying `next` (`e.next === undefined`) preserves the last explicitly set value,
+ * while an explicit clear (`e.next === ''`) clears it instead of falling back to older entries or `s.goal`.
+ */
+export function stepNext(t: Task, s?: Step): string {
+  if (!s) return t.next;
+  for (let i = t.history.length - 1; i >= 0; i--) {
+    const e = t.history[i];
+    if (e.stepId === s.id && e.next !== undefined && (e.kind === 'checkpoint' || e.kind === 'chat')) {
+      return e.next;
+    }
+  }
+  return s.goal;
+}
 export function inputVersion(t: Task, s?: Step) {
   if (!s) return t.versionId;
   const row = t.plan.findIndex(g => g.some(x => x.id === s.id));

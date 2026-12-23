@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   phases,
   openSteps,
-  lastCheckpoint,
+  stepNext,
   studyPlan,
   inputVersion,
   step,
@@ -62,6 +62,7 @@ export function EditTask({
   const baseRev = useRef<number | undefined>(task?.rev);
   const edited = useRef(false);
   const [remoteChanged, setRemoteChanged] = useState(false);
+  const [errorResetKey, setErrorResetKey] = useState(0);
 
   // Sync incoming remote updates only while the form is untouched; if already edited,
   // keep local inputs AND keep the pinned baseRev so saving cannot silently overwrite another window.
@@ -74,6 +75,7 @@ export function EditTask({
     if (task.rev <= baseRev.current) return;
     if (!edited.current) {
       baseRev.current = task.rev;
+      setErrorResetKey((k) => k + 1);
       set({
         title: task.title,
         model: task.model,
@@ -127,6 +129,7 @@ export function EditTask({
     <Modal
       locale={locale}
       closeOnSuccess={!!task}
+      errorResetKey={errorResetKey}
       title={modalTitle}
       close={close}
       ok={okLabel}
@@ -159,6 +162,7 @@ export function EditTask({
               edited.current = false;
               baseRev.current = task.rev;
               setRemoteChanged(false);
+              setErrorResetKey((k) => k + 1);
               set({
                 title: task.title,
                 model: task.model,
@@ -419,11 +423,6 @@ function Result({ s }: { s?: Step }) {
   );
 }
 
-function resolveResumeNext(t: Task, s?: Step): string {
-  const checkpoint = lastCheckpoint(t, s);
-  return s ? (checkpoint?.stepId === s.id && checkpoint.next) || s.goal : t.next;
-}
-
 function LogDialog({ kind, initialStep }: { kind: 'chat' | 'checkpoint'; initialStep?: Step }) {
   const { task: t, save, dialog, toast, locale } = useTask();
   const isEn = locale === 'en';
@@ -434,7 +433,7 @@ function LogDialog({ kind, initialStep }: { kind: 'chat' | 'checkpoint'; initial
   const [model, who] = useState(initial?.model || t.model);
   const [text, write] = useState('');
   const [phase, select] = useState(t.phase);
-  const [next, change] = useState(() => resolveResumeNext(t, initial));
+  const [next, change] = useState(() => stepNext(t, initial));
 
   // Pin the revision opened with, and track which task-level fields the user actively edited
   // so pure log appends never silently revert another window's updated phase/next/model.
@@ -443,6 +442,7 @@ function LogDialog({ kind, initialStep }: { kind: 'chat' | 'checkpoint'; initial
   const phaseEdited = useRef(false);
   const nextEdited = useRef(false);
   const [remoteChanged, setRemoteChanged] = useState(false);
+  const [errorResetKey, setErrorResetKey] = useState(0);
 
   useEffect(() => {
     if (t.rev <= baseRev.current) return;
@@ -459,9 +459,10 @@ function LogDialog({ kind, initialStep }: { kind: 'chat' | 'checkpoint'; initial
     if (!anyFieldEdited) {
       baseRev.current = t.rev;
       select(t.phase);
-      change(resolveResumeNext(t, currentStep));
+      change(stepNext(t, currentStep));
       who(currentStep?.model || t.model);
       setRemoteChanged(false);
+      setErrorResetKey((k) => k + 1);
     } else {
       setRemoteChanged(true);
     }
@@ -475,6 +476,7 @@ function LogDialog({ kind, initialStep }: { kind: 'chat' | 'checkpoint'; initial
   return (
     <Modal
       locale={locale}
+      errorResetKey={errorResetKey}
       title={chat ? (isEn ? 'Paste Chat' : '粘贴对话') : isEn ? 'Save Checkpoint' : '保存进度'}
       ok={isEn ? 'Save' : '保存'}
       close={close}
@@ -517,12 +519,13 @@ function LogDialog({ kind, initialStep }: { kind: 'chat' | 'checkpoint'; initial
               setStepId(nextStep?.id || '');
               who(nextStep?.model || t.model);
               select(t.phase);
-              change(resolveResumeNext(t, nextStep));
+              change(stepNext(t, nextStep));
               modelEdited.current = false;
               phaseEdited.current = false;
               nextEdited.current = false;
               baseRev.current = t.rev;
               setRemoteChanged(false);
+              setErrorResetKey((k) => k + 1);
             }}
           >
             {isEn ? 'Sync Latest (Keep Text)' : '同步最新字段（保留正文）'}
@@ -537,8 +540,8 @@ function LogDialog({ kind, initialStep }: { kind: 'chat' | 'checkpoint'; initial
             onChange={(e) => {
               const selected = active.find((s) => s.id === e.target.value);
               const oldStep = active.find((s) => s.id === stepId);
-              if (!nextEdited.current || next === resolveResumeNext(t, oldStep)) {
-                change(resolveResumeNext(t, selected));
+              if (!nextEdited.current || next === stepNext(t, oldStep)) {
+                change(stepNext(t, selected));
                 nextEdited.current = false;
               }
               setStepId(e.target.value);

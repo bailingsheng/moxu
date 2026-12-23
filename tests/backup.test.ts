@@ -740,3 +740,213 @@ test('R2 P1 #4: rollback directory ENOSPC leaves live DB open and queryable with
     fs.rmSync(dirB, { recursive: true, force: true });
   }
 });
+
+test('R3 P0 #1: maintenance lock held by alive process stays active past 10 minutes and fingerprint SQL executes cleanly without swallowed errors', async () => {
+  const dirA = makeTempDir('moxu-r3p01-a-');
+  const dirB = makeTempDir('moxu-r3p01-b-');
+  let storeA: WorkbenchDatabase | null = null;
+  let storeB: WorkbenchDatabase | null = null;
+  const origNow = Date.now;
+  const origCreateReadStream = fs.createReadStream;
+  try {
+    storeA = new WorkbenchDatabase(dirA);
+    storeA.createDocumentWithVersion({ title: '备份 A', contentText: 'A' });
+    const { buffer: backupA } = await createFullBackupBuffer(storeA);
+
+    storeB = new WorkbenchDatabase(dirB);
+    storeB.createDocumentWithVersion({ title: '旧库', contentText: 'B' });
+
+    const sqlErrors: string[] = [];
+    const origPrepare = storeB.db.prepare;
+    storeB.db.prepare = function (sql: string, ...args: unknown[]) {
+      try {
+        return (origPrepare as (...a: unknown[]) => unknown).call(this, sql, ...args);
+      } catch (err) {
+        sqlErrors.push(`${sql} -> ${err instanceof Error ? err.message : String(err)}`);
+        throw err;
+      }
+    } as typeof storeB.db.prepare;
+
+    let queued = false;
+    let attempted = false;
+    let denied = '';
+    fs.createReadStream = function (file: fs.PathLike, ...args: unknown[]) {
+      const s = (origCreateReadStream as (...a: unknown[]) => fs.ReadStream).call(fs, file, ...args);
+      if (!queued && storeB && path.dirname(String(file)) === storeB.blobsDir) {
+        queued = true;
+        setImmediate(() => {
+          if (!storeB?.db.isOpen) return;
+          attempted = true;
+          Date.now = () => origNow() + 601_000;
+          try {
+            storeB.createDocumentWithVersion({ title: '超时写入', contentText: 'T+601s' });
+          } catch (err) {
+            denied = err instanceof Error ? err.message : String(err);
+          } finally {
+            Date.now = origNow;
+          }
+        });
+      }
+      return s;
+    } as typeof fs.createReadStream;
+
+    const res = await restoreFullBackupFromBuffer(dirB, backupA, {
+      getLiveStore: () => storeB,
+      beforeSwap: () => storeB!.close(),
+      reopen: () => {
+        storeB = new WorkbenchDatabase(dirB);
+        return storeB;
+      },
+    });
+    assert.equal(res.restored, true);
+    assert.equal(attempted, true);
+    assert.match(denied, /恢复维护/);
+    assert.deepEqual(sqlErrors, []);
+  } finally {
+    Date.now = origNow;
+    fs.createReadStream = origCreateReadStream;
+    if (storeA?.db.isOpen) storeA.close();
+    if (storeB?.db.isOpen) storeB.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test('R3 P1 #2: early failures (settings EBUSY, lock ENOSPC, concurrent restores) leave zero .restore.lock or .restore-stage-* residue', async () => {
+  const dirA = makeTempDir('moxu-r3p12-a-');
+  const dirB = makeTempDir('moxu-r3p12-b-');
+  let storeA: WorkbenchDatabase | null = null;
+  let storeB: WorkbenchDatabase | null = null;
+  const origReadFileSync = fs.readFileSync;
+  const origOpenSync = fs.openSync;
+  const origWriteFileSync = fs.writeFileSync;
+  try {
+    storeA = new WorkbenchDatabase(dirA);
+    storeA.createDocumentWithVersion({ title: '备份 A', contentText: 'A' });
+    const { buffer: backupA } = await createFullBackupBuffer(storeA);
+
+    storeB = new WorkbenchDatabase(dirB);
+    storeB.createDocumentWithVersion({ title: '原库', contentText: 'B' });
+    const settingsPath = path.join(dirB, 'settings.json');
+    fs.writeFileSync(settingsPath, '{}', 'utf8');
+
+    const stagesLeft = () => fs.readdirSync(dirB).filter((n) => n.startsWith('.restore-stage-'));
+    const lockPath = path.join(dirB, '.restore.lock');
+    const runRestore = () =>
+      restoreFullBackupFromBuffer(dirB, backupA, {
+        getLiveStore: () => storeB,
+        beforeSwap: () => storeB!.close(),
+        reopen: () => {
+          storeB = new WorkbenchDatabase(dirB);
+          return storeB;
+        },
+      });
+
+    // 1. EBUSY reading settings.json -> cleans lock & stage, DB stays writable
+    fs.readFileSync = function (p: fs.PathOrFileDescriptor, ...args: unknown[]) {
+      if (String(p) === settingsPath) {
+        throw Object.assign(new Error('EBUSY settings'), { code: 'EBUSY' });
+      }
+      return (origReadFileSync as (...a: unknown[]) => unknown).call(fs, p, ...args);
+    } as typeof fs.readFileSync;
+    await assert.rejects(runRestore(), /EBUSY/);
+    fs.readFileSync = origReadFileSync;
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.deepEqual(stagesLeft(), []);
+    assert.ok(storeB.createDocumentWithVersion({ title: '恢复中止后可写', contentText: 'ok' }).docId);
+
+    // 2. ENOSPC writing lock payload -> creator unlinks 0-byte lock immediately, DB writable & reopenable
+    let capturedFd: number | undefined;
+    fs.openSync = function (p: fs.PathLike, ...args: unknown[]) {
+      const fd = (origOpenSync as (...a: unknown[]) => number).call(fs, p, ...args);
+      if (String(p) === lockPath) capturedFd = fd;
+      return fd;
+    } as typeof fs.openSync;
+    fs.writeFileSync = function (file: fs.PathOrFileDescriptor, ...args: unknown[]) {
+      if (typeof file === 'number' && file === capturedFd) {
+        throw Object.assign(new Error('ENOSPC lock'), { code: 'ENOSPC' });
+      }
+      return (origWriteFileSync as (...a: unknown[]) => void).call(fs, file, ...args);
+    } as typeof fs.writeFileSync;
+    await assert.rejects(runRestore(), /ENOSPC/);
+    fs.openSync = origOpenSync;
+    fs.writeFileSync = origWriteFileSync;
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.deepEqual(stagesLeft(), []);
+    assert.ok(storeB.createDocumentWithVersion({ title: '写锁失败后可写', contentText: 'ok2' }).docId);
+    storeB.close();
+    storeB = new WorkbenchDatabase(dirB);
+    assert.ok(storeB.listDocuments().length >= 3);
+
+    // 3. Two concurrent restores -> one succeeds, one rejects with maintenance lock error, zero stage residue
+    const results = await Promise.allSettled([runRestore(), runRestore()]);
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+    const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    assert.match(rejected.reason.message, /另一个|恢复|维护/);
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.deepEqual(stagesLeft(), []);
+  } finally {
+    fs.readFileSync = origReadFileSync;
+    fs.openSync = origOpenSync;
+    fs.writeFileSync = origWriteFileSync;
+    if (storeA?.db.isOpen) storeA.close();
+    if (storeB?.db.isOpen) storeB.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test('R3 P1 #3: idle second SQLite connection aborts restore cleanly before closing live DB, and succeeds once closed', async () => {
+  const dirA = makeTempDir('moxu-r3p13-a-');
+  const dirB = makeTempDir('moxu-r3p13-b-');
+  let storeA: WorkbenchDatabase | null = null;
+  let storeB: WorkbenchDatabase | null = null;
+  let idleOther: WorkbenchDatabase | null = null;
+  try {
+    storeA = new WorkbenchDatabase(dirA);
+    storeA.createDocumentWithVersion({ title: '备份 A', contentText: 'A' });
+    const { buffer: backupA } = await createFullBackupBuffer(storeA);
+
+    storeB = new WorkbenchDatabase(dirB);
+    const old = storeB.createDocumentWithVersion({ title: '原库文档', contentText: 'original' });
+    idleOther = new WorkbenchDatabase(dirB);
+
+    let swapCalls = 0;
+    await assert.rejects(
+      restoreFullBackupFromBuffer(dirB, backupA, {
+        getLiveStore: () => storeB,
+        beforeSwap: () => {
+          swapCalls++;
+          storeB!.close();
+        },
+        reopen: () => {
+          storeB = new WorkbenchDatabase(dirB);
+          return storeB;
+        },
+      }),
+      /正占用当前资料库/
+    );
+    assert.equal(swapCalls, 0);
+    assert.equal(storeB.db.isOpen, true);
+    assert.equal(storeB.getDocumentWithVersions(old.docId)?.title, '原库文档');
+
+    // Once the idle secondary connection closes, retrying restore succeeds cleanly
+    idleOther.close();
+    const res = await restoreFullBackupFromBuffer(dirB, backupA, {
+      getLiveStore: () => storeB,
+      beforeSwap: () => storeB!.close(),
+      reopen: () => {
+        storeB = new WorkbenchDatabase(dirB);
+        return storeB;
+      },
+    });
+    assert.equal(res.restored, true);
+    assert.equal(storeB.listDocuments()[0].title, '备份 A');
+  } finally {
+    if (idleOther?.db.isOpen) idleOther.close();
+    if (storeA?.db.isOpen) storeA.close();
+    if (storeB?.db.isOpen) storeB.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});

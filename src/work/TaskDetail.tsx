@@ -1,6 +1,6 @@
 import React, {useRef, useState} from 'react';
 import { ArrowRight, Clock3, Download, FileText, Paperclip, Pencil, Plus, Save, Trash2, Workflow } from 'lucide-react';
-import { openSteps } from '../../shared/workflow';
+import { openSteps, stepNext } from '../../shared/workflow';
 import { api } from '../api';
 import { formatBytes } from '../utils';
 import { download, errorText, Model, useTask, when } from './ui';
@@ -65,7 +65,7 @@ export function TaskDetail({remove,embedded}:{remove:()=>void;embedded?:boolean}
             </div>
           </section>
           <div className="wk-next"><h2>{isEn ? 'Hand Off to AI' : '换 AI 接手'} <ArrowRight size={20}/></h2>
-            <p>{active.length>1 ? (isEn ? 'Choose a step to continue.' : '选择要继续的步骤。') : active.length ? (events.find(e=>e.kind==='checkpoint' && e.stepId===active[0].id)?.next || active[0].goal) : t.next || (isEn ? 'Select files and logs to bundle for the next AI.' : '选好要带走的资料和记录，补充下一步任务。')}</p>
+            <p>{active.length>1 ? (isEn ? 'Choose a step to continue.' : '选择要继续的步骤。') : active.length ? (stepNext(t, active[0]) || (isEn ? 'Select files and logs to bundle for the next AI.' : '选好要带走的资料和记录，补充下一步任务。')) : t.next || (isEn ? 'Select files and logs to bundle for the next AI.' : '选好要带走的资料和记录，补充下一步任务。')}</p>
             {active.length > 1 ? <div className="wk-actions">{active.map(step =>
               <button key={step.id} className="btn-outline" onClick={()=>dialog({type:'hand',step})}>{step.name} <ArrowRight size={14}/></button>
             )}</div> : <button className="btn-solid wk-primary" onClick={()=>dialog({type:'hand',step:active[0]})}>{isEn ? 'Prepare Handoff' : '准备接力'} <ArrowRight size={16}/></button>}

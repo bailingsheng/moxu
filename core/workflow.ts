@@ -338,7 +338,7 @@ export async function changeWork(store: WorkbenchDatabase, req: WorkRequest, fil
         const next = a.next === undefined ? undefined : field(a.next);
         if (next !== undefined && !a.stepId) t.next = next;
         const model = field(a.model,80,true);
-        add({ kind:a.kind, text:field(a.text,1000000,true), model, ...(next ? {next} : {}), ...(a.stepId ? {stepId:field(a.stepId,80)} : {}) });
+        add({ kind:a.kind, text:field(a.text,1000000,true), model, ...(next !== undefined ? {next} : {}), ...(a.stepId ? {stepId:field(a.stepId,80)} : {}) });
         if (!a.keepModel && model !== '我' && a.kind !== 'handoff') t.model = model;
         break;
       }

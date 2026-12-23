@@ -5,7 +5,11 @@ import crypto from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { DatabaseSync } from 'node:sqlite';
 import JSZip from 'jszip';
-import type { WorkbenchDatabase } from './database.js';
+import {
+  inspectRestoreLock,
+  type RestoreLockPayload,
+  type WorkbenchDatabase,
+} from './database.js';
 import { sha256 } from './parser.js';
 import type { BackupManifest, RestoreResult } from '../shared/types.js';
 
@@ -70,41 +74,52 @@ function collectCounts(db: DatabaseSync): BackupManifest['counts'] {
 }
 
 /**
- * Computes a lightweight fingerprint of all mutable user data inside SQLite so restore can
- * detect any concurrent write committed by an external connection between snapshot & swap.
+ * Computes a strict fingerprint of all mutable user data inside SQLite + settings.json so restore
+ * detects any concurrent write committed by the same or an external connection between snapshot & swap.
+ * Never swallows SQL errors on existing tables (any query error aborts restore safely).
  */
 function computeDbStateFingerprint(db: DatabaseSync, settingsPath?: string): string {
+  const existingTables = new Set<string>(
+    (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(
+      (r) => r.name
+    )
+  );
   const scalar = (sql: string): string => {
-    try {
-      const row = db.prepare(sql).get() as Record<string, unknown> | undefined;
-      if (!row) return '';
-      return Object.values(row)
-        .map((v) => String(v ?? ''))
-        .join(':');
-    } catch {
-      return '';
-    }
+    const row = db.prepare(sql).get() as Record<string, unknown> | undefined;
+    if (!row) return '';
+    return Object.values(row)
+      .map((v) => String(v ?? ''))
+      .join(':');
   };
+  const tableScalar = (table: string, sql: string): string =>
+    existingTables.has(table) ? scalar(sql) : '-';
+
   let settingsHash = '';
   if (settingsPath && fs.existsSync(settingsPath)) {
-    try {
-      settingsHash = sha256(fs.readFileSync(settingsPath));
-    } catch {
-      settingsHash = 'unreadable';
-    }
+    settingsHash = sha256(fs.readFileSync(settingsPath));
   }
   return [
     scalar('PRAGMA data_version'),
-    scalar('SELECT COUNT(*), COALESCE(MAX(updated_at), ""), COALESCE(MAX(deleted_at), "") FROM documents'),
-    scalar('SELECT COUNT(*), COALESCE(MAX(created_at), ""), COALESCE(MAX(deleted_at), ""), COALESCE(SUM(pdf_size), 0) FROM versions'),
-    scalar('SELECT COUNT(*), COALESCE(MAX(updated_at), "") FROM projects'),
-    scalar('SELECT COUNT(*), COALESCE(MAX(updated_at), "") FROM collections'),
-    scalar('SELECT COUNT(*) FROM collection_documents'),
-    scalar('SELECT COUNT(*) FROM project_documents'),
-    scalar('SELECT COUNT(*), COALESCE(MAX(updated), ""), COALESCE(SUM(rev), 0) FROM work_tasks'),
-    scalar('SELECT COUNT(*) FROM work_sources'),
-    scalar('SELECT COUNT(*) FROM work_templates'),
-    scalar('SELECT COUNT(*), COALESCE(MAX(last_event_at), "") FROM watched_folders'),
+    tableScalar('meta', "SELECT COALESCE(value, '0') FROM meta WHERE key = 'write_seq'"),
+    tableScalar(
+      'documents',
+      "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), COALESCE(MAX(deleted_at), '') FROM documents"
+    ),
+    tableScalar(
+      'versions',
+      "SELECT COUNT(*), COALESCE(MAX(created_at), ''), COALESCE(MAX(deleted_at), ''), COALESCE(SUM(pdf_size), 0) FROM versions"
+    ),
+    tableScalar('projects', "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM projects"),
+    tableScalar('collections', "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM collections"),
+    tableScalar('collection_documents', 'SELECT COUNT(*) FROM collection_documents'),
+    tableScalar('project_documents', 'SELECT COUNT(*) FROM project_documents'),
+    tableScalar(
+      'work_tasks',
+      "SELECT COUNT(*), COALESCE(MAX(updated), ''), COALESCE(SUM(rev), 0) FROM work_tasks"
+    ),
+    tableScalar('work_sources', 'SELECT COUNT(*) FROM work_sources'),
+    tableScalar('work_templates', 'SELECT COUNT(*) FROM work_templates'),
+    tableScalar('watched_folders', "SELECT COUNT(*), COALESCE(MAX(last_event_at), '') FROM watched_folders"),
     settingsHash,
   ].join('|');
 }
@@ -204,22 +219,39 @@ function verifyBlobFileHash(filePath: string, expectedHash: string): boolean {
 interface RestoreLockHandle {
   path: string;
   token: string;
+  assertHeld: () => void;
   setPhase: (phase: 'packaging' | 'swapping' | 'reopening') => void;
   release: () => void;
 }
 
 function acquireRestoreLock(dataDir: string): RestoreLockHandle {
-  const lockPath = path.join(dataDir, '.restore.lock');
+  const resolvedDir = path.resolve(dataDir);
+  const lockPath = path.join(resolvedDir, '.restore.lock');
   const token = crypto.randomBytes(8).toString('hex');
-  const writePayload = (phase: 'packaging' | 'swapping' | 'reopening') =>
-    JSON.stringify({ pid: process.pid, token, phase, startedAt: Date.now() });
+  const startedAt = Date.now();
+  const buildPayload = (phase: 'packaging' | 'swapping' | 'reopening'): string =>
+    JSON.stringify({ pid: process.pid, token, phase, startedAt, updatedAt: Date.now() } satisfies RestoreLockPayload);
 
   const tryCreate = () => {
     const fd = fs.openSync(lockPath, 'wx');
+    let written = false;
     try {
-      fs.writeFileSync(fd, writePayload('packaging'), 'utf8');
+      fs.writeFileSync(fd, buildPayload('packaging'), 'utf8');
+      written = true;
     } finally {
-      fs.closeSync(fd);
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+      if (!written) {
+        // Creator cleans up its own incomplete 0-byte lock file immediately on write failure (e.g. ENOSPC)
+        try {
+          fs.rmSync(lockPath, { force: true });
+        } catch {
+          // ignore
+        }
+      }
     }
   };
 
@@ -228,24 +260,8 @@ function acquireRestoreLock(dataDir: string): RestoreLockHandle {
   } catch (err) {
     const code = (err as { code?: string })?.code;
     if (code !== 'EEXIST') throw err;
-    // Check whether existing lock is stale
-    let stale = false;
-    try {
-      const existing = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { pid?: number; startedAt?: number };
-      const ageMs = typeof existing.startedAt === 'number' ? Date.now() - existing.startedAt : 0;
-      if (ageMs > 10 * 60 * 1000) {
-        stale = true;
-      } else if (typeof existing.pid === 'number' && existing.pid > 0 && existing.pid !== process.pid) {
-        try {
-          process.kill(existing.pid, 0);
-        } catch (killErr) {
-          if ((killErr as { code?: string })?.code === 'ESRCH') stale = true;
-        }
-      }
-    } catch {
-      stale = true;
-    }
-    if (!stale) {
+    const inspection = inspectRestoreLock(resolvedDir);
+    if (inspection.state !== 'stale') {
       throw new Error('另一个进程或窗口正在执行备份恢复，请稍后再试');
     }
     try {
@@ -253,34 +269,103 @@ function acquireRestoreLock(dataDir: string): RestoreLockHandle {
     } catch {
       // ignore
     }
-    tryCreate();
+    try {
+      tryCreate();
+    } catch (retryErr) {
+      if ((retryErr as { code?: string })?.code === 'EEXIST') {
+        throw new Error('另一个进程或窗口正在执行备份恢复，请稍后再试');
+      }
+      throw retryErr;
+    }
   }
+
+  const assertHeld = () => {
+    let parsed: Partial<RestoreLockPayload> | null = null;
+    try {
+      parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as Partial<RestoreLockPayload>;
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || parsed.pid !== process.pid || parsed.token !== token) {
+      throw new Error('恢复维护锁已失效或被其他进程接管，已中止恢复');
+    }
+  };
 
   return {
     path: lockPath,
     token,
+    assertHeld,
     setPhase: (phase) => {
-      try {
-        writeFileAtomically(lockPath, Buffer.from(writePayload(phase), 'utf8'));
-      } catch {
-        // best-effort phase update
-      }
+      assertHeld();
+      writeFileAtomically(lockPath, Buffer.from(buildPayload(phase), 'utf8'));
     },
     release: () => {
       try {
-        if (fs.existsSync(lockPath)) {
-          const raw = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { token?: string };
-          if (raw.token === token) fs.rmSync(lockPath, { force: true });
+        if (!fs.existsSync(lockPath)) return;
+        const raw = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as Partial<RestoreLockPayload>;
+        if (raw.pid === process.pid && raw.token === token) {
+          fs.rmSync(lockPath, { force: true });
         }
       } catch {
-        try {
-          fs.rmSync(lockPath, { force: true });
-        } catch {
-          // ignore
-        }
+        // Never blindly delete a lock whose ownership cannot be verified
       }
     },
   };
+}
+
+/**
+ * Verifies that no other SQLite connection (even an idle reader/MCP/Web process on Windows)
+ * holds the database open by attempting to exit WAL mode with busy_timeout = 0.
+ * Leaves liveStore open and untouched in WAL mode if another connection is detected.
+ */
+function assertExclusiveDbAccess(db: DatabaseSync): void {
+  const prevBusyRow = db.prepare('PRAGMA busy_timeout').get() as { timeout?: number } | undefined;
+  const prevBusy = typeof prevBusyRow?.timeout === 'number' ? prevBusyRow.timeout : 5000;
+  try {
+    db.exec('PRAGMA busy_timeout = 0;');
+    const res = db.prepare('PRAGMA journal_mode = DELETE').get() as { journal_mode?: string } | undefined;
+    if (String(res?.journal_mode || '').toLowerCase() !== 'delete') {
+      throw new Error('database is locked');
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/locked|busy/i.test(msg)) {
+      throw new Error(
+        '恢复已中止：检测到其他进程或窗口（如 MCP 服务、Web 服务或另一连接）正占用当前资料库。请先关闭占用端后重试（当前资料库未受影响）。'
+      );
+    }
+    throw err;
+  } finally {
+    try {
+      db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(prevBusy))};`);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Non-destructive Windows file-lock probe after closing our own DB handle, guarding against
+ * another process opening workbench.db in the microsecond window after `beforeSwap()`.
+ */
+function probeDbFilesExclusive(dbPath: string): void {
+  const targets = [dbPath, `${dbPath}-wal`, `${dbPath}-shm`];
+  for (const file of targets) {
+    if (!fs.existsSync(file)) continue;
+    const probe = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.probe`;
+    try {
+      fs.renameSync(file, probe);
+      fs.renameSync(probe, file);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+        throw new Error(
+          '恢复已中止：资料库文件正被其他进程或连接占用，请关闭占用端后重试（当前资料库未受影响）。'
+        );
+      }
+      throw err;
+    }
+  }
 }
 
 /**
@@ -603,24 +688,28 @@ export async function restoreFullBackupFromBuffer(
   const resolvedDir = path.resolve(dataDir);
   fs.mkdirSync(resolvedDir, { recursive: true });
 
-  // Phase 1: Strictly verify incoming archive BEFORE locking or touching live DB
-  const incoming = await stageAndVerifyBackupZip(resolvedDir, zipBuffer);
-
-  // Phase 2: Enter exclusive maintenance mode BEFORE snapshotting live DB
-  const lock = acquireRestoreLock(resolvedDir);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const safetyRoot = path.join(resolvedDir, '.pre-restore-backups');
   const safetyZipPath = path.join(safetyRoot, `pre-restore-${stamp}.moxu-backup.zip`);
   const liveSettingsPath = path.join(resolvedDir, 'settings.json');
-  const prevSettingsBytes = fs.existsSync(liveSettingsPath) ? fs.readFileSync(liveSettingsPath) : null;
   const liveDbPath = path.join(resolvedDir, 'workbench.db');
   const liveWalPath = `${liveDbPath}-wal`;
   const liveShmPath = `${liveDbPath}-shm`;
+
+  let lock: RestoreLockHandle | null = null;
+  let incoming: VerifiedStage | null = null;
   let rollbackDir: string | null = null;
   let keepRollbackDirForRescue = false;
   let createdSafetyPath: string | undefined;
 
   try {
+    // Phase 1: Acquire exclusive maintenance lock FIRST so concurrent restores fail fast without leaking stages
+    lock = acquireRestoreLock(resolvedDir);
+
+    // Phase 2: Strictly verify incoming archive purely from its own contents
+    incoming = await stageAndVerifyBackupZip(resolvedDir, zipBuffer);
+
+    const prevSettingsBytes = fs.existsSync(liveSettingsPath) ? fs.readFileSync(liveSettingsPath) : null;
     const liveStore = hooks.getLiveStore?.() ?? null;
     let preSnapshotFingerprint: string | null = null;
 
@@ -652,7 +741,8 @@ export async function restoreFullBackupFromBuffer(
       }
       createdSafetyPath = safetyZipPath;
 
-      // Belt-and-suspenders check: abort cleanly if ANY external writer bypassed the lock during packaging
+      lock.assertHeld();
+      // Belt-and-suspenders check: abort cleanly if ANY writer (same or external connection) mutated DB/settings during packaging
       if (liveStore.db.isOpen) {
         const postSnapshotFingerprint = computeDbStateFingerprint(liveStore.db, liveSettingsPath);
         if (postSnapshotFingerprint !== preSnapshotFingerprint) {
@@ -665,9 +755,28 @@ export async function restoreFullBackupFromBuffer(
     rollbackDir = path.join(resolvedDir, `.restore-rollback-${crypto.randomBytes(6).toString('hex')}`);
     fs.mkdirSync(rollbackDir, { recursive: true });
 
+    // Pre-flight exclusive check while liveStore is STILL open: detects idle MCP/Web/secondary SQLite connections
+    // on Windows BEFORE calling beforeSwap(), leaving liveStore online and untouched if occupied.
+    let exitedWal = false;
+    if (liveStore && liveStore.db.isOpen) {
+      assertExclusiveDbAccess(liveStore.db);
+      exitedWal = true;
+    }
+
     // Phase 3: Close live DB & watchers cleanly — from this point on, EVERY error guarantees reopen()!
-    lock.setPhase('swapping');
-    hooks.beforeSwap();
+    try {
+      lock.setPhase('swapping');
+      hooks.beforeSwap();
+    } catch (beforeSwapErr) {
+      if (exitedWal && liveStore && liveStore.db.isOpen) {
+        try {
+          liveStore.db.exec('PRAGMA journal_mode = WAL;');
+        } catch {
+          // ignore
+        }
+      }
+      throw beforeSwapErr;
+    }
 
     try {
       if (fs.existsSync(liveDbPath)) fs.copyFileSync(liveDbPath, path.join(rollbackDir, 'workbench.db'));
@@ -676,12 +785,17 @@ export async function restoreFullBackupFromBuffer(
       if (prevSettingsBytes !== null) {
         fs.writeFileSync(path.join(rollbackDir, 'settings.json'), prevSettingsBytes);
       }
+      // Second-line exclusivity probe after closing our own handle, before modifying a single byte of live DB
+      probeDbFilesExclusive(liveDbPath);
     } catch (snapErr) {
-      lock.setPhase('reopening');
       try {
+        lock.setPhase('reopening');
         hooks.reopen();
       } catch {
         keepRollbackDirForRescue = true;
+      }
+      if (snapErr instanceof Error && snapErr.message.startsWith('恢复已中止：')) {
+        throw snapErr;
       }
       throw new Error(
         `准备回滚副本失败，已保持原资料库不变：${snapErr instanceof Error ? snapErr.message : String(snapErr)}`
@@ -689,7 +803,10 @@ export async function restoreFullBackupFromBuffer(
     }
 
     // Phase 4: Swap live DB, heal/install verified blobs, update settings, and reopen
+    let touchedLiveDb = false;
+    let touchedSettings = false;
     try {
+      touchedLiveDb = true;
       if (fs.existsSync(liveWalPath)) fs.rmSync(liveWalPath, { force: true });
       if (fs.existsSync(liveShmPath)) fs.rmSync(liveShmPath, { force: true });
       copyFileAtomically(incoming.stageDbPath, liveDbPath);
@@ -705,6 +822,7 @@ export async function restoreFullBackupFromBuffer(
       }
 
       if (incoming.settingsBytes !== null) {
+        touchedSettings = true;
         writeFileAtomically(liveSettingsPath, incoming.settingsBytes);
       }
 
@@ -718,22 +836,26 @@ export async function restoreFullBackupFromBuffer(
         safetyBackupDir: createdSafetyPath || safetyRoot,
       };
     } catch (swapErr) {
-      // Automatic rollback of DB + settings + reopen so original library & preferences stay intact
+      // Automatic rollback of mutated DB/settings + guaranteed reopen so original library & preferences stay online
       let rollbackOk = false;
       try {
-        if (fs.existsSync(liveWalPath)) fs.rmSync(liveWalPath, { force: true });
-        if (fs.existsSync(liveShmPath)) fs.rmSync(liveShmPath, { force: true });
-        const safeDb = path.join(rollbackDir, 'workbench.db');
-        if (fs.existsSync(safeDb)) copyFileAtomically(safeDb, liveDbPath);
-        const safeWal = path.join(rollbackDir, 'workbench.db-wal');
-        if (fs.existsSync(safeWal)) copyFileAtomically(safeWal, liveWalPath);
-        const safeShm = path.join(rollbackDir, 'workbench.db-shm');
-        if (fs.existsSync(safeShm)) copyFileAtomically(safeShm, liveShmPath);
+        if (touchedLiveDb) {
+          if (fs.existsSync(liveWalPath)) fs.rmSync(liveWalPath, { force: true });
+          if (fs.existsSync(liveShmPath)) fs.rmSync(liveShmPath, { force: true });
+          const safeDb = path.join(rollbackDir, 'workbench.db');
+          if (fs.existsSync(safeDb)) copyFileAtomically(safeDb, liveDbPath);
+          const safeWal = path.join(rollbackDir, 'workbench.db-wal');
+          if (fs.existsSync(safeWal)) copyFileAtomically(safeWal, liveWalPath);
+          const safeShm = path.join(rollbackDir, 'workbench.db-shm');
+          if (fs.existsSync(safeShm)) copyFileAtomically(safeShm, liveShmPath);
+        }
 
-        if (prevSettingsBytes !== null) {
-          writeFileAtomically(liveSettingsPath, prevSettingsBytes);
-        } else if (fs.existsSync(liveSettingsPath)) {
-          fs.rmSync(liveSettingsPath, { force: true });
+        if (touchedSettings) {
+          if (prevSettingsBytes !== null) {
+            writeFileAtomically(liveSettingsPath, prevSettingsBytes);
+          } else if (fs.existsSync(liveSettingsPath)) {
+            fs.rmSync(liveSettingsPath, { force: true });
+          }
         }
         lock.setPhase('reopening');
         hooks.reopen();
@@ -756,8 +878,10 @@ export async function restoreFullBackupFromBuffer(
       );
     }
   } finally {
-    lock.release();
-    fs.rmSync(incoming.stageDir, { recursive: true, force: true });
+    lock?.release();
+    if (incoming) {
+      fs.rmSync(incoming.stageDir, { recursive: true, force: true });
+    }
     if (rollbackDir && !keepRollbackDirForRescue) {
       fs.rmSync(rollbackDir, { recursive: true, force: true });
     }

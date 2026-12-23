@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Download, ShieldCheck } from 'lucide-react';
-import { branches, handoffText, inputVersion, lastCheckpoint, type Step } from '../../shared/workflow';
+import { branches, handoffText, inputVersion, lastCheckpoint, stepNext, type Step } from '../../shared/workflow';
 import { api } from '../api';
 import { download, errorText, Field, Modal, useTask, when } from './ui';
 
@@ -15,8 +15,7 @@ export function Handoff({step:s}:{step?:Step}) {
   const isEn = locale === 'en';
   const prev = branches(t,s);
   const checkpoint = lastCheckpoint(t,s);
-  const resume = checkpoint?.stepId && checkpoint.stepId===s?.id ? checkpoint.next : '';
-  const [next,setNext] = useState(resume || s?.goal || t.next || '');
+  const [next,setNext] = useState(() => stepNext(t, s));
   const [target,setTarget] = useState(s?.model || '');
   const [mode,setMode] = useState('标准');
   const [goal,incGoal] = useState(true);

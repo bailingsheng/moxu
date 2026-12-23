@@ -47,14 +47,18 @@ export const errorText = (err: unknown, locale: AppLocale = 'zh-CN') => {
   }
   return raw;
 };
-export function Modal({title, ok, close, submit, children, extra, wide, disabled, closeOnSuccess=true, locale='zh-CN'}: {
+export function Modal({title, ok, close, submit, children, extra, wide, disabled, closeOnSuccess=true, locale='zh-CN', errorResetKey}: {
   title:string; ok:string; close:()=>void; submit:()=>Promise<void>; children:React.ReactNode;
   extra?:React.ReactNode; wide?:boolean; disabled?:boolean; closeOnSuccess?:boolean; locale?:AppLocale;
+  errorResetKey?: number;
 }) {
   const isEn = locale === 'en';
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (errorResetKey !== undefined) setError('');
+  }, [errorResetKey]);
   useEffect(() => {
     const key = (e:KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) { e.preventDefault(); close(); }
