@@ -266,6 +266,8 @@ select {
   position: relative;
   z-index: 1;
   height: 28px;
+  padding: 0 6px;
+  white-space: nowrap;
   border: none;
   background: transparent;
   color: var(--text-secondary);

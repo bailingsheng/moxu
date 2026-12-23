@@ -108,7 +108,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
 
     const groups: { label: string; items: DocumentSummary[] }[] = [];
     if (pinned.length > 0) {
-      groups.push({ label: '置顶', items: pinned });
+      groups.push({ label: isEn ? 'Pinned' : '置顶', items: pinned });
     }
 
     for (const doc of regular) {
@@ -226,7 +226,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
               className="inline-search"
               value={searchText}
               onChange={(e) => onSearchTextChange(e.target.value)}
-              placeholder={collection ? (isEn ? 'Search collection' : '在资料集中搜索') : (isEn ? 'Search docs or content' : '搜索文档或内容')}
+              placeholder={collection ? (isEn ? 'Filter collection' : '在资料集中搜索') : (isEn ? 'Search docs…' : '搜索文档或内容')}
             />
             {searchText ? (
               <button
@@ -306,9 +306,11 @@ export const ListColumn: React.FC<ListColumnProps> = ({
 
       {!collection && !recent && sampleCount > 0 && (
         <div className="sample-banner">
-          <span className="sample-banner-text">含 {sampleCount} 份示例文档</span>
+          <span className="sample-banner-text">
+            {isEn ? `${sampleCount} sample docs` : `含 ${sampleCount} 份示例文档`}
+          </span>
           <button className="sample-banner-btn" onClick={onClearSamples}>
-            一键清空
+            {isEn ? 'Clear' : '一键清空'}
           </button>
         </div>
       )}

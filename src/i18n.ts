@@ -31,7 +31,7 @@ const dict = {
   },
   en: {
     brand: 'Moxu',
-    captureBtn: 'Capture Document',
+    captureBtn: 'Capture',
     globalSearch: 'Quick Search',
     views: 'Views',
     allDocs: 'All',

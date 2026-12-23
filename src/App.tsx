@@ -851,7 +851,17 @@ export function App() {
           go={(mode,id='') => navigate(mode,id)}
           openDoc={(id,ver) => navigate('all','',id,ver)}/>
       </React.Suspense> : project ? <ProjectOverview key={project.id} project={project}
-        draft={() => { setWorkSeed({projectId:project.id, preferFlow: false}); navigate('drafts','new'); }}
+        locale={locale}
+        showWorkflow={showWorkflow}
+        tasks={work.tasks}
+        onNewTask={() => {
+          setWorkSeed({ projectId: project.id, preferFlow: workspaceMode === 'collab' });
+          navigate(workspaceMode === 'collab' ? 'workflows' : 'drafts', 'new');
+        }}
+        onOpenTask={(t) => {
+          const targetView: CollabView = t.finished ? 'done' : t.started || t.docId ? 'workflows' : t.phase === '等待接力' ? 'waiting' : 'drafts';
+          navigate(targetView, t.id);
+        }}
         openDoc={(id,ver) => navigate('all','',id,ver)}
         expand={sidebarHidden ? () => setSidebarHidden(false) : undefined} /> : <>
       <ListColumn
@@ -979,7 +989,7 @@ export function App() {
                   title="查看单文档演进脉络图（横向版本 × 纵向 AI 泳道）"
                 >
                   <GitFork size={13} />
-                  <span>{graphMode ? '返回阅读' : '脉络图'}</span>
+                  <span>{graphMode ? t(locale, 'exitDiff') : locale === 'en' ? 'Graph' : '脉络图'}</span>
                 </button>
 
                 {!showVersionRail && !graphMode && !focused && (
@@ -1103,6 +1113,7 @@ export function App() {
               ) : (
                 <PreviewPane
                   key={activeVersion.id}
+                  locale={locale}
                   focused={focused}
                   onToggleFocus={() => setFocusMode((prev) => !prev)}
                   version={activeVersion}
@@ -1163,6 +1174,7 @@ export function App() {
               {!graphMode && (
                 <div className="rail-slot" inert={!showVersionRail} data-open={showVersionRail}>
                   <VersionRail
+                    locale={locale}
                     versions={activeDoc.versions}
                     versionLocked={Boolean(activeDoc.version_locked)}
                     onCollapse={() => setRailOverride(false)}

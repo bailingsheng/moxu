@@ -171,7 +171,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className={`mode-switcher-btn ${effectiveMode === 'docs' ? 'active' : ''}`}
               onClick={() => onSwitchMode('docs')}
             >
-              {isEn ? 'Documents' : '文档'}
+              {isEn ? 'Docs' : '文档'}
             </button>
             <button
               type="button"
@@ -180,7 +180,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className={`mode-switcher-btn ${effectiveMode === 'collab' ? 'active' : ''}`}
               onClick={() => onSwitchMode('collab')}
             >
-              <span>{isEn ? 'AI Collab' : 'AI 协作'}</span>
+              <span>{isEn ? 'Collab' : 'AI 协作'}</span>
               {waitingCount > 0 && effectiveMode === 'docs' && (
                 <span className="mode-badge" title={isEn ? `${waitingCount} waiting handoff` : `${waitingCount} 项等待接力`}>
                   {waitingCount}

@@ -1,7 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { List, ChevronUp } from 'lucide-react';
 
+import type { AppLocale } from '../types';
+
 interface Props {
+  locale?: AppLocale;
   viewport: React.RefObject<HTMLDivElement | null>;
   ext: string;
   raw: boolean;
@@ -9,14 +12,19 @@ interface Props {
   html: string;
 }
 
-export function ReadingFooter({ viewport, ext, raw, text, html }: Props) {
+export function ReadingFooter({ locale = 'zh-CN', viewport, ext, raw, text, html }: Props) {
+  const isEn = locale === 'en';
   const [open, setOpen] = useState(false);
   const [headings, setHeadings] = useState<{ label: string; level: number; index: number }[]>([]);
   const [characters, setCharacters] = useState(0);
   const menu = useRef<HTMLDivElement>(null);
   const sheets = !raw && Boolean(html) && ext === '.xlsx';
   const slides = !raw && Boolean(html) && ext === '.pptx';
-  const label = sheets ? '工作表' : slides ? '幻灯片' : '目录';
+  const label = sheets
+    ? isEn ? 'Sheets' : '工作表'
+    : slides
+      ? isEn ? 'Slides' : '幻灯片'
+      : isEn ? 'Outline' : '目录';
   const selector = sheets ? '.moxu-sheet-title' : slides ? '.moxu-slide-card' : 'h1,h2,h3';
 
   useLayoutEffect(() => {
@@ -68,7 +76,7 @@ export function ReadingFooter({ viewport, ext, raw, text, html }: Props) {
     <footer className="reading-footer">
       <div className="popover-wrap" ref={menu}>
         <button className="btn-ghost" disabled={!headings.length} aria-expanded={open}
-          title={headings.length ? '跳转到章节' : '未识别到标题'} onClick={() => setOpen(!open)}>
+          title={headings.length ? (isEn ? 'Jump to section' : '跳转到章节') : (isEn ? 'No headings detected' : '未识别到标题')} onClick={() => setOpen(!open)}>
           <List size={15} />{label}{open && <ChevronUp size={12} />}
         </button>
         {open && (
@@ -81,8 +89,12 @@ export function ReadingFooter({ viewport, ext, raw, text, html }: Props) {
           </nav>
         )}
       </div>
-      <span title={sheets || slides ? '已解析的内容' : '正文字符数（不含空白）'}>
-        {sheets ? `${headings.length} 张工作表` : slides ? `${headings.length} 张幻灯片` : `${characters.toLocaleString('zh-CN')} 字`}
+      <span title={sheets || slides ? (isEn ? 'Parsed items' : '已解析的内容') : (isEn ? 'Character count (excl. spaces)' : '正文字符数（不含空白）')}>
+        {sheets
+          ? isEn ? `${headings.length} sheets` : `${headings.length} 张工作表`
+          : slides
+            ? isEn ? `${headings.length} slides` : `${headings.length} 张幻灯片`
+            : isEn ? `${characters.toLocaleString('en-US')} chars` : `${characters.toLocaleString('zh-CN')} 字`}
       </span>
     </footer>
   );

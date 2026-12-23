@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Download, X, Save, ExternalLink, ChevronDown, ChevronUp, Minus, Plus } from 'lucide-react';
 import { PreviewToolbar } from './PreviewToolbar';
 import { ReadingFooter } from './ReadingFooter';
-import type { SendNameTemplate, VersionItem } from '../types';
+import type { AppLocale, SendNameTemplate, VersionItem } from '../types';
 import { api, getRawVersionUrl, getVersionPdfUrl, isElectronApp } from '../api';
 import { renderMarkdownWithMath, renderRichHtmlWithMath } from '../mathRender';
 import {
@@ -15,6 +15,7 @@ import {
 } from '../utils';
 
 export interface PreviewPaneProps {
+  locale?: AppLocale;
   focused: boolean;
   onToggleFocus: () => void;
   version: VersionItem;
@@ -373,7 +374,7 @@ export function PreviewPane(props: PreviewPaneProps) {
         </div>
       </div>
       {readingText && (
-        <ReadingFooter viewport={viewport} ext={extLower} raw={rawMode} text={version.content_text} html={renderedHtml} />
+        <ReadingFooter locale={props.locale} viewport={viewport} ext={extLower} raw={rawMode} text={version.content_text} html={renderedHtml} />
       )}
       {isImg && !readingPdf && (
         <footer className="reading-footer">

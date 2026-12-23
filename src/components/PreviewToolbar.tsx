@@ -9,7 +9,7 @@ import { RenameSendPopover } from './RenameSendPopover';
 import type { PreviewPaneProps } from './PreviewPane';
 
 type ToolbarProps = Pick<PreviewPaneProps,
-  'version' | 'parentVersion' | 'showVersionLabel' | 'locked' | 'docTitle' | 'previewFormat' | 'onChangePreviewFormat' | 'onToast' |
+  'locale' | 'version' | 'parentVersion' | 'showVersionLabel' | 'locked' | 'docTitle' | 'previewFormat' | 'onChangePreviewFormat' | 'onToast' |
   'focused' | 'onToggleFocus' | 'sendTemplates' | 'onUpdateSendTemplates' |
   'onDragOutVersion' | 'onDragOutVersionPdf' | 'onVersionPdfChanged' | 'onDeleteVersion' | 'onBranchFrom'
 > & {
@@ -25,11 +25,12 @@ type ToolbarProps = Pick<PreviewPaneProps,
 type Menu = 'send' | 'more' | 'rename';
 
 export function PreviewToolbar({
-  version, parentVersion, showVersionLabel, locked, docTitle, previewFormat, onChangePreviewFormat, onToast, focused, onToggleFocus,
+  locale = 'zh-CN', version, parentVersion, showVersionLabel, locked, docTitle, previewFormat, onChangePreviewFormat, onToast, focused, onToggleFocus,
   sendTemplates = [], onUpdateSendTemplates, onDragOutVersion, onDragOutVersionPdf,
   onVersionPdfChanged, onDeleteVersion, onBranchFrom, renderedHtml, rawMode, editing,
   onToggleRaw, onEditText, onEditMeta, onTrack,
 }: ToolbarProps) {
+  const isEn = locale === 'en';
   const desktop = isElectronApp();
   const ext = version.file_ext?.toLowerCase() || '.md';
   const nativePdf = isPdfExt(ext);
@@ -37,10 +38,17 @@ export function PreviewToolbar({
   const attached = hasPdf && previewFormat === 'pdf';
   const pdf = nativePdf || attached;
   const name = version.file_name || docTitle;
-  const versionInfo = [version.version_label, parentVersion && `源自 ${parentVersion.version_label}`,
-    version.ai_model, locked && '已锁定'].filter(Boolean).join(' · ');
-  const openLabel = pdf ? '打开打印' : ['.docx', '.doc'].includes(ext) ? '用 Word 打开'
-    : ['.xlsx', '.xls'].includes(ext) ? '用表格打开' : ['.pptx', '.ppt'].includes(ext) ? '用演示打开' : '直接打开';
+  const versionInfo = [version.version_label, parentVersion && `${isEn ? 'from ' : '源自 '}${parentVersion.version_label}`,
+    version.ai_model, locked && (isEn ? 'Locked' : '已锁定')].filter(Boolean).join(' · ');
+  const openLabel = pdf
+    ? (isEn ? 'Print / Open' : '打开打印')
+    : ['.docx', '.doc'].includes(ext)
+      ? (isEn ? 'Open in Word' : '用 Word 打开')
+      : ['.xlsx', '.xls'].includes(ext)
+        ? (isEn ? 'Open Sheet' : '用表格打开')
+        : ['.pptx', '.ppt'].includes(ext)
+          ? (isEn ? 'Open Slides' : '用演示打开')
+          : (isEn ? 'Open' : '直接打开');
   const canEdit = !isImageExt(ext) && !nativePdf && !isDocxExt(ext) && !version.is_binary;
   const [menu, setMenu] = useState<Menu | null>(null);
   const [copied, setCopied] = useState(false);
@@ -138,7 +146,7 @@ export function PreviewToolbar({
           onDragStart={(e) => drag(e, false)}
           onClick={() => onChangePreviewFormat?.('source')}
           title={`${name} · ${versionInfo} · ${formatBytes(version.file_size)}${desktop ? ' · 按住拖出' : ''}`}>
-          {hasPdf ? '原文件' : ext.slice(1).toUpperCase()}
+          {hasPdf ? (isEn ? 'Source' : '原文件') : ext.slice(1).toUpperCase()}
         </button>
         {hasPdf && (
           <button className={`format-switch-btn ${attached ? 'active' : ''}`}
@@ -150,11 +158,11 @@ export function PreviewToolbar({
       </div>
       {showVersionLabel && (
         <span className="preview-version" title={versionInfo}>
-          {version.version_label}{locked && ' · 已锁定'}
+          {version.version_label}{locked && (isEn ? ' · Locked' : ' · 已锁定')}
         </span>
       )}
       <div ref={tools} className="version-meta-right">
-        <button className="btn-icon focus-button" title={focused ? '退出专注阅读 (Esc)' : '专注阅读'}
+        <button className="btn-icon focus-button" title={focused ? (isEn ? 'Exit focus mode (Esc)' : '退出专注阅读 (Esc)') : (isEn ? 'Focus reading' : '专注阅读')}
           aria-pressed={focused} onClick={() => { setMenu(null); onToggleFocus(); }}>
           {focused ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
         </button>
@@ -165,27 +173,29 @@ export function PreviewToolbar({
         )}
         <div className="popover-wrap split-copy">
           <button className="btn-outline split-primary" draggable={desktop} onDragStart={(e) => drag(e, attached)}
-            title={desktop ? '复制当前文件，也可直接拖出' : '下载当前文件'}
+            title={desktop ? (isEn ? 'Copy file or drag out' : '复制当前文件，也可直接拖出') : (isEn ? 'Download file' : '下载当前文件')}
             onClick={() => run(desktop ? copy : save)}>
             {generating ? <LoaderCircle className="generating" size={14} /> : copied ? <Check className="copy-ok" size={15} /> :
               desktop ? <Files size={14} /> : <Download size={14} />}
-            {desktop ? (copied ? '已复制' : pdf ? '复制 PDF' : '复制文件') : pdf ? '下载 PDF' : '下载文件'}
+            {desktop
+              ? (copied ? (isEn ? 'Copied' : '已复制') : pdf ? (isEn ? 'Copy PDF' : '复制 PDF') : (isEn ? 'Copy File' : '复制文件'))
+              : pdf ? (isEn ? 'Download PDF' : '下载 PDF') : (isEn ? 'Download' : '下载文件')}
           </button>
-          <button className="btn-outline split-toggle" title="发送与导出" aria-label="发送与导出" aria-expanded={menu === 'send' || menu === 'rename'}
+          <button className="btn-outline split-toggle" title={isEn ? 'Send & Export' : '发送与导出'} aria-label={isEn ? 'Send & Export' : '发送与导出'} aria-expanded={menu === 'send' || menu === 'rename'}
             onClick={() => setMenu(menu === 'send' || menu === 'rename' ? null : 'send')}><ChevronDown size={13} /></button>
           {menu === 'send' && (
             <div className="popover-menu">
-              <button className="popover-item" onClick={() => setMenu('rename')}><Send size={14} />改名发送</button>
+              <button className="popover-item" onClick={() => setMenu('rename')}><Send size={14} />{isEn ? 'Rename & Send' : '改名发送'}</button>
               {!attached && version.content_text && (
                 <button className="popover-item" onClick={() => run(async () => {
                   await navigator.clipboard.writeText(version.content_text);
-                  onToast('已复制正文');
-                })}><Copy size={14} />复制正文</button>
+                  onToast(isEn ? 'Text copied' : '已复制正文');
+                })}><Copy size={14} />{isEn ? 'Copy Text' : '复制正文'}</button>
               )}
-              {desktop && <button className="popover-item" onClick={() => run(save)}><Download size={14} />另存为…</button>}
+              {desktop && <button className="popover-item" onClick={() => run(save)}><Download size={14} />{isEn ? 'Save As…' : '另存为…'}</button>}
               {desktop && !pdf && !hasPdf && !isImageExt(ext) && (
                 <button className="popover-item" disabled={generating || editing} onClick={() => run(generate)}>
-                  <FileDown size={14} />{generating ? '正在生成…' : '生成 PDF'}
+                  <FileDown size={14} />{generating ? (isEn ? 'Generating…' : '正在生成…') : (isEn ? 'Generate PDF' : '生成 PDF')}
                 </button>
               )}
             </div>

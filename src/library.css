@@ -196,7 +196,8 @@
   padding: clamp(22px, 2.4cqw, 36px) clamp(22px, 2.6cqw, 42px) 48px;
   animation: reader-enter 180ms var(--ease-out);
 }
-.overview-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.overview-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.overview-header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .overview-heading :is(h1,h2) {
   margin: 0;
   font-family: "Source Han Serif SC","Songti SC","STZhongsong","SimSun",serif;
@@ -217,6 +218,164 @@
 .project-stats { margin-top: 20px; flex-wrap: wrap; row-gap: 7px; }
 .project-stats span { gap: 8px; font-size: 14px; }
 .project-stats span + span { margin-left: 21px; padding-left: 21px; border-left: 1px solid var(--border-strong); }
+.project-tabs {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-top: 22px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.project-tabs button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 2px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+.project-tabs button:hover { color: var(--text-primary); }
+.project-tabs button.active {
+  color: var(--gold);
+  border-bottom-color: var(--gold);
+  font-weight: 600;
+}
+.project-tab-count {
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.project-tabs button.active .project-tab-count {
+  background: var(--gold-bg);
+  color: var(--gold);
+}
+.project-resume-section { border-top: none !important; padding-top: 14px !important; margin-top: 10px !important; }
+.project-resume-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 18px 22px;
+  border-radius: var(--radius-lg);
+  background: var(--gold-bg);
+  border: 1px solid var(--gold-border);
+  border-left: 4px solid var(--gold);
+  cursor: pointer;
+  transition: transform 160ms var(--ease-out), box-shadow 160ms ease;
+}
+.project-resume-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-sm);
+}
+.project-resume-card:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.project-resume-body { min-width: 0; flex: 1; }
+.project-resume-badges { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.resume-phase-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--bg-paper);
+  color: var(--gold);
+  border: 1px solid var(--gold-border);
+}
+.resume-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.project-resume-body h3 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+.project-resume-body p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.project-resume-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.project-resume-meta span { display: inline-flex; align-items: center; gap: 5px; }
+.project-resume-cta {
+  flex-shrink: 0;
+  background: var(--gold);
+  color: #ffffff;
+  border-color: transparent;
+  padding-inline: 16px;
+  min-height: 36px;
+}
+[data-theme="dark"]:not([data-style="swiss"]) .project-resume-cta { color: #141312; }
+[data-style="swiss"] .project-resume-cta { background: #2052df; color: #ffffff; }
+[data-style="swiss"][data-theme="dark"] .project-resume-cta { background: #2563eb; color: #ffffff; }
+.project-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.project-recent-row + .project-recent-row { border-top: 1px solid var(--border-subtle); }
+.project-recent-row .project-recent { flex: 1; border-top: none !important; }
+.project-assign-btn { flex-shrink: 0; font-size: 12px; height: 28px; padding: 0 8px; }
+.uncollected-badge { color: var(--gold) !important; font-size: 12.5px; }
+.project-uncollected-note {
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+.project-task-list { display: flex; flex-direction: column; }
+.project-task-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr) auto auto 16px;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 8px;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font-size: 13.5px;
+}
+.project-task-row:hover { background: var(--bg-hover); }
+.project-task-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.project-task-main > div { min-width: 0; }
+.project-task-main strong { display: block; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-task-main small { display: block; color: var(--text-secondary); font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-task-phase { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.project-task-phase.waiting { color: var(--gold); font-weight: 600; }
+.project-task-row time { font-size: 12.5px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .overview-paper section { margin-top: 23px; border-top: 1px solid var(--border-subtle); padding-top: 21px; }
 .overview-paper section .overview-heading { margin-bottom: 15px; }
 .collection-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 15px; }

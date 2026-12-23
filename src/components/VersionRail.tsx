@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, ExternalLink, GitBranch, GripVertical, LockKeyhole, LockKeyholeOpen, ArrowDownUp, ChevronsRight, Network } from 'lucide-react';
-import type { VersionItem } from '../types';
+import type { AppLocale, VersionItem } from '../types';
 import { isElectronApp } from '../api';
 import {
   buildVersionTreeOrder,
@@ -11,6 +11,7 @@ import {
 } from '../utils';
 
 interface VersionRailProps {
+  locale?: AppLocale;
   versions: VersionItem[];
   currentVersionId: string | null;
   versionLocked: boolean;
@@ -33,6 +34,7 @@ function byNewest(a: VersionItem, b: VersionItem) {
 }
 
 export const VersionRail: React.FC<VersionRailProps> = ({
+  locale = 'zh-CN',
   versions,
   currentVersionId,
   versionLocked,
@@ -49,6 +51,7 @@ export const VersionRail: React.FC<VersionRailProps> = ({
   onDragOutVersionPdf,
   onSetCurrentVersion,
 }) => {
+  const isEn = locale === 'en';
   const [orderMode, setOrderMode] = useState<'tree' | 'time'>(() =>
     localStorage.getItem('moxu_rail_order') === 'tree' ? 'tree' : 'time'
   );
@@ -112,10 +115,12 @@ export const VersionRail: React.FC<VersionRailProps> = ({
   }, [selectedVersionId, orderMode]);
 
   return (
-    <aside ref={railRef} className="version-rail" aria-label="版本演进">
+    <aside ref={railRef} className="version-rail" aria-label={isEn ? 'Version Timeline' : '版本演进'}>
       <div className="version-rail-header">
-        <span className="version-rail-title" title={`共 ${versions.length} 个版本`}>版本演进</span>
-        <button className="btn-icon" title={orderMode === 'time' ? '最新在上 · 切换版本树' : '版本树 · 切换时间倒序'}
+        <span className="version-rail-title" title={isEn ? `${versions.length} versions` : `共 ${versions.length} 个版本`}>
+          {isEn ? 'Versions' : '版本演进'}
+        </span>
+        <button className="btn-icon" title={orderMode === 'time' ? (isEn ? 'Newest first · Switch to tree' : '最新在上 · 切换版本树') : (isEn ? 'Branch tree · Switch to newest first' : '版本树 · 切换时间倒序')}
           onClick={() => {
             const next = orderMode === 'time' ? 'tree' : 'time';
             setOrderMode(next);
@@ -123,7 +128,7 @@ export const VersionRail: React.FC<VersionRailProps> = ({
           }}>
           {orderMode === 'time' ? <ArrowDownUp size={15} /> : <Network size={15} />}
         </button>
-        <button className="btn-icon" title="收起版本演进栏" onClick={onCollapse}>
+        <button className="btn-icon" title={isEn ? 'Collapse versions' : '收起版本演进栏'} onClick={onCollapse}>
           <ChevronsRight size={16} />
         </button>
       </div>
@@ -181,7 +186,7 @@ export const VersionRail: React.FC<VersionRailProps> = ({
                     <div className="version-node-left">
                       <span className="version-id" title={v.version_label}>{v.version_label}</span>
                       {!locked && (isLatest || isCurrent) && (
-                        <span className="version-state">{isLatest ? '最新' : '当前版'}</span>
+                        <span className="version-state">{isLatest ? (isEn ? 'Latest' : '最新') : (isEn ? 'Current' : '当前版')}</span>
                       )}
                       {parentLabel && isBranch && (
                         <span className="version-branch-tag" title={`从 ${parentLabel} 分叉`}>
