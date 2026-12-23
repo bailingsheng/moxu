@@ -35,7 +35,7 @@ import { ProjectOverview } from './components/ProjectOverview';
 import type { WorkIndex } from '../shared/workflow';
 import type { WorkSeed } from './work/WorkArea';
 const WorkArea = React.lazy(() => import('./work/WorkArea'));
-import { Sidebar, type NavView } from './components/Sidebar';
+import { Sidebar, isCollabView, type CollabView, type NavView, type WorkspaceMode } from './components/Sidebar';
 import { ListColumn } from './components/ListColumn';
 import { VersionRail } from './components/VersionRail';
 import { PreviewPane } from './components/PreviewPane';
@@ -58,6 +58,13 @@ export function App() {
   const [stylePreset, setStylePreset] = useState<AppStylePreset>(() => {
     return (localStorage.getItem('moxu_style') as AppStylePreset) === 'craft' ? 'craft' : 'swiss';
   });
+  const [showProjects, setShowProjects] = useState<boolean>(() => {
+    return localStorage.getItem('moxu_show_projects') !== '0';
+  });
+  const [showWorkflow, setShowWorkflow] = useState<boolean>(() => {
+    return localStorage.getItem('moxu_show_workflow') !== '0';
+  });
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('docs');
   const [sendTemplates, setSendTemplates] = useState<SendNameTemplate[]>(() => {
     try {
       const raw = localStorage.getItem('moxu_send_templates_v1');
@@ -187,12 +194,22 @@ export function App() {
     localStorage.setItem('folio_locale', locale);
   }, [locale]);
 
-  // Sync saved desktop settings (locale, stylePreset & sendNameTemplates) on launch
+  useEffect(() => {
+    localStorage.setItem('moxu_show_projects', showProjects ? '1' : '0');
+  }, [showProjects]);
+
+  useEffect(() => {
+    localStorage.setItem('moxu_show_workflow', showWorkflow ? '1' : '0');
+  }, [showWorkflow]);
+
+  // Sync saved desktop settings (locale, stylePreset, module toggles & sendNameTemplates) on launch
   useEffect(() => {
     if (!isElectron) return;
     api.getSettings().then((s) => {
       if (s?.locale) setLocale(s.locale);
       if (s?.stylePreset) setStylePreset(s.stylePreset);
+      if (typeof s?.showProjects === 'boolean') setShowProjects(s.showProjects);
+      if (typeof s?.showWorkflow === 'boolean') setShowWorkflow(s.showWorkflow);
       if (s?.sendNameTemplates) {
         const clean = normalizeSendNameTemplates(s.sendNameTemplates);
         setSendTemplates(clean);
@@ -219,8 +236,19 @@ export function App() {
   const [work, setWork] = useState<WorkIndex>({ tasks:[], templates:[] });
   const [workSeed, setWorkSeed] = useState<WorkSeed>({});
   const [syncTick, setSyncTick] = useState(0);
-  const working = view === 'drafts' || view === 'work';
+  const working = isCollabView(view);
   const workSequence = useRef(0);
+  const lastDocStateRef = useRef<{ view: NavView; spaceId: string; docId: string | null; versionId: string | null }>({
+    view: 'all',
+    spaceId: '',
+    docId: null,
+    versionId: null,
+  });
+  const lastCollabStateRef = useRef<{ view: CollabView; spaceId: string; initialized: boolean }>({
+    view: 'waiting',
+    spaceId: '',
+    initialized: false,
+  });
   const refreshWork = useCallback(async () => {
     const n = ++workSequence.current;
     const next = await api.workIndex();
@@ -254,6 +282,18 @@ export function App() {
 
   const navigate = useCallback((next: NavView, id = '', docId?: string, version?: string) => {
     loadSequence.current++;
+    if (isCollabView(next)) {
+      setWorkspaceMode('collab');
+      lastCollabStateRef.current = { view: next, spaceId: id === 'new' ? '' : id, initialized: true };
+    } else if (next !== 'project') {
+      setWorkspaceMode('docs');
+      lastDocStateRef.current = {
+        view: next,
+        spaceId: id,
+        docId: docId ?? null,
+        versionId: version ?? null,
+      };
+    }
     setView(next);
     setSpaceId(id);
     setRequestedDoc({ id: docId, version });
@@ -270,6 +310,73 @@ export function App() {
     setSelectedVersionId(null);
     setActiveDoc(null);
   }, []);
+
+  const switchWorkspaceMode = useCallback(
+    (nextMode: WorkspaceMode) => {
+      if (nextMode === workspaceMode) return;
+      if (nextMode === 'collab') {
+        if (!showWorkflow) return;
+        if (!isCollabView(view)) {
+          lastDocStateRef.current = {
+            view: view === 'project' ? 'project' : view,
+            spaceId,
+            docId: selectedDocId,
+            versionId: selectedVersionId,
+          };
+        }
+        setWorkspaceMode('collab');
+        if (lastCollabStateRef.current.initialized) {
+          navigate(lastCollabStateRef.current.view, lastCollabStateRef.current.spaceId);
+        } else {
+          const hasWaiting = work.tasks.some((t) => !t.finished && t.phase === '等待接力');
+          const hasDrafts = work.tasks.some((t) => !t.docId && !t.finished);
+          const initialCollab: CollabView = hasWaiting ? 'waiting' : hasDrafts ? 'drafts' : 'workflows';
+          navigate(initialCollab, '');
+        }
+      } else {
+        if (isCollabView(view)) {
+          lastCollabStateRef.current = {
+            view,
+            spaceId: spaceId === 'new' ? '' : spaceId,
+            initialized: true,
+          };
+        }
+        setWorkspaceMode('docs');
+        const saved = lastDocStateRef.current;
+        const targetView =
+          !showProjects && (saved.view === 'project' || saved.view === 'collection') ? 'all' : saved.view;
+        const targetSpace = targetView === 'all' ? '' : saved.spaceId;
+        navigate(targetView, targetSpace, saved.docId || undefined, saved.versionId || undefined);
+      }
+    },
+    [workspaceMode, showWorkflow, showProjects, view, spaceId, selectedDocId, selectedVersionId, work.tasks, navigate]
+  );
+
+  // Remember latest opened doc/version inside doc mode for seamless return from AI Collab mode
+  useEffect(() => {
+    if (!isCollabView(view) && view !== 'project' && selectedDocId) {
+      lastDocStateRef.current = {
+        view,
+        spaceId,
+        docId: selectedDocId,
+        versionId: selectedVersionId,
+      };
+    }
+  }, [view, spaceId, selectedDocId, selectedVersionId]);
+
+  // Guard view when user disables a module in Settings
+  useEffect(() => {
+    if (!showWorkflow && (workspaceMode === 'collab' || isCollabView(view))) {
+      setWorkspaceMode('docs');
+      if (isCollabView(view)) navigate('all');
+    }
+  }, [showWorkflow, workspaceMode, view, navigate]);
+
+  useEffect(() => {
+    if (!showProjects && (view === 'project' || view === 'collection')) {
+      navigate('all');
+    }
+  }, [showProjects, view, navigate]);
 
   const openCapture = () => {
     setCaptureContext({});
@@ -296,13 +403,13 @@ export function App() {
     const filterParams = {
       q: searchText,
       aiModel: filterModel,
-      status: view === 'final' || view === 'iterating' ? view : filterStatus,
+      status: view === 'final' ? 'final' : filterStatus,
       category: filterCategory,
       pinnedOnly: view === 'pinned',
     };
     const [f, docs, w] = await Promise.all([
       api.getFacets(),
-      view === 'work' || view === 'drafts' ? [] : api.getDocuments(filterParams),
+      isCollabView(view) ? [] : api.getDocuments(filterParams),
       api.getWatchers(),
     ]);
     if (seq !== listSequence.current || filterKey !== activeFilter.current) return { docs: [] as DocumentSummary[] };
@@ -710,7 +817,11 @@ export function App() {
       <Sidebar
         onCollapse={() => setSidebarHidden(true)}
         locale={locale}
-        draftCount={work.tasks.filter(t => !t.docId).length}
+        workspaceMode={workspaceMode}
+        onSwitchMode={switchWorkspaceMode}
+        showProjects={showProjects}
+        showWorkflow={showWorkflow}
+        work={work}
         view={view}
         onViewChange={v => navigate(v)}
         facets={facets}
@@ -724,22 +835,31 @@ export function App() {
         theme={theme}
         onToggleTheme={() => setTheme((cur) => (cur === 'light' ? 'dark' : 'light'))}
         onOpenCapture={openCapture}
+        onOpenNewTask={() => {
+          const targetView: CollabView = isCollabView(view) && view !== 'templates' ? view : 'workflows';
+          setWorkSeed({ preferFlow: targetView === 'workflows' || targetView === 'active' });
+          navigate(targetView, 'new');
+        }}
         onOpenWatchers={() => setWatcherOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
       {working ? <React.Suspense fallback={<div className="empty-state">正在加载任务…</div>}>
-        <WorkArea key={view + spaceId} mode={view} id={spaceId} index={work} syncTick={syncTick} refresh={refreshWork}
+        <WorkArea key={view + spaceId} mode={view} locale={locale} id={spaceId} index={work} syncTick={syncTick} refresh={refreshWork}
           expand={sidebarHidden ? () => setSidebarHidden(false) : undefined}
           seed={spaceId === 'new' ? workSeed : {}}
           go={(mode,id='') => navigate(mode,id)}
           openDoc={(id,ver) => navigate('all','',id,ver)}/>
       </React.Suspense> : project ? <ProjectOverview key={project.id} project={project}
-        draft={() => { setWorkSeed({projectId:project.id}); navigate('drafts','new'); }}
+        draft={() => { setWorkSeed({projectId:project.id, preferFlow: false}); navigate('drafts','new'); }}
         openDoc={(id,ver) => navigate('all','',id,ver)}
         expand={sidebarHidden ? () => setSidebarHidden(false) : undefined} /> : <>
       <ListColumn
         key={view + spaceId}
+        locale={locale}
+        showProjects={showProjects}
+        showStatusFilter={view === 'all'}
+        iteratingCount={facets ? Math.max(0, facets.stats.total_documents - facets.stats.final_documents) : 0}
         recent={view === 'recent'}
         onExpandNav={sidebarHidden ? () => setSidebarHidden(false) : undefined}
         documents={loadedKey === filterKey || searchText ? visibleDocs : []}
@@ -749,6 +869,7 @@ export function App() {
         onOpenGlobalSearch={() => setSearchOpen(true)}
         filterModel={filterModel}
         filterStatus={filterStatus}
+        onFilterStatusChange={setFilterStatus}
         filterCategory={filterCategory}
         onClearFilters={() => {
           setFilterModel('');
@@ -887,20 +1008,24 @@ export function App() {
                         <Plus size={13} />
                         {t(locale, 'newVersion')}
                       </button>
-                      <button className="popover-item" onClick={() => {
-                        setMenuOpen(false);
-                        const task = work.tasks.find(t => t.docId === activeDoc.id && !t.finished);
-                        if (task) navigate('work',task.id);
-                        else {
-                          setWorkSeed({docId: activeDoc.id, versionId: activeVersion.id, title:activeDoc.title,
-                            model:activeVersion.ai_model, collectionId:collection?.id});
-                          navigate('work','new');
-                        }
-                      }}><GitFork size={13}/>{work.tasks.some(t => t.docId === activeDoc.id && !t.finished) ? '查看工作流' : '从此版创建工作流'}</button>
-                      <button className="popover-item" onClick={() => {
-                        setMenuOpen(false);
-                        spaces.setDialog({ type:'assign', ids:[activeDoc.id] });
-                      }}><Layers size={13}/>添加到资料集</button>
+                      {showWorkflow && (
+                        <button className="popover-item" onClick={() => {
+                          setMenuOpen(false);
+                          const task = work.tasks.find(t => t.docId === activeDoc.id && !t.finished);
+                          if (task) navigate('workflows',task.id);
+                          else {
+                            setWorkSeed({docId: activeDoc.id, versionId: activeVersion.id, title:activeDoc.title,
+                              model:activeVersion.ai_model, collectionId:collection?.id, preferFlow: true});
+                            navigate('workflows','new');
+                          }
+                        }}><GitFork size={13}/>{work.tasks.some(t => t.docId === activeDoc.id && !t.finished) ? '查看工作流' : '从此版创建工作流'}</button>
+                      )}
+                      {showProjects && (
+                        <button className="popover-item" onClick={() => {
+                          setMenuOpen(false);
+                          spaces.setDialog({ type:'assign', ids:[activeDoc.id] });
+                        }}><Layers size={13}/>添加到资料集</button>
+                      )}
                       {collection && spaces.members.has(activeDoc.id) && (
                         <button className="popover-item" onClick={() => {
                           setMenuOpen(false);
@@ -1199,6 +1324,10 @@ export function App() {
         }}
         onLocaleChange={setLocale}
         onStylePresetChange={setStylePreset}
+        showProjects={showProjects}
+        showWorkflow={showWorkflow}
+        onToggleShowProjects={setShowProjects}
+        onToggleShowWorkflow={setShowWorkflow}
         onTrashChanged={async (restored) => {
           await Promise.all([refreshAll(),refreshLibrary()]);
           if (restored?.docId && !project) {

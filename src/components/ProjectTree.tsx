@@ -4,7 +4,8 @@ import { useLibrary } from '../library';
 import { startLibraryDrag } from '../libraryDrag';
 import type { LibraryKind, SpaceItem } from '../types';
 
-export function ProjectTree() {
+export function ProjectTree({ locale = 'zh-CN' }: { locale?: 'zh-CN' | 'en' }) {
+  const isEn = locale === 'en';
   const { data, project, collection, go, create, byProject, byCollection, itemMenu, perform } = useLibrary();
   const [closed, setClosed] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem('moxu_closed_projects') || '[]'); } catch { return []; }
@@ -46,12 +47,12 @@ export function ProjectTree() {
     );
   };
   return <div className="nav-section space-tree">
-    <div className="nav-section-title">项目空间
-      <button className="btn-icon" onClick={create} title="新建项目或资料集"><Plus size={16}/></button>
+    <div className="nav-section-title">{isEn ? 'Projects' : '项目空间'}
+      <button className="btn-icon" onClick={create} title={isEn ? 'New project or collection' : '新建项目或资料集'}><Plus size={16}/></button>
     </div>
     {data.projects.map(p => row('project',p))}
     {data.collections.filter(c => !c.project_id).map(c => row('collection',c))}
     {!data.projects.length && !data.collections.length &&
-      <button className="space-empty" onClick={create}>＋ 创建项目或资料集</button>}
+      <button className="space-empty" onClick={create}>{isEn ? '+ New project or collection' : '＋ 创建项目或资料集'}</button>}
   </div>;
 }

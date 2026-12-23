@@ -17,7 +17,7 @@ export function EditTask({task, paste, seed={}, files=[], index, flow, save, clo
   });
   const [chat,write] = useState('');
   const [sources,attach] = useState(files);
-  const [template,choose] = useState('study');
+  const [template,choose] = useState(seed.templateId || 'study');
   const patch = (p:Partial<TaskFields>)=>set(f=>({...f,...p}));
   const text = (key:'goal'|'next'|'decisions',label:string,hint:string) =>
     <Field label={label}><textarea rows={2} placeholder={hint} className="textarea" value={fields[key]} onChange={e=>patch({[key]:e.target.value})}/></Field>;

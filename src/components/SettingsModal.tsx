@@ -44,6 +44,10 @@ interface SettingsModalProps {
   onLogout?: () => Promise<void> | void;
   onLocaleChange: (loc: AppLocale) => void;
   onStylePresetChange: (preset: AppStylePreset) => void;
+  showProjects: boolean;
+  showWorkflow: boolean;
+  onToggleShowProjects: (enabled: boolean) => void;
+  onToggleShowWorkflow: (enabled: boolean) => void;
   onTrashChanged?: (restored?: { docId?: string; versionId?: string }) => Promise<void> | void;
   onBackupRestored?: () => Promise<void> | void;
   onClose: () => void;
@@ -60,6 +64,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onLogout,
   onLocaleChange,
   onStylePresetChange,
+  showProjects,
+  showWorkflow,
+  onToggleShowProjects,
+  onToggleShowWorkflow,
   onTrashChanged,
   onBackupRestored,
   onClose,
@@ -402,6 +410,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     English
                   </button>
+                </div>
+              </div>
+
+              {/* Workspace Modules (2 independent switches) */}
+              <div className="settings-block">
+                <div className="settings-label" style={{ marginBottom: 4 }}>
+                  {locale === 'en' ? 'Workspace Modules' : '工作区模块'}
+                </div>
+                <div className="settings-desc" style={{ marginBottom: 10 }}>
+                  {locale === 'en'
+                    ? 'Hiding a module only simplifies the sidebar — all projects, collections, and tasks remain safely stored.'
+                    : '关闭模块仅隐藏界面入口，所有项目、资料集与任务数据都会完整保留。'}
+                </div>
+                <div className="settings-row" style={{ padding: '6px 0', borderBottom: '1px solid var(--border-subtle)' }}>
+                  <div>
+                    <div className="settings-label" style={{ fontSize: 12.5 }}>
+                      {locale === 'en' ? 'Show Project Space' : '显示项目空间'}
+                    </div>
+                    <div className="settings-desc">
+                      {locale === 'en'
+                        ? 'Organize knowledge across multi-collection projects and pinned versions'
+                        : '用项目与资料集整理长期知识体系，支持一篇文档多处归类与固定版本'}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={showProjects}
+                    onChange={(e) => {
+                      onToggleShowProjects(e.target.checked);
+                      updatePatch({ showProjects: e.target.checked });
+                    }}
+                  />
+                </div>
+                <div className="settings-row" style={{ padding: '8px 0 2px', borderBottom: 'none' }}>
+                  <div>
+                    <div className="settings-label" style={{ fontSize: 12.5 }}>
+                      {locale === 'en' ? 'Show AI Collaboration' : '显示 AI 协作'}
+                    </div>
+                    <div className="settings-desc">
+                      {locale === 'en'
+                        ? 'Enable Documents ⇄ AI Collab switcher for drafts, handoffs, and multi-step workflows'
+                        : '开启顶部「文档 ⇄ AI 协作」切换，用于草稿存档、换 AI 接力与多步骤工作流'}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={showWorkflow}
+                    onChange={(e) => {
+                      onToggleShowWorkflow(e.target.checked);
+                      updatePatch({ showWorkflow: e.target.checked });
+                    }}
+                  />
                 </div>
               </div>
 

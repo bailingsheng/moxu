@@ -2,7 +2,7 @@ import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { Search, X, FileText, ChevronsRight, Plus, MoreHorizontal, Pin, ArrowUpDown, CheckSquare } from 'lucide-react';
 import { useLibrary } from '../library';
 import { startLibraryDrag } from '../libraryDrag';
-import type { CollectionSort, DocumentSummary } from '../types';
+import type { AppLocale, CollectionSort, DocumentSummary } from '../types';
 import {
   formatShortClock,
   getDateGroupLabel,
@@ -15,6 +15,10 @@ const sortNames: Record<CollectionSort, string> = {
 };
 
 interface ListColumnProps {
+  locale?: AppLocale;
+  showProjects?: boolean;
+  showStatusFilter?: boolean;
+  iteratingCount?: number;
   recent: boolean;
   onExpandNav?: () => void;
   documents: DocumentSummary[];
@@ -24,6 +28,7 @@ interface ListColumnProps {
   onOpenGlobalSearch: () => void;
   filterModel: string;
   filterStatus: string;
+  onFilterStatusChange?: (status: string) => void;
   filterCategory: string;
   onClearFilters: () => void;
   sampleCount: number;
@@ -40,6 +45,10 @@ function getOrderedAiModels(doc: DocumentSummary): string[] {
 }
 
 export const ListColumn: React.FC<ListColumnProps> = ({
+  locale = 'zh-CN',
+  showProjects = true,
+  showStatusFilter = false,
+  iteratingCount = 0,
   documents,
   recent,
   onExpandNav,
@@ -49,12 +58,14 @@ export const ListColumn: React.FC<ListColumnProps> = ({
   onOpenGlobalSearch,
   filterModel,
   filterStatus,
+  onFilterStatusChange,
   filterCategory,
   onClearFilters,
   sampleCount,
   onClearSamples,
   onSelectDocument,
 }) => {
+  const isEn = locale === 'en';
   const { collection, data, members, go, setDialog, itemMenu, showMenu, docMenu, perform, capture } = useLibrary();
   const parent = data.projects.find(p => p.id === collection?.project_id);
   const [selected, setSelected] = useState<string[]>([]);
@@ -146,14 +157,14 @@ export const ListColumn: React.FC<ListColumnProps> = ({
         : `来源 AI：${displayModel}`;
 
     return (
-      <div key={doc.id} className="doc-row" onContextMenu={more}
+      <div key={doc.id} className="doc-row" onContextMenu={showProjects ? more : undefined}
         data-drop-kind={canSort ? 'documents' : undefined} data-drop-id={doc.id} data-parent={collection?.id}>
       <button
         aria-current={isActive ? 'true' : undefined}
         aria-pressed={chosen.includes(doc.id)}
         className={`list-card ${(chosen.length ? chosen.includes(doc.id) : isActive) ? 'active' : ''}`}
-        onPointerDown={e => startLibraryDrag(e, {kind:'documents', ids, source:collection?.id},
-          ids.length > 1 ? `${ids.length} 篇文档` : doc.title, perform)}
+        onPointerDown={showProjects ? (e => startLibraryDrag(e, {kind:'documents', ids, source:collection?.id},
+          ids.length > 1 ? `${ids.length} 篇文档` : doc.title, perform)) : undefined}
         onClick={e => choose(e,doc.id)}
       >
         <div className="list-card-top">
@@ -184,7 +195,9 @@ export const ListColumn: React.FC<ListColumnProps> = ({
           </span>}
         </div>
       </button>
-      <button className="btn-icon doc-row-more" title={doc.title + '的资料集操作'} onClick={more}><MoreHorizontal size={15}/></button>
+      {showProjects && (
+        <button className="btn-icon doc-row-more" title={doc.title + (isEn ? ' collection actions' : '的资料集操作')} onClick={more}><MoreHorizontal size={15}/></button>
+      )}
       </div>
     );
   };
@@ -213,7 +226,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
               className="inline-search"
               value={searchText}
               onChange={(e) => onSearchTextChange(e.target.value)}
-              placeholder={collection ? '在资料集中搜索' : '搜索文档或内容'}
+              placeholder={collection ? (isEn ? 'Search collection' : '在资料集中搜索') : (isEn ? 'Search docs or content' : '搜索文档或内容')}
             />
             {searchText ? (
               <button
@@ -247,6 +260,25 @@ export const ListColumn: React.FC<ListColumnProps> = ({
             <ArrowUpDown size={13}/>{sortNames[collection.sort_mode]}
           </button>
         </div>}
+        {showStatusFilter && onFilterStatusChange && (iteratingCount > 0 || filterStatus === 'iterating') && (
+          <div className="list-status-strip" role="group" aria-label={isEn ? 'Status filter' : '状态筛选'}>
+            <button
+              type="button"
+              className={`list-status-pill ${!filterStatus ? 'active' : ''}`}
+              onClick={() => onFilterStatusChange('')}
+            >
+              {isEn ? 'All' : '全部'}
+            </button>
+            <button
+              type="button"
+              className={`list-status-pill ${filterStatus === 'iterating' ? 'active' : ''}`}
+              onClick={() => onFilterStatusChange(filterStatus === 'iterating' ? '' : 'iterating')}
+            >
+              {isEn ? 'Iterating' : '迭代中'}
+              {iteratingCount > 0 && <span className="list-status-count">{iteratingCount}</span>}
+            </button>
+          </div>
+        )}
         {hasFilters && (
           <div className="active-filter-row">
             {filterModel && (

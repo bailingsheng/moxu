@@ -38,7 +38,7 @@ export function TaskDetail({remove,embedded}:{remove:()=>void;embedded?:boolean}
         </div></div>
         <div className="wk-actions">
           <button className="btn-outline" onClick={()=>dialog({type:'checkpoint'})}><Save size={15}/>保存进度</button>
-          {!embedded && <button className="btn-outline" onClick={()=>go('work',t.id)}><Workflow size={15}/>工作流</button>}
+          {!embedded && <button className="btn-outline" onClick={()=>go('workflows',t.id)}><Workflow size={15}/>工作流</button>}
           <button className="btn-icon" onClick={remove} title="删除任务"><Trash2 size={15}/></button>
         </div>
       </div>
@@ -77,7 +77,7 @@ export function TaskDetail({remove,embedded}:{remove:()=>void;embedded?:boolean}
       </section>}
       <footer className="wk-bottom"><Clock3 size={15}/>
         <span>{t.docId ? '任务资料与接力记录已保留。':t.started?'请在工作流中按步骤收录成果。':'收录第一版后，任务将转入「迭代中」。'}</span>
-        { t.started && embedded && !t.docId ? null : t.started && !embedded ? <button className="btn-outline" onClick={()=>go('work',t.id)}>查看执行记录</button> :
+        { t.started && embedded && !t.docId ? null : t.started && !embedded ? <button className="btn-outline" onClick={()=>go('workflows',t.id)}>查看执行记录</button> :
         t.docId ? <button className="btn-outline" disabled={!doc} onClick={()=>openDoc(t.docId!,t.versionId || undefined)}>打开文档</button> :
         <button className="btn-outline" onClick={()=>dialog({type:'result'})}><Plus size={15}/>收录第一版</button>}
       </footer>

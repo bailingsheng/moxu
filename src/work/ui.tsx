@@ -4,7 +4,7 @@ import type { Task, Step, WorkAction, WorkIndex } from '../../shared/workflow';
 import type { DocumentDetail } from '../types';
 import { formatShortClock, getModelColor } from '../utils';
 
-export type Mode = 'work' | 'drafts';
+export type Mode = 'waiting' | 'drafts' | 'active' | 'done' | 'workflows' | 'templates';
 export type Dialog = { type:'chat'|'checkpoint'|'edit'|'finish'|'hand'|'result'; step?: Step };
 export type Save = (action: WorkAction, files?: File[]) => Promise<Task|null>;
 export type Tools = {

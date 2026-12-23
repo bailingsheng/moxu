@@ -1,5 +1,4 @@
 /* Project tree */
-.nav-primary:is([data-view="project"],[data-view="collection"])::before { opacity: 0; }
 .sidebar-scroll .nav-section { margin-bottom: 13px; }
 .sidebar-scroll .nav-section + .nav-section { padding-top: 12px; }
 .nav-section-title .nav-section-toggle {
