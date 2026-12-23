@@ -766,10 +766,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 res.pdfs ? `${res.pdfs} 份 PDF` : '',
                                 res.projects ? `${res.projects} 个项目` : '',
                                 res.tasks ? `${res.tasks} 项任务` : '',
+                                res.missingFiles ? `缺失 ${res.missingFiles} 份原件，详见 _export-warnings.json` : '',
                               ].filter(Boolean);
                               onToast(
                                 locale === 'en'
-                                  ? `Exported ${res.count || 0} docs${res.tasks ? `, ${res.tasks} tasks` : ''}`
+                                  ? `Exported ${res.count || 0} docs${res.tasks ? `, ${res.tasks} tasks` : ''}${res.missingFiles ? ` (${res.missingFiles} missing — see _export-warnings.json)` : ''}`
                                   : `已导出 ${res.count || 0} 篇文档${extras.length ? `（含 ${extras.join('、')}）` : ''}`
                               );
                             }

@@ -24,7 +24,8 @@ function MiniPage({v,label}:{v:VersionItem;label:string}) {
 }
 
 export function Execution() {
-  const {task:t,doc,dialog,openDoc,toast}=useTask();
+  const {task:t,doc,dialog,openDoc,toast,locale}=useTask();
+  const isEn = locale === 'en';
   const ready = openSteps(t);
   const [choice,choose] = useState(ready[0]?.id || '');
   const [diff,compare] = useState<[string,string]|null>(null);
@@ -39,24 +40,24 @@ export function Execution() {
   const latest = version(t.versionId);
   const finalStep = !ready.length;
   return <div className="wk-execution">
-    <aside><h2>协作进度</h2>
+    <aside><h2>{isEn ? 'Progress' : '协作进度'}</h2>
       {steps.map(x=>{
         const e = resultFor(t,x.id);
         const v = version(e?.versionId);
         return <button key={x.id} className="wk-progress" aria-pressed={choice===x.id} onClick={()=>choose(x.id)}>
           <i className={e?'checked':''}>{e && <Check size={12}/>}</i>
           <span><b>{x.name}</b><small><Model name={e?.model || x.model}/>{v?' · '+v.version_label:''}</small></span>
-          <small>{e?when(e.at).replace('今天 ',''):ready.includes(x)?'待接力':'未开始'}</small>
+          <small>{e?when(e.at).replace('今天 ',''):ready.includes(x)?(isEn?'Ready':'待接力'):(isEn?'Pending':'未开始')}</small>
         </button>;
       })}
       <button className="wk-progress" aria-pressed={!choice} onClick={()=>choose('')}>
         <i className={t.finished?'checked':''}>{t.finished && <Check size={12}/>}</i>
-        <span><b>人工定稿</b><small><User size={13}/> 我</small></span><small>{t.finished?'已定稿':finalStep?'待确认':'未开始'}</small>
+        <span><b>{isEn ? 'Manual Finalize' : '人工定稿'}</b><small><User size={13}/> {isEn ? 'Me' : '我'}</small></span><small>{t.finished?(isEn?'Done':'已定稿'):finalStep?(isEn?'Ready':'待确认'):(isEn?'Pending':'未开始')}</small>
       </button>
     </aside>
     <div className="wk-review" key={choice}>
-      <div className="wk-heading"><h2>{s?.name || '人工定稿'}</h2>
-        {result && <small><CheckCircle2 size={14}/> 已完成</small>}
+      <div className="wk-heading"><h2>{s?.name || (isEn ? 'Manual Finalize' : '人工定稿')}</h2>
+        {result && <small><CheckCircle2 size={14}/> {isEn ? 'Completed' : '已完成'}</small>}
         {doc && doc.versions.length>1 && <button className="btn-outline" style={{marginLeft:'auto'}}
           onClick={()=>{
             const rightId = output?.id || doc.versions.at(-1)!.id;
@@ -65,7 +66,7 @@ export function Execution() {
               : [...doc.versions].reverse().find(v => v.id !== rightId)?.id || doc.versions[0].id;
             compare([leftId, rightId]);
           }}>
-          <ArrowLeftRight size={14}/>对比版本</button>}
+          <ArrowLeftRight size={14}/>{isEn ? 'Compare' : '对比版本'}</button>}
       </div>
       {t.docId && !doc && <p className="wk-muted">暂未读取到关联文档。若已移入回收站，请先恢复。</p>}
       {result?.versionId && !output && doc && <p>此成果版本不可用，请检查回收站。</p>}
@@ -97,18 +98,18 @@ export function Execution() {
         <details key={i}><summary>{when(e.at)} · 接力给 {e.model}</summary><p>{e.text}</p></details>)}
       {!t.finished && <footer className="wk-bottom">
         {enabled ? <>
-          <button className="btn-outline" onClick={()=>dialog({type:'hand',step:s})}><Clipboard size={15}/>准备接力</button>
-          <button className="btn-solid wk-primary" onClick={()=>dialog({type:'result',step:s})}>收录本步成果</button>
+          <button className="btn-outline" onClick={()=>dialog({type:'hand',step:s})}><Clipboard size={15}/>{isEn ? 'Prepare Handoff' : '准备接力'}</button>
+          <button className="btn-solid wk-primary" onClick={()=>dialog({type:'result',step:s})}>{isEn ? 'Record Output' : '收录本步成果'}</button>
         </> : ready.length ? <>
-          <span>下一步　{ready.map(x=>x.model+' · '+x.name).join(' / ')}</span>
-          <button className="btn-outline" onClick={()=>choose(ready[0].id)}>查看步骤</button>
-          <button className="btn-solid wk-primary" onClick={()=>dialog({type:'hand',step:ready[0]})}>准备接力 <ArrowRight size={14}/></button>
+          <span>{isEn ? 'Next: ' : '下一步　'}{ready.map(x=>x.model+' · '+x.name).join(' / ')}</span>
+          <button className="btn-outline" onClick={()=>choose(ready[0].id)}>{isEn ? 'View Step' : '查看步骤'}</button>
+          <button className="btn-solid wk-primary" onClick={()=>dialog({type:'hand',step:ready[0]})}>{isEn ? 'Handoff' : '准备接力'} <ArrowRight size={14}/></button>
         </> : <>
-          <button className="btn-outline" onClick={()=>dialog({type:'result'})}>{t.docId?'补充候选版本':'收录第一版'}</button>
-          <button className="btn-solid wk-primary" disabled={!doc} onClick={()=>dialog({type:'finish'})}>人工定稿</button>
+          <button className="btn-outline" onClick={()=>dialog({type:'result'})}>{t.docId?(isEn?'Add Candidate':'补充候选版本'):(isEn?'Capture v1':'收录第一版')}</button>
+          <button className="btn-solid wk-primary" disabled={!doc} onClick={()=>dialog({type:'finish'})}>{isEn ? 'Finalize' : '人工定稿'}</button>
         </>}
       </footer>}
-      {t.finished && latest && <button className="btn-outline" onClick={()=>openDoc(latest.document_id,latest.id)}>查看定稿 {latest.version_label}</button>}
+      {t.finished && latest && <button className="btn-outline" onClick={()=>openDoc(latest.document_id,latest.id)}>{isEn ? `View Final ${latest.version_label}` : `查看定稿 ${latest.version_label}`}</button>}
     </div>
     {diff && doc && <div className="modal-backdrop"><div className="wk-diff" role="dialog" aria-label="对比版本">
       <DiffViewer versions={doc.versions} leftVersionId={diff[0]} rightVersionId={diff[1]}

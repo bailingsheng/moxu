@@ -40,6 +40,7 @@ type Props = {
   id: string;
   mode: Mode;
   locale?: AppLocale;
+  showProjects?: boolean;
   index: WorkIndex;
   seed: WorkSeed;
   syncTick?: number;
@@ -118,6 +119,7 @@ export default function WorkArea({
   id,
   mode,
   locale = 'zh-CN',
+  showProjects = true,
   seed,
   syncTick = 0,
   index,
@@ -192,12 +194,12 @@ export default function WorkArea({
     };
   }, [task?.docId, task?.versionId, task?.finished, task?.rev, syncTick]);
 
-  const save: Save = async (action, uploads = []) => {
-    if (saving.current) throw Error('正在保存，请稍后重试');
+  const save: Save = async (action, uploads = [], expectedRev?: number) => {
+    if (saving.current) throw Error(isEn ? 'Saving in progress, please retry shortly' : '正在保存，请稍后重试');
     saving.current = true;
     setBusy(true);
     try {
-      const t = await api.changeWork({ id, rev: rev.current, action }, uploads);
+      const t = await api.changeWork({ id, rev: expectedRev ?? rev.current, action }, uploads);
       void refresh().catch((e) => toast(errorText(e)));
       if (t && action.type !== 'create') rev.current = t.rev;
       if (!alive.current) return t;
@@ -589,7 +591,7 @@ export default function WorkArea({
           </div>
         </div>
       ) : task ? (
-        <Context.Provider value={{ task, doc, index, save, busy, dialog, go, openDoc, toast }}>
+        <Context.Provider value={{ task, doc, index, locale, showProjects, save, busy, dialog, go, openDoc, toast }}>
           {showWorkflowCanvas ? (
             <WorkflowView remove={() => remove(task)} />
           ) : (
@@ -605,6 +607,8 @@ export default function WorkArea({
         <EditTask
           flow={createSeed.preferFlow ?? meta.preferFlow}
           paste={newMode === 'paste'}
+          locale={locale}
+          showProjects={showProjects}
           seed={createSeed}
           files={files}
           index={index}

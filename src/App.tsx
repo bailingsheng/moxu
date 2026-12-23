@@ -238,11 +238,26 @@ export function App() {
   const [syncTick, setSyncTick] = useState(0);
   const working = isCollabView(view);
   const workSequence = useRef(0);
-  const lastDocStateRef = useRef<{ view: NavView; spaceId: string; docId: string | null; versionId: string | null }>({
+  const lastDocStateRef = useRef<{
+    view: NavView;
+    spaceId: string;
+    docId: string | null;
+    versionId: string | null;
+    previewFormat: 'source' | 'pdf';
+    searchText: string;
+    filterModel: string;
+    filterStatus: string;
+    filterCategory: string;
+  }>({
     view: 'all',
     spaceId: '',
     docId: null,
     versionId: null,
+    previewFormat: 'source',
+    searchText: '',
+    filterModel: '',
+    filterStatus: '',
+    filterCategory: '',
   });
   const lastCollabStateRef = useRef<{ view: CollabView; spaceId: string; initialized: boolean }>({
     view: 'waiting',
@@ -278,38 +293,59 @@ export function App() {
   }, []);
   const loadSequence = useRef(0);
   const listSequence = useRef(0);
-  const [requestedDoc, setRequestedDoc] = useState<{ id?: string; version?: string } | null>(null);
+  const [requestedDoc, setRequestedDoc] = useState<{
+    id?: string;
+    version?: string;
+    format?: 'source' | 'pdf';
+  } | null>(null);
 
-  const navigate = useCallback((next: NavView, id = '', docId?: string, version?: string) => {
-    loadSequence.current++;
-    if (isCollabView(next)) {
-      setWorkspaceMode('collab');
-      lastCollabStateRef.current = { view: next, spaceId: id === 'new' ? '' : id, initialized: true };
-    } else if (next !== 'project') {
-      setWorkspaceMode('docs');
-      lastDocStateRef.current = {
-        view: next,
-        spaceId: id,
-        docId: docId ?? null,
-        versionId: version ?? null,
-      };
-    }
-    setView(next);
-    setSpaceId(id);
-    setRequestedDoc({ id: docId, version });
-    setSearchText('');
-    setFilterModel('');
-    setFilterCategory('');
-    setFilterStatus('');
-    setMenuOpen(false);
-    setStatusMenuOpen(false);
-    setDiffMode(false);
-    setGraphMode(false);
-    setFocusMode(false);
-    setSelectedDocId(null);
-    setSelectedVersionId(null);
-    setActiveDoc(null);
-  }, []);
+  const navigate = useCallback(
+    (
+      next: NavView,
+      id = '',
+      docId?: string,
+      version?: string,
+      options?: {
+        preserveFilters?: boolean;
+        searchText?: string;
+        filterModel?: string;
+        filterStatus?: string;
+        filterCategory?: string;
+        previewFormat?: 'source' | 'pdf';
+      }
+    ) => {
+      loadSequence.current++;
+      if (isCollabView(next)) {
+        setWorkspaceMode('collab');
+        lastCollabStateRef.current = { view: next, spaceId: id === 'new' ? '' : id, initialized: true };
+      } else if (next !== 'project') {
+        setWorkspaceMode('docs');
+      }
+      setView(next);
+      setSpaceId(id);
+      setRequestedDoc({ id: docId, version, format: options?.previewFormat });
+      if (options?.preserveFilters) {
+        if (options.searchText !== undefined) setSearchText(options.searchText);
+        if (options.filterModel !== undefined) setFilterModel(options.filterModel);
+        if (options.filterStatus !== undefined) setFilterStatus(options.filterStatus);
+        if (options.filterCategory !== undefined) setFilterCategory(options.filterCategory);
+      } else {
+        setSearchText('');
+        setFilterModel('');
+        setFilterCategory('');
+        setFilterStatus('');
+      }
+      setMenuOpen(false);
+      setStatusMenuOpen(false);
+      setDiffMode(false);
+      setGraphMode(false);
+      setFocusMode(false);
+      setSelectedDocId(null);
+      setSelectedVersionId(null);
+      setActiveDoc(null);
+    },
+    []
+  );
 
   const switchWorkspaceMode = useCallback(
     (nextMode: WorkspaceMode) => {
@@ -322,6 +358,11 @@ export function App() {
             spaceId,
             docId: selectedDocId,
             versionId: selectedVersionId,
+            previewFormat,
+            searchText,
+            filterModel,
+            filterStatus,
+            filterCategory,
           };
         }
         setWorkspaceMode('collab');
@@ -346,23 +387,50 @@ export function App() {
         const targetView =
           !showProjects && (saved.view === 'project' || saved.view === 'collection') ? 'all' : saved.view;
         const targetSpace = targetView === 'all' ? '' : saved.spaceId;
-        navigate(targetView, targetSpace, saved.docId || undefined, saved.versionId || undefined);
+        navigate(targetView, targetSpace, saved.docId || undefined, saved.versionId || undefined, {
+          preserveFilters: true,
+          searchText: saved.searchText,
+          filterModel: saved.filterModel,
+          filterStatus: saved.filterStatus,
+          filterCategory: saved.filterCategory,
+          previewFormat: saved.previewFormat,
+        });
       }
     },
-    [workspaceMode, showWorkflow, showProjects, view, spaceId, selectedDocId, selectedVersionId, work.tasks, navigate]
+    [
+      workspaceMode,
+      showWorkflow,
+      showProjects,
+      view,
+      spaceId,
+      selectedDocId,
+      selectedVersionId,
+      previewFormat,
+      searchText,
+      filterModel,
+      filterStatus,
+      filterCategory,
+      work.tasks,
+      navigate,
+    ]
   );
 
-  // Remember latest opened doc/version inside doc mode for seamless return from AI Collab mode
+  // Remember latest doc/version/filters/PDF format inside doc mode for seamless return from AI Collab mode
   useEffect(() => {
-    if (!isCollabView(view) && view !== 'project' && selectedDocId) {
+    if (!isCollabView(view) && view !== 'project') {
       lastDocStateRef.current = {
         view,
         spaceId,
         docId: selectedDocId,
         versionId: selectedVersionId,
+        previewFormat,
+        searchText,
+        filterModel,
+        filterStatus,
+        filterCategory,
       };
     }
-  }, [view, spaceId, selectedDocId, selectedVersionId]);
+  }, [view, spaceId, selectedDocId, selectedVersionId, previewFormat, searchText, filterModel, filterStatus, filterCategory]);
 
   // Guard view when user disables a module in Settings
   useEffect(() => {
@@ -420,34 +488,39 @@ export function App() {
     return { docs };
   }, [searchText, filterModel, filterStatus, filterCategory, view, filterKey]);
 
-  const loadDocument = useCallback(async (docId: string, preferredVersionId?: string | null) => {
-    const sequence = ++loadSequence.current;
-    try {
-      const detail = await api.getDocument(docId);
-      if (sequence !== loadSequence.current) return;
-      setGraphMode(false);
-      setActiveDoc(detail);
-      setSelectedDocId(detail.id);
-      setRequestedDoc(null);
-      setRecentIds(previous => {
-        const ids = [detail.id, ...previous.filter(id => id !== detail.id)].slice(0,50);
-        try { localStorage.setItem('moxu_recent_docs',JSON.stringify(ids)); } catch { /* optional local history */ }
-        return ids;
-      });
-      setTitleDraft(detail.title);
-      const targetVer =
-        (preferredVersionId && detail.versions.find((v) => v.id === preferredVersionId)?.id) ||
-        (detail.current_version_id && detail.versions.find((v) => v.id === detail.current_version_id)?.id) ||
-        detail.versions[detail.versions.length - 1]?.id ||
-        null;
-      setSelectedVersionId(targetVer);
-      setPreviewFormat('source');
-    } catch {
-      if (sequence !== loadSequence.current) return;
-      setRequestedDoc(null);
-      setActiveDoc(null);
-    }
-  }, []);
+  const loadDocument = useCallback(
+    async (docId: string, preferredVersionId?: string | null, preferredFormat?: 'source' | 'pdf') => {
+      const sequence = ++loadSequence.current;
+      try {
+        const detail = await api.getDocument(docId);
+        if (sequence !== loadSequence.current) return;
+        setGraphMode(false);
+        setActiveDoc(detail);
+        setSelectedDocId(detail.id);
+        setRequestedDoc(null);
+        setRecentIds(previous => {
+          const ids = [detail.id, ...previous.filter(id => id !== detail.id)].slice(0,50);
+          try { localStorage.setItem('moxu_recent_docs',JSON.stringify(ids)); } catch { /* optional local history */ }
+          return ids;
+        });
+        setTitleDraft(detail.title);
+        const targetVer =
+          (preferredVersionId && detail.versions.find((v) => v.id === preferredVersionId)?.id) ||
+          (detail.current_version_id && detail.versions.find((v) => v.id === detail.current_version_id)?.id) ||
+          detail.versions[detail.versions.length - 1]?.id ||
+          null;
+        setSelectedVersionId(targetVer);
+        const targetObj = detail.versions.find((v) => v.id === targetVer);
+        const canRestorePdf = preferredFormat === 'pdf' && Boolean(targetObj?.pdf_blob_hash);
+        setPreviewFormat(canRestorePdf ? 'pdf' : 'source');
+      } catch {
+        if (sequence !== loadSequence.current) return;
+        setRequestedDoc(null);
+        setActiveDoc(null);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!authState.authenticated) return;
@@ -477,7 +550,7 @@ export function App() {
     const id = requested && (!collection || spaces.members.has(requested)) ? requested : visibleDocs[0]?.id;
     if (!id) return;
     const fixed = spaces.members.get(id)?.fixed_version_id;
-    void loadDocument(id, requestedDoc?.version || fixed);
+    void loadDocument(id, requestedDoc?.version || fixed, requestedDoc?.format);
 
   }, [view,project,collection,loadedKey,filterKey,authState.authenticated,selectedDocId,requestedDoc,spaces.members,
       visibleDocs,loadDocument,navigate]);
@@ -538,7 +611,10 @@ export function App() {
         setSyncTick((n) => n + 1);
       }
       refreshLibrary().catch(() => {});
-      if (data.type === 'library_updated') return;
+      if (data.type === 'library_updated') {
+        refreshWork().catch(() => {});
+        return;
+      }
       refreshAll().catch(() => {});
       const docId = selectedDocIdRef.current;
       if (!docId || (data.documentId && data.documentId !== docId)) return;
@@ -844,8 +920,8 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      {working ? <React.Suspense fallback={<div className="empty-state">正在加载任务…</div>}>
-        <WorkArea key={view + spaceId} mode={view} locale={locale} id={spaceId} index={work} syncTick={syncTick} refresh={refreshWork}
+      {working ? <React.Suspense fallback={<div className="empty-state">{locale === 'en' ? 'Loading tasks…' : '正在加载任务…'}</div>}>
+        <WorkArea key={view + spaceId} mode={view} locale={locale} showProjects={showProjects} id={spaceId} index={work} syncTick={syncTick} refresh={refreshWork}
           expand={sidebarHidden ? () => setSidebarHidden(false) : undefined}
           seed={spaceId === 'new' ? workSeed : {}}
           go={(mode,id='') => navigate(mode,id)}

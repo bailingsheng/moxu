@@ -16,7 +16,7 @@ import {
   MAX_WORK_FILE_BYTES,
   MAX_WORK_BATCH_BYTES,
 } from '../core/workflow.js';
-import { createFullBackupBuffer, restoreFullBackupFromBuffer } from '../core/backup.js';
+import { writeFullBackupToFile, restoreFullBackupFromFile } from '../core/backup.js';
 import { decodeUploadedFilename, parseFileBuffer } from '../core/parser.js';
 import { FolderWatcherService } from '../core/watcher.js';
 import { finalizeExportFileName } from '../shared/sendName.js';
@@ -81,9 +81,10 @@ const workUpload = multer({
   limits: { fileSize: MAX_WORK_FILE_BYTES, files: MAX_WORK_FILES },
 });
 
+const MAX_BACKUP_UPLOAD_MB = Math.max(256, Number(process.env.MOXU_MAX_BACKUP_MB) || 1024);
 const backupUpload = multer({
   storage: diskStorage,
-  limits: { fileSize: 256 * 1024 * 1024, files: 1 },
+  limits: { fileSize: MAX_BACKUP_UPLOAD_MB * 1024 * 1024, files: 1 },
 });
 
 function cleanupUploadedFiles(files: NonNullable<Request['file']>[]): void {
@@ -218,28 +219,41 @@ app.post('/api/work',workUpload.array('sources',MAX_WORK_FILES),async (req,res) 
   }
 });
 
-// Full snapshot backup & restore
+// Full snapshot backup & restore (streamed via temp disk file to avoid double RAM buffering)
 app.get('/api/backup', async (_req, res) => {
+  const tmpFile = path.join(workUploadTmpDir, `bak_${process.pid}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.zip`);
   try {
-    const { buffer } = await createFullBackupBuffer(store);
+    const out = await writeFullBackupToFile(store, tmpFile);
     const stamp = new Date().toISOString().slice(0, 10);
     res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Length', String(out.size));
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Disposition', `attachment; filename="Moxu_Backup_${stamp}.moxu-backup.zip"`);
-    res.send(buffer);
+    const stream = fs.createReadStream(tmpFile);
+    const cleanup = () => {
+      try { fs.rmSync(tmpFile, { force: true }); } catch { /* ignore */ }
+    };
+    res.on('close', cleanup);
+    stream.on('error', () => {
+      cleanup();
+      if (!res.headersSent) res.status(500).json({ error: '读取备份流失败' });
+      else res.end();
+    });
+    stream.pipe(res);
   } catch (err) {
-    res.status(500).json({ error: errorMessage(err, '创建完整备份失败') });
+    try { fs.rmSync(tmpFile, { force: true }); } catch { /* ignore */ }
+    res.status(400).json({ error: errorMessage(err, '创建完整备份失败') });
   }
 });
 
 app.post('/api/backup/restore', backupUpload.single('backup'), async (req, res) => {
   const uploaded = req.file;
   try {
-    if (!uploaded) {
+    if (!uploaded || !uploaded.path) {
       return res.status(400).json({ error: '请上传 .moxu-backup.zip 备份文件' });
     }
-    const zipBuffer = uploaded.path ? fs.readFileSync(uploaded.path) : (uploaded.buffer || Buffer.alloc(0));
-    const result = await restoreFullBackupFromBuffer(DATA_DIR, zipBuffer, {
+    const result = await restoreFullBackupFromFile(DATA_DIR, uploaded.path, {
+      getLiveStore: () => store,
       beforeSwap: () => {
         watcherService.closeAll();
         store.close();
@@ -267,8 +281,12 @@ app.get('/api/library', (_req, res) => {
 
 app.post('/api/library', (req, res) => {
   try {
-    const result = store.changeLibrary(req.body as LibraryCommand);
+    const cmd = req.body as LibraryCommand;
+    const result = store.changeLibrary(cmd);
     broadcast({ type: 'library_updated' });
+    if (cmd?.type === 'save' || cmd?.type === 'delete') {
+      broadcast({ type: 'work_updated' });
+    }
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: errorMessage(err, '更新资料集失败') });
@@ -610,6 +628,11 @@ app.use((err: unknown, req: Request, res: Response, next: (e?: unknown) => void)
   if (!req.path.startsWith('/api/')) return next(err);
   const code = (err as { code?: string })?.code;
   if (code === 'LIMIT_FILE_SIZE') {
+    if (req.path === '/api/backup/restore') {
+      return res.status(413).json({
+        error: `备份包超过 Web 上传上限（${MAX_BACKUP_UPLOAD_MB} MB）。可调高环境变量 MOXU_MAX_BACKUP_MB，或在桌面客户端直接本地选择恢复。`,
+      });
+    }
     return res.status(413).json({ error: '单个文件体积超过允许上限' });
   }
   if (code === 'LIMIT_FILE_COUNT') {

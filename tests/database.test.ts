@@ -607,3 +607,41 @@ test('listTimeline extracts centered context excerpt around deep full-text searc
     cleanup();
   }
 });
+
+test('P2 #8: outer transaction rollback after attachPdfToVersion or removePdfFromVersion preserves original PDF blob byte-for-byte', () => {
+  const { store, cleanup } = createTempDb();
+  try {
+    const { verId } = store.createDocumentWithVersion({
+      title: 'PDF 事务回滚测试',
+      fileExt: '.docx',
+      contentText: '正文',
+    });
+    const pdf1 = Buffer.from('%PDF-1.7\noriginal-pdf-v1\n%%EOF\n', 'utf8');
+    const pdf2 = Buffer.from('%PDF-1.7\nreplacement-pdf-v2\n%%EOF\n', 'utf8');
+    const attached1 = store.attachPdfToVersion(verId, pdf1)!;
+    const hash1 = attached1.pdf_blob_hash!;
+    assert.deepEqual(store.readBlob(hash1), pdf1);
+
+    // 1. Replace PDF inside outer transaction that then rolls back -> pdf1 MUST still be readable byte-for-byte!
+    assert.throws(() => {
+      store.withTransaction(() => {
+        store.attachPdfToVersion(verId, pdf2);
+        throw new Error('outer rollback after replace pdf');
+      });
+    }, /outer rollback after replace pdf/);
+    assert.equal(store.getVersionById(verId)!.pdf_blob_hash, hash1);
+    assert.deepEqual(store.readBlob(hash1), pdf1);
+
+    // 2. Remove PDF inside outer transaction that then rolls back -> pdf1 MUST still be readable byte-for-byte!
+    assert.throws(() => {
+      store.withTransaction(() => {
+        store.removePdfFromVersion(verId);
+        throw new Error('outer rollback after remove pdf');
+      });
+    }, /outer rollback after remove pdf/);
+    assert.equal(store.getVersionById(verId)!.pdf_blob_hash, hash1);
+    assert.deepEqual(store.readBlob(hash1), pdf1);
+  } finally {
+    cleanup();
+  }
+});

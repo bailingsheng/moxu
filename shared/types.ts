@@ -181,6 +181,7 @@ export interface ExportArchiveResult {
   collections?: number;
   tasks?: number;
   sources?: number;
+  missingFiles?: number;
 }
 
 export interface BackupManifest {

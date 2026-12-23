@@ -6,7 +6,11 @@ import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import { WorkbenchDatabase } from '../core/database';
 import { changeWork, sourceBytes, workIndex, workTask } from '../core/workflow';
-import { createFullBackupBuffer, restoreFullBackupFromBuffer } from '../core/backup';
+import {
+  createFullBackupBuffer,
+  restoreFullBackupFromBuffer,
+  restoreFullBackupFromFile,
+} from '../core/backup';
 import type { TaskFields } from '../shared/workflow';
 
 const baseFields: TaskFields = {
@@ -293,6 +297,7 @@ test('full backup and restore round-trips all docs, PDFs, projects, workflows, a
 
   // Valid restore replaces destination cleanly and preserves every artifact
   const restored = await restoreFullBackupFromBuffer(dstDir, backupZip, {
+    getLiveStore: () => dstStore,
     beforeSwap: () => dstStore!.close(),
     reopen: () => {
       dstStore = new WorkbenchDatabase(dstDir);
@@ -311,5 +316,227 @@ test('full backup and restore round-trips all docs, PDFs, projects, workflows, a
     if (dstStore?.db.isOpen) dstStore.close();
     fs.rmSync(srcDir, { recursive: true, force: true });
     fs.rmSync(dstDir, { recursive: true, force: true });
+  }
+});
+
+test('P0 #1: pre-restore safety snapshot survives restart + aggressive GC and restores 3/3 unique artifacts + settings to empty dir', async () => {
+  const dirA = makeTempDir('moxu-p01-a-');
+  const dirB = makeTempDir('moxu-p01-b-');
+  const dirRecovery = makeTempDir('moxu-p01-rec-');
+
+  let storeA: WorkbenchDatabase | null = null;
+  let storeB: WorkbenchDatabase | null = null;
+  let storeRec: WorkbenchDatabase | null = null;
+  try {
+    // Library A: older backup
+    storeA = new WorkbenchDatabase(dirA);
+    storeA.createDocumentWithVersion({ title: '旧库 A 文档', contentText: 'library-A-only' });
+    fs.writeFileSync(path.join(dirA, 'settings.json'), JSON.stringify({ stylePreset: 'swiss', locale: 'zh-CN' }), 'utf8');
+    const { buffer: backupA } = await createFullBackupBuffer(storeA);
+
+    // Library B: unique doc original, unique attached PDF, unique workflow source, unique settings
+    storeB = new WorkbenchDatabase(dirB);
+    const docBufB = Buffer.from('unique-B-docx-binary-content', 'utf8');
+    const pdfBufB = Buffer.from('%PDF-1.7\nunique-B-pdf\n%%EOF\n', 'utf8');
+    const srcBufB = Buffer.from('unique-B-courseware-slide-bytes', 'utf8');
+    const { docId: docB, verId: verB } = storeB.createDocumentWithVersion({
+      title: '库 B 独有文档',
+      fileExt: '.docx',
+      fileName: '库B独有.docx',
+      fileBuffer: docBufB,
+      contentText: '库 B 正文',
+    });
+    storeB.attachPdfToVersion(verB, pdfBufB);
+    const taskB = (await changeWork(
+      storeB,
+      { id: '', rev: 0, action: { type: 'create', fields: baseFields } },
+      [{ name: '库B课件.pdf', bytes: srcBufB }]
+    ))!;
+    const settingsB = JSON.stringify({ stylePreset: 'craft', locale: 'en', customFlag: 'B' });
+    fs.writeFileSync(path.join(dirB, 'settings.json'), settingsB, 'utf8');
+
+    // Restore A over B
+    const restoreRes = await restoreFullBackupFromBuffer(dirB, backupA, {
+      getLiveStore: () => storeB,
+      beforeSwap: () => storeB!.close(),
+      reopen: () => {
+        storeB = new WorkbenchDatabase(dirB);
+        return storeB;
+      },
+    });
+    assert.equal(restoreRes.restored, true);
+    assert.ok(restoreRes.safetyBackupDir && fs.existsSync(restoreRes.safetyBackupDir));
+
+    // Restart B and run aggressive GC (minAgeMs=0) — safety ZIP must remain 100% self-contained!
+    storeB.close();
+    storeB = new WorkbenchDatabase(dirB);
+    storeB.cleanupUnreferencedBlobs({ minAgeMs: 0 });
+
+    // Restore ONLY from the safety snapshot into a brand-new empty directory
+    storeRec = new WorkbenchDatabase(dirRecovery);
+    const recRes = await restoreFullBackupFromFile(dirRecovery, restoreRes.safetyBackupDir!, {
+      getLiveStore: () => storeRec,
+      beforeSwap: () => storeRec!.close(),
+      reopen: () => {
+        storeRec = new WorkbenchDatabase(dirRecovery);
+        return storeRec;
+      },
+    });
+    assert.equal(recRes.restored, true);
+
+    // Verify all 3/3 unique B artifacts + settings.json byte-for-byte!
+    const recVer = storeRec.getVersionById(verB)!;
+    assert.equal(storeRec.getDocumentWithVersions(docB)?.title, '库 B 独有文档');
+    assert.deepEqual(storeRec.readBlob(recVer.blob_hash), docBufB);
+    assert.deepEqual(storeRec.readBlob(recVer.pdf_blob_hash!), pdfBufB);
+    assert.deepEqual(Buffer.from(sourceBytes(storeRec, taskB.sources[0].id)), srcBufB);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dirRecovery, 'settings.json'), 'utf8')), JSON.parse(settingsB));
+  } finally {
+    if (storeA?.db.isOpen) storeA.close();
+    if (storeB?.db.isOpen) storeB.close();
+    if (storeRec?.db.isOpen) storeRec.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+    fs.rmSync(dirRecovery, { recursive: true, force: true });
+  }
+});
+
+test('P0 #2: backup fails on missing/corrupt blobs, restore heals corrupt local blobs and refuses archive missing blobs even if live has them', async () => {
+  const dir = makeTempDir('moxu-p02-');
+  let store: WorkbenchDatabase | null = null;
+  try {
+    store = new WorkbenchDatabase(dir);
+    const originalBuf = Buffer.from('authentic-original-document-bytes-v1', 'utf8');
+    const { verId } = store.createDocumentWithVersion({
+      title: '完整性校验测试',
+      fileExt: '.docx',
+      fileName: '校验.docx',
+      fileBuffer: originalBuf,
+      contentText: '正文内容',
+      isBinary: 1,
+    });
+    const blobHash = store.getVersionById(verId)!.blob_hash;
+    const blobPath = path.join(dir, 'blobs', blobHash);
+
+    // 1. Valid backup succeeds first
+    const { buffer: goodBackup } = await createFullBackupBuffer(store);
+
+    // 2. Corrupt local blob at same hash path -> backup creation MUST fail explicitly!
+    fs.writeFileSync(blobPath, Buffer.from('CORRUPTED-LOCAL-DATA', 'utf8'));
+    await assert.rejects(createFullBackupBuffer(store), /完整备份校验未通过.*损坏 1 个/);
+
+    // 3. Restoring goodBackup over the corrupted local blob MUST overwrite & HEAL it byte-for-byte!
+    await restoreFullBackupFromBuffer(dir, goodBackup, {
+      getLiveStore: () => store,
+      beforeSwap: () => store!.close(),
+      reopen: () => {
+        store = new WorkbenchDatabase(dir);
+        return store;
+      },
+    });
+    assert.deepEqual(store.readBlob(blobHash), originalBuf);
+
+    // 4. Archive missing a blob MUST fail restore even though live blobs/ already has that exact hash!
+    const strippedZip = await JSZip.loadAsync(goodBackup);
+    strippedZip.remove(`blobs/${blobHash}`);
+    const strippedBuf = await strippedZip.generateAsync({ type: 'nodebuffer' });
+    await assert.rejects(
+      restoreFullBackupFromBuffer(dir, strippedBuf, {
+        getLiveStore: () => store,
+        beforeSwap: () => store!.close(),
+        reopen: () => {
+          store = new WorkbenchDatabase(dir);
+          return store;
+        },
+      }),
+      /缺少 1 个引用的文件快照/
+    );
+
+    // 5. Missing blob during backup creation fails explicitly; readable export writes .missing-original.txt + _export-warnings.json
+    fs.rmSync(blobPath, { force: true });
+    await assert.rejects(createFullBackupBuffer(store), /完整备份校验未通过.*缺失 1 个/);
+
+    const exportDir = path.join(dir, 'exported-missing');
+    const exp = store.exportAllToFolderDetailed(exportDir);
+    assert.equal(exp.missingFiles, 1);
+    assert.ok(fs.existsSync(path.join(exportDir, '_export-warnings.json')));
+    const docFolder = fs.readdirSync(exportDir).find((f) => f !== '_export-warnings.json')!;
+    const exportedFiles = fs.readdirSync(path.join(exportDir, docFolder));
+    assert.ok(exportedFiles.some((f) => f.endsWith('.missing-original.txt')));
+    assert.ok(!exportedFiles.some((f) => f.endsWith('.docx')));
+  } finally {
+    if (store?.db.isOpen) store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P1 #3: restore fault injection keeps DB open on safety failure and rolls back both DB and settings on reopen failure', async () => {
+  const dirA = makeTempDir('moxu-p13-a-');
+  const dirB = makeTempDir('moxu-p13-b-');
+  let storeA: WorkbenchDatabase | null = null;
+  let storeB: WorkbenchDatabase | null = null;
+  try {
+    storeA = new WorkbenchDatabase(dirA);
+    storeA.createDocumentWithVersion({ title: '备份 A', contentText: 'backup-A' });
+    fs.writeFileSync(path.join(dirA, 'settings.json'), JSON.stringify({ theme: 'dark', stylePreset: 'swiss' }), 'utf8');
+    const { buffer: backupA } = await createFullBackupBuffer(storeA);
+
+    storeB = new WorkbenchDatabase(dirB);
+    storeB.createDocumentWithVersion({ title: '现有 B', contentText: 'live-B' });
+    const originalSettings = JSON.stringify({ theme: 'light', stylePreset: 'craft' });
+    fs.writeFileSync(path.join(dirB, 'settings.json'), originalSettings, 'utf8');
+
+    // Fault 1: Simulated ENOSPC during safety snapshot creation -> beforeSwap never called, DB stays open & healthy!
+    let swapCalls = 0;
+    await assert.rejects(
+      restoreFullBackupFromBuffer(dirB, backupA, {
+        getLiveStore: () => storeB,
+        writeSafetyBackup: async () => {
+          throw new Error('ENOSPC: no space left on device');
+        },
+        beforeSwap: () => {
+          swapCalls++;
+          storeB!.close();
+        },
+        reopen: () => {
+          storeB = new WorkbenchDatabase(dirB);
+          return storeB;
+        },
+      }),
+      /ENOSPC/
+    );
+    assert.equal(swapCalls, 0);
+    assert.equal(storeB.db.isOpen, true);
+    assert.equal(storeB.listDocuments()[0].title, '现有 B');
+
+    // Fault 2: First reopen() throws after swap -> rolls back BOTH DB and settings.json cleanly!
+    let reopenAttempts = 0;
+    await assert.rejects(
+      restoreFullBackupFromBuffer(dirB, backupA, {
+        getLiveStore: () => storeB,
+        beforeSwap: () => storeB!.close(),
+        reopen: () => {
+          reopenAttempts++;
+          if (reopenAttempts === 1) {
+            throw new Error('simulated reopen failure');
+          }
+          storeB = new WorkbenchDatabase(dirB);
+          return storeB;
+        },
+      }),
+      /已自动回滚/
+    );
+    assert.equal(reopenAttempts, 2);
+    assert.equal(storeB.db.isOpen, true);
+    assert.equal(storeB.listDocuments()[0].title, '现有 B');
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(path.join(dirB, 'settings.json'), 'utf8')),
+      JSON.parse(originalSettings)
+    );
+  } finally {
+    if (storeA?.db.isOpen) storeA.close();
+    if (storeB?.db.isOpen) storeB.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
   }
 });

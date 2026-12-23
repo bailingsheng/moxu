@@ -33,17 +33,21 @@ export function migrateWork(store: WorkbenchDatabase) {
     (db.prepare('PRAGMA table_info(work_sources)').all() as { name: string }[]).map((c) => c.name)
   );
   if (cols.has('data') || !cols.has('blob_hash')) {
-    // Migrate legacy inline SQLite BLOBs out into Moxu's deduplicated content-addressed blobs/ directory
+    // Migrate legacy inline SQLite BLOBs row-by-row out into Moxu's deduplicated content-addressed blobs/ directory
+    // so peak memory stays bounded to a single attachment instead of loading the entire table into RAM.
     db.exec(
       'CREATE TABLE work_sources_v2 (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES work_tasks(id) ON DELETE CASCADE, name TEXT NOT NULL, blob_hash TEXT NOT NULL, file_size INTEGER NOT NULL DEFAULT 0);'
     );
-    const legacyRows = db
-      .prepare('SELECT id, task_id, name, data FROM work_sources')
-      .all() as { id: string; task_id: string; name: string; data: Uint8Array | Buffer }[];
+    const idRows = db.prepare('SELECT id FROM work_sources').all() as { id: string }[];
+    const readOne = db.prepare('SELECT id, task_id, name, data FROM work_sources WHERE id = ?');
     const insert = db.prepare(
       'INSERT INTO work_sources_v2 (id, task_id, name, blob_hash, file_size) VALUES (?, ?, ?, ?, ?)'
     );
-    for (const row of legacyRows) {
+    for (const { id } of idRows) {
+      const row = readOne.get(id) as
+        | { id: string; task_id: string; name: string; data: Uint8Array | Buffer }
+        | undefined;
+      if (!row) continue;
       const buf = Buffer.isBuffer(row.data) ? row.data : Buffer.from(row.data);
       const { hash } = store.saveBlobDetailed(buf);
       insert.run(row.id, row.task_id, row.name, hash, buf.length);
@@ -95,9 +99,120 @@ function summary(t: Task) {
     files: t.sources.length, chats: count('chat').length, steps: t.plan.flat().length + 1,
     done: count('result').filter(e => e.stepId).length + Number(finished) };
 }
+/**
+ * Synchronizes stored work_tasks body & summary project/collection pointers against live library tables
+ * whenever a collection moves between projects or a project/collection is deleted.
+ */
+export function syncWorkTaskProjects(db: DatabaseSync): void {
+  const hasTasks = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'work_tasks'")
+    .get();
+  if (!hasTasks) return;
+
+  const colParents = new Map<string, string | null>(
+    (db.prepare('SELECT id, project_id FROM collections').all() as { id: string; project_id: string | null }[]).map(
+      (c) => [c.id, c.project_id]
+    )
+  );
+  const projectIds = new Set<string>(
+    (db.prepare('SELECT id FROM projects').all() as { id: string }[]).map((p) => p.id)
+  );
+
+  const rows = db.prepare('SELECT id, body FROM work_tasks').all() as { id: string; body: string }[];
+  const update = db.prepare('UPDATE work_tasks SET body = ?, summary = ? WHERE id = ?');
+  for (const r of rows) {
+    let t: Task;
+    try {
+      t = JSON.parse(String(r.body)) as Task;
+    } catch {
+      continue;
+    }
+    let nextCollection = t.collectionId ?? null;
+    let nextProject = t.projectId ?? null;
+    if (nextCollection) {
+      if (colParents.has(nextCollection)) {
+        nextProject = colParents.get(nextCollection) ?? null;
+      } else {
+        nextCollection = null;
+      }
+    }
+    if (nextProject && !projectIds.has(nextProject)) {
+      nextProject = null;
+    }
+    if (nextCollection !== (t.collectionId ?? null) || nextProject !== (t.projectId ?? null)) {
+      t.collectionId = nextCollection;
+      t.projectId = nextProject;
+      update.run(JSON.stringify(t), JSON.stringify(summary(t)), t.id);
+    }
+  }
+}
+
+/**
+ * One-time idempotent migration backfill for historical tasks (v7/v8) that belong directly to a project
+ * without a collection and have already produced an active document.
+ */
+export function backfillProjectDocumentsFromTasks(db: DatabaseSync): number {
+  const hasTasks = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'work_tasks'")
+    .get();
+  const hasProjectDocs = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_documents'")
+    .get();
+  if (!hasTasks || !hasProjectDocs) return 0;
+
+  syncWorkTaskProjects(db);
+
+  const rows = db.prepare('SELECT body, updated FROM work_tasks').all() as { body: string; updated: string }[];
+  const projectExists = db.prepare('SELECT 1 FROM projects WHERE id = ?');
+  const docActive = db.prepare('SELECT 1 FROM documents WHERE id = ? AND deleted_at IS NULL');
+  const insert = db.prepare(
+    'INSERT OR IGNORE INTO project_documents (project_id, document_id, added_at) VALUES (?, ?, ?)'
+  );
+
+  let linked = 0;
+  for (const r of rows) {
+    let t: Task;
+    try {
+      t = JSON.parse(String(r.body)) as Task;
+    } catch {
+      continue;
+    }
+    if (!t.projectId || t.collectionId || !t.docId) continue;
+    if (!projectExists.get(t.projectId) || !docActive.get(t.docId)) continue;
+    const res = insert.run(t.projectId, t.docId, t.updated || r.updated || new Date().toISOString());
+    linked += Number(res.changes);
+  }
+  return linked;
+}
+
 export function workIndex(db: DatabaseSync): WorkIndex {
+  const colParents = new Map<string, string | null>(
+    (db.prepare('SELECT id, project_id FROM collections').all() as { id: string; project_id: string | null }[]).map(
+      (c) => [c.id, c.project_id]
+    )
+  );
+  const projectIds = new Set<string>(
+    (db.prepare('SELECT id FROM projects').all() as { id: string }[]).map((p) => p.id)
+  );
+  const tasks = db
+    .prepare('SELECT summary FROM work_tasks ORDER BY updated DESC, rowid DESC')
+    .all()
+    .map((r) => {
+      const row = JSON.parse(String(r.summary));
+      if (row.collectionId) {
+        if (colParents.has(row.collectionId)) {
+          row.projectId = colParents.get(row.collectionId) ?? null;
+        } else {
+          row.collectionId = null;
+        }
+      }
+      if (row.projectId && !projectIds.has(row.projectId)) {
+        row.projectId = null;
+      }
+      return row;
+    });
   return {
-    tasks: db.prepare('SELECT summary FROM work_tasks ORDER BY updated DESC, rowid DESC').all().map(r => JSON.parse(String(r.summary))),
+    tasks,
     templates: db.prepare('SELECT * FROM work_templates ORDER BY rowid DESC').all()
       .map(r => ({ id: String(r.id), name: String(r.name), plan: JSON.parse(String(r.plan)) })),
   };
@@ -143,8 +258,7 @@ export async function changeWork(store: WorkbenchDatabase, req: WorkRequest, fil
   if (files.length && !['create','attach','result'].includes(a.type)) throw Error('该操作不支持文件');
   const file = files[0];
   const parsed = a.type === 'result' && file ? await parseFileBuffer(file.bytes, file.name) : undefined;
-  const removedSourceHashes: string[] = [];
-  const result = store.withTransaction(() => {
+  return store.withTransaction(() => {
     const now = new Date().toISOString();
     if (a.type === 'template') {
       const name = field(a.name,80,true);
@@ -183,7 +297,7 @@ export async function changeWork(store: WorkbenchDatabase, req: WorkRequest, fil
     switch (a.type) {
       case 'delete': {
         const rows = db.prepare('SELECT blob_hash FROM work_sources WHERE task_id=?').all(t.id) as { blob_hash: string }[];
-        for (const r of rows) if (r.blob_hash) removedSourceHashes.push(r.blob_hash);
+        for (const r of rows) if (r.blob_hash) store.scheduleBlobCleanup(r.blob_hash);
         db.prepare('DELETE FROM work_tasks WHERE id=?').run(t.id);
         return null;
       }
@@ -202,7 +316,7 @@ export async function changeWork(store: WorkbenchDatabase, req: WorkRequest, fil
         const row = db.prepare('SELECT blob_hash FROM work_sources WHERE id=? AND task_id=?').get(a.sourceId,t.id) as
           | { blob_hash: string }
           | undefined;
-        if (row?.blob_hash) removedSourceHashes.push(row.blob_hash);
+        if (row?.blob_hash) store.scheduleBlobCleanup(row.blob_hash);
         db.prepare('DELETE FROM work_sources WHERE id=? AND task_id=?').run(a.sourceId,t.id);
         t.sources = t.sources.filter(f => f.id !== a.sourceId);
         break;
@@ -291,8 +405,4 @@ export async function changeWork(store: WorkbenchDatabase, req: WorkRequest, fil
       .run(t.rev,JSON.stringify(t),JSON.stringify(summary(t)),now,t.id);
     return t;
   });
-  for (const hash of new Set(removedSourceHashes)) {
-    store.tryRemoveUnreferencedBlob(hash);
-  }
-  return result;
 }

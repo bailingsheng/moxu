@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { migrateWork, workIndex, workTask, sourceBytes } from './workflow.js';
+import {
+  migrateWork,
+  workIndex,
+  workTask,
+  sourceBytes,
+  backfillProjectDocumentsFromTasks,
+} from './workflow.js';
 import { migrateLibrary, readLibrary, applyLibraryCommand } from './library.js';
 import type { LibraryCommand } from '../shared/types.js';
 import { sha256 } from './parser.js';
@@ -61,7 +67,7 @@ export interface AddVersionInput {
   sourceSize?: number | null;
 }
 
-const CURRENT_SCHEMA_VERSION = 8;
+const CURRENT_SCHEMA_VERSION = 9;
 
 export function newId(prefix = ''): string {
   return `${prefix}${crypto.randomBytes(8).toString('hex')}`;
@@ -78,6 +84,7 @@ export class WorkbenchDatabase {
   public readonly db: DatabaseSync;
   private txDepth = 0;
   private txCreatedBlobs: Set<string>[] = [];
+  private txPostCommitCleanupBlobs: Set<string>[] = [];
 
   constructor(dataDir: string) {
     if (!dataDir || !String(dataDir).trim()) {
@@ -114,23 +121,35 @@ export class WorkbenchDatabase {
     }
     this.txDepth = depth + 1;
     const createdFrame = new Set<string>();
+    const cleanupFrame = new Set<string>();
     this.txCreatedBlobs.push(createdFrame);
+    this.txPostCommitCleanupBlobs.push(cleanupFrame);
     try {
       const result = fn();
       if (depth === 0) {
         this.db.exec('COMMIT');
         this.txCreatedBlobs.pop();
+        this.txPostCommitCleanupBlobs.pop();
+        for (const h of cleanupFrame) {
+          this.tryRemoveUnreferencedBlob(h);
+        }
       } else {
         this.db.exec(`RELEASE SAVEPOINT ${spName}`);
         this.txCreatedBlobs.pop();
-        const parentFrame = this.txCreatedBlobs[this.txCreatedBlobs.length - 1];
-        if (parentFrame) {
-          for (const h of createdFrame) parentFrame.add(h);
+        this.txPostCommitCleanupBlobs.pop();
+        const parentCreated = this.txCreatedBlobs[this.txCreatedBlobs.length - 1];
+        if (parentCreated) {
+          for (const h of createdFrame) parentCreated.add(h);
+        }
+        const parentCleanup = this.txPostCommitCleanupBlobs[this.txPostCommitCleanupBlobs.length - 1];
+        if (parentCleanup) {
+          for (const h of cleanupFrame) parentCleanup.add(h);
         }
       }
       return result;
     } catch (err) {
       this.txCreatedBlobs.pop();
+      this.txPostCommitCleanupBlobs.pop();
       try {
         if (depth === 0) {
           this.db.exec('ROLLBACK');
@@ -255,6 +274,9 @@ export class WorkbenchDatabase {
       if (current < 7) {
         this.db.exec("UPDATE documents SET status='iterating' WHERE status='draft'");
       }
+      if (current < 9) {
+        backfillProjectDocumentsFromTasks(this.db);
+      }
       if (current < CURRENT_SCHEMA_VERSION) {
         this.db
           .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)")
@@ -324,6 +346,15 @@ export class WorkbenchDatabase {
 
   saveBlob(buffer: Buffer): string {
     return this.saveBlobDetailed(buffer).hash;
+  }
+
+  scheduleBlobCleanup(hash: string | null | undefined): void {
+    if (!hash) return;
+    if (this.txPostCommitCleanupBlobs.length > 0) {
+      this.txPostCommitCleanupBlobs[this.txPostCommitCleanupBlobs.length - 1].add(hash);
+    } else {
+      this.tryRemoveUnreferencedBlob(hash);
+    }
   }
 
   tryRemoveUnreferencedBlob(hash: string): void {
@@ -821,10 +852,10 @@ export class WorkbenchDatabase {
       this.db
         .prepare('UPDATE versions SET pdf_blob_hash = ?, pdf_size = ? WHERE id = ?')
         .run(pdfHash, pdfBuffer.length, verId);
+      if (prevHash && prevHash !== pdfHash) {
+        this.scheduleBlobCleanup(prevHash);
+      }
     });
-    if (prevHash) {
-      this.tryRemoveUnreferencedBlob(prevHash);
-    }
     return this.getVersionById(verId);
   }
 
@@ -832,12 +863,14 @@ export class WorkbenchDatabase {
     const existing = this.getVersionById(verId);
     if (!existing) return null;
     const prevHash = existing.pdf_blob_hash || null;
-    this.db
-      .prepare('UPDATE versions SET pdf_blob_hash = NULL, pdf_size = 0 WHERE id = ?')
-      .run(verId);
-    if (prevHash) {
-      this.tryRemoveUnreferencedBlob(prevHash);
-    }
+    this.withTransaction(() => {
+      this.db
+        .prepare('UPDATE versions SET pdf_blob_hash = NULL, pdf_size = 0 WHERE id = ?')
+        .run(verId);
+      if (prevHash) {
+        this.scheduleBlobCleanup(prevHash);
+      }
+    });
     return this.getVersionById(verId);
   }
 
@@ -1285,6 +1318,7 @@ export class WorkbenchDatabase {
     collections: number;
     tasks: number;
     sources: number;
+    missingFiles: number;
   } {
     fs.mkdirSync(destDir, { recursive: true });
     const docs = this.db
@@ -1293,6 +1327,8 @@ export class WorkbenchDatabase {
     let docCount = 0;
     let verCount = 0;
     let pdfCount = 0;
+    const missingItems: { kind: 'version' | 'pdf' | 'source'; title: string; detail: string }[] = [];
+    const plainTextExts = new Set(['.md', '.markdown', '.txt', '.json', '.csv', '.ts', '.tsx', '.js', '.py', '.html', '.css', '.yml', '.yaml']);
 
     for (const { id } of docs) {
       const detail = this.getDocumentWithVersions(id);
@@ -1304,22 +1340,47 @@ export class WorkbenchDatabase {
       const manifestVersions = detail.versions.map((v) => {
         const ext = v.file_ext || '.md';
         const baseName = `${sanitizeFileName(v.version_label)}_${sanitizeFileName(v.ai_model)}`;
-        const outFile = path.join(docDir, `${baseName}${ext}`);
+        let exportedFile = `${baseName}${ext}`;
+        let originalMissing = false;
         const blob = this.readBlob(v.blob_hash);
         if (blob) {
-          fs.writeFileSync(outFile, blob);
+          fs.writeFileSync(path.join(docDir, exportedFile), blob);
         } else {
-          fs.writeFileSync(outFile, v.content_text || '', 'utf8');
+          originalMissing = true;
+          missingItems.push({
+            kind: 'version',
+            title: detail.title,
+            detail: `${v.version_label} (${v.file_name || exportedFile}) 原始文件缺失`,
+          });
+          if (plainTextExts.has(ext.toLowerCase()) && !v.is_binary) {
+            fs.writeFileSync(path.join(docDir, exportedFile), v.content_text || '', 'utf8');
+          } else {
+            exportedFile = `${baseName}.missing-original.txt`;
+            const fallbackBody = [
+              `[墨序导出提示] 原件文件 (${v.file_name || ext}) 在本地快照仓中缺失，以下为已索引的纯文本提取内容：`,
+              '',
+              v.content_text || '(无可用纯文本内容)',
+            ].join('\n');
+            fs.writeFileSync(path.join(docDir, exportedFile), fallbackBody, 'utf8');
+          }
         }
         verCount++;
 
         let pdfFileName: string | null = null;
+        let pdfMissing = false;
         if (v.pdf_blob_hash) {
           const pdfBuf = this.readBlob(v.pdf_blob_hash);
           if (pdfBuf) {
             pdfFileName = `${baseName}${ext.toLowerCase() === '.pdf' ? '_attached' : ''}.pdf`;
             fs.writeFileSync(path.join(docDir, pdfFileName), pdfBuf);
             pdfCount++;
+          } else {
+            pdfMissing = true;
+            missingItems.push({
+              kind: 'pdf',
+              title: detail.title,
+              detail: `${v.version_label} 附属 PDF 快照缺失`,
+            });
           }
         }
 
@@ -1331,8 +1392,10 @@ export class WorkbenchDatabase {
           prompt: v.prompt,
           note: v.note,
           file_name: v.file_name,
-          exported_file: `${baseName}${ext}`,
+          exported_file: exportedFile,
+          ...(originalMissing ? { original_missing: true } : {}),
           ...(pdfFileName ? { pdf_file: pdfFileName } : {}),
+          ...(pdfMissing ? { pdf_missing: true } : {}),
           created_at: v.created_at,
         };
       });
@@ -1460,11 +1523,23 @@ export class WorkbenchDatabase {
               fs.writeFileSync(path.join(srcDir, `${idx + 1}-${sanitizeFileName(s.name)}`), bytes);
               sourceCount++;
             } catch {
-              // skip missing blob gracefully
+              missingItems.push({
+                kind: 'source',
+                title: task.title,
+                detail: `原始资料「${s.name}」快照缺失`,
+              });
             }
           });
         }
       }
+    }
+
+    if (missingItems.length > 0) {
+      fs.writeFileSync(
+        path.join(destDir, '_export-warnings.json'),
+        JSON.stringify({ missingCount: missingItems.length, items: missingItems }, null, 2),
+        'utf8'
+      );
     }
 
     return {
@@ -1475,6 +1550,7 @@ export class WorkbenchDatabase {
       collections: library.collections.length,
       tasks: work.tasks.length,
       sources: sourceCount,
+      missingFiles: missingItems.length,
     };
   }
 

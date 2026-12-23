@@ -180,3 +180,64 @@ test('project-only workflow task without collection automatically links generate
   db.changeLibrary({ type: 'linkProject', projectId: projectB, documentIds: [produced.docId!] });
   assert.equal(db.getLibrary().projectMembers.length, 2);
 });
+
+test('P1 #6: v9 migration idempotently backfills historical project-only tasks into project_documents once', async (ctx) => {
+  const app = env(ctx);
+  const projectId = app.db.changeLibrary({ type: 'save', kind: 'project', name: '历史项目', description: '', color: '' }).id;
+  const t = await app.apply(null, { type: 'create', fields: { ...fields, projectId, collectionId: null } });
+  const produced = await app.apply(t, { type: 'result', text: '旧版本生成的正文', note: 'v1', model: 'Claude' });
+  assert.ok(produced.docId);
+
+  // Simulate pre-v9 state: remove project_documents link and downgrade schema_version to 8
+  app.db.db.prepare('DELETE FROM project_documents WHERE project_id = ? AND document_id = ?').run(projectId, produced.docId);
+  app.db.db.exec("UPDATE meta SET value = '8' WHERE key = 'schema_version'");
+  assert.equal(app.db.getLibrary().projectMembers.length, 0);
+
+  // Reopen triggers one-time v9 backfill
+  let db = app.reopen();
+  assert.equal(db.getLibrary().projectMembers.length, 1);
+  assert.equal(db.getLibrary().projectMembers[0].document_id, produced.docId);
+
+  // If user later manually unlinks it, reopening again MUST NOT re-add it!
+  db.changeLibrary({ type: 'unlinkProject', projectId, documentIds: [produced.docId!] });
+  assert.equal(db.getLibrary().projectMembers.length, 0);
+  db = app.reopen();
+  assert.equal(db.getLibrary().projectMembers.length, 0);
+});
+
+test('P2 #7: moving a collection between projects updates workIndex and task body so task only appears in new project', async (ctx) => {
+  const app = env(ctx);
+  const projA = app.db.changeLibrary({ type: 'save', kind: 'project', name: '项目 A', description: '', color: '' }).id;
+  const projB = app.db.changeLibrary({ type: 'save', kind: 'project', name: '项目 B', description: '', color: '' }).id;
+  const col = app.db.changeLibrary({
+    type: 'save',
+    kind: 'collection',
+    name: '可移动资料集',
+    projectId: projA,
+    description: '',
+    color: '',
+  }).id;
+
+  const task = await app.apply(null, { type: 'create', fields: { ...fields, projectId: projA, collectionId: col } });
+  assert.equal(workIndex(app.db.db).tasks[0].projectId, projA);
+
+  // Move collection from Project A -> Project B
+  app.db.changeLibrary({
+    type: 'save',
+    kind: 'collection',
+    id: col,
+    name: '可移动资料集',
+    projectId: projB,
+    description: '',
+    color: '',
+  });
+
+  // Immediately after move (before restart): index & detail both show Project B only
+  assert.equal(workIndex(app.db.db).tasks[0].projectId, projB);
+  assert.equal(workTask(app.db.db, task.id).projectId, projB);
+
+  // After reopen: still strictly Project B only
+  const db = app.reopen();
+  assert.equal(workIndex(db.db).tasks[0].projectId, projB);
+  assert.equal(workTask(db.db, task.id).projectId, projB);
+});

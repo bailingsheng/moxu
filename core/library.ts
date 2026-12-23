@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import type { Collection, Library, LibraryCommand, LibraryResult, Membership, ProjectMembership, SpaceItem } from '../shared/types.js';
+import { syncWorkTaskProjects } from './workflow.js';
 
 export function migrateLibrary(db: DatabaseSync) {
   db.exec(`
@@ -89,6 +90,7 @@ export function applyLibraryCommand(db: DatabaseSync, cmd: LibraryCommand): Libr
     if (cmd.type === 'delete') {
       if (!prior) throw new Error('请选择要删除的项目或资料集');
       db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
+      syncWorkTaskProjects(db);
     } else if (cmd.type === 'reorder') {
       const rows = project
         ? db.prepare('SELECT id FROM projects ORDER BY sort_order,id').all()
@@ -113,7 +115,12 @@ export function applyLibraryCommand(db: DatabaseSync, cmd: LibraryCommand): Libr
         db.prepare(`INSERT INTO ${table}(id,name,description,color,sort_order,created_at,updated_at)
           VALUES(?,?,?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM ${table}),?,?)`).run(id,name,desc,color,now,now);
       }
-      if (!project) db.prepare('UPDATE collections SET project_id=?,cover=? WHERE id=?').run(parent,cover,id);
+      if (!project) {
+        db.prepare('UPDATE collections SET project_id=?,cover=? WHERE id=?').run(parent,cover,id);
+        if (prior && (prior.project_id ?? null) !== parent) {
+          syncWorkTaskProjects(db);
+        }
+      }
     }
     return { id, changed: 1 };
   }

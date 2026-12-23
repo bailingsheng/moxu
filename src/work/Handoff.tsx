@@ -11,7 +11,8 @@ function safe(name:string) {
   return name.replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').replace(/^\.+/,'_');
 }
 export function Handoff({step:s}:{step?:Step}) {
-  const {task:t,doc,dialog,save,toast} = useTask();
+  const {task:t,doc,dialog,save,toast,locale} = useTask();
+  const isEn = locale === 'en';
   const prev = branches(t,s);
   const checkpoint = lastCheckpoint(t,s);
   const resume = checkpoint?.stepId && checkpoint.stepId===s?.id ? checkpoint.next : '';
@@ -68,42 +69,42 @@ export function Handoff({step:s}:{step?:Step}) {
       await record(zip?'已生成资料包':'已生成 Markdown');
     } catch(e) {report(errorText(e));} finally {wait(false);}
   }
-  return <Modal title="AI 上下文接力" wide ok="复制接力说明" disabled={exporting||missing} close={()=>dialog(null)}
+  return <Modal locale={locale} title={isEn ? 'AI Context Handoff' : 'AI 上下文接力'} wide ok={isEn ? 'Copy Handoff Prompt' : '复制接力说明'} disabled={exporting||missing} close={()=>dialog(null)}
     submit={async()=>{
-      if (!next.trim()) throw Error('请补充下一步任务');
+      if (!next.trim()) throw Error(isEn ? 'Enter the next step task' : '请补充下一步任务');
       try { await navigator.clipboard.writeText(text); }
-      catch { throw Error('无法访问剪贴板。可选中预览文字手动复制，或导出 Markdown。'); }
-      await record('已复制说明');
+      catch { throw Error(isEn ? 'Clipboard unavailable. Copy from preview or export Markdown.' : '无法访问剪贴板。可选中预览文字手动复制，或导出 Markdown。'); }
+      await record(isEn ? 'Prompt copied' : '已复制说明');
     }}
-    extra={<><button className="btn-outline" disabled={exporting||missing} type="button" onClick={()=>deliver(true)}><Download size={14}/>导出资料包</button>
-      <button className="btn-ghost" type="button" disabled={exporting||missing} onClick={()=>deliver(false)}>导出 Markdown</button></>}>
+    extra={<><button className="btn-outline" disabled={exporting||missing} type="button" onClick={()=>deliver(true)}><Download size={14}/>{isEn ? 'Export ZIP Pack' : '导出资料包'}</button>
+      <button className="btn-ghost" type="button" disabled={exporting||missing} onClick={()=>deliver(false)}>{isEn ? 'Export Markdown' : '导出 Markdown'}</button></>}>
     <div className="wk-transfer">
       <div>
-        <Field label="接手模型（手动传递）"><input className="input" list="wk-models" value={target}
-          placeholder="选填，例如 ChatGPT" onChange={e=>setTarget(e.target.value)}/></Field>
-        <h3>接力内容</h3>
-        <div className="wk-options">{['精简','标准','完整'].map(m=><button type="button" key={m} aria-pressed={m===mode} onClick={()=>preset(m)}>{m}</button>)}</div>
-        <label className="wk-check"><input type="checkbox" checked={goal} onChange={()=>incGoal(!goal)}/>原始需求</label>
-        <label className="wk-check"><input type="checkbox" checked={decisions} onChange={()=>incDecisions(!decisions)}/>已确认的方案</label>
-        {!!history.length && <details open={history.length<5}><summary>记录与结论 · {logs.length} / {history.length}</summary>
+        <Field label={isEn ? 'Target Model (manual handoff)' : '接手模型（手动传递）'}><input className="input" list="wk-models" value={target}
+          placeholder={isEn ? 'Optional, e.g. ChatGPT' : '选填，例如 ChatGPT'} onChange={e=>setTarget(e.target.value)}/></Field>
+        <h3>{isEn ? 'Include Context' : '接力内容'}</h3>
+        <div className="wk-options">{(['精简','标准','完整'] as const).map(m=><button type="button" key={m} aria-pressed={m===mode} onClick={()=>preset(m)}>{isEn ? (m==='精简'?'Minimal':m==='标准'?'Standard':'Full') : m}</button>)}</div>
+        <label className="wk-check"><input type="checkbox" checked={goal} onChange={()=>incGoal(!goal)}/>{isEn ? 'Original Goal' : '原始需求'}</label>
+        <label className="wk-check"><input type="checkbox" checked={decisions} onChange={()=>incDecisions(!decisions)}/>{isEn ? 'Confirmed Decisions' : '已确认的方案'}</label>
+        {!!history.length && <details open={history.length<5}><summary>{isEn ? 'Logs & Checkpoints' : '记录与结论'} · {logs.length} / {history.length}</summary>
           {history.map((e,i)=><label className="wk-check" title={when(e.at)+' · '+e.text.slice(0,180)} key={i}>
             <input type="checkbox" checked={logs.includes(i)} onChange={()=>setLogs(toggle(logs,i))}/>
             <span>{e.model} · {e.text.slice(0,35)}</span></label>)}</details>}
-        {doc && <><h3>版本{mode==='精简'?'（仅文件）':''}</h3>
+        {doc && <><h3>{isEn ? (mode==='精简'?'Versions (files only)':'Versions') : ('版本'+(mode==='精简'?'（仅文件）':''))}</h3>
           {doc.versions.map(v=><label key={v.id} className="wk-check"><input type="checkbox" checked={versions.includes(v.id)}
             onChange={()=>choose(toggle(versions,v.id))}/>{v.version_label} · {v.ai_model} · {v.file_name}</label>)}</>}
-        {missing && <div className="wk-error">有版本暂不可用。
-          <button type="button" className="btn-ghost" onClick={()=>choose(selected.map(v=>v.id))}>移除不可用版本</button></div>}
-        {!!t.sources.length && <><h3>原始资料 · {ids.length} / {t.sources.length}</h3>
-          <button type="button" className="btn-ghost" onClick={()=>pick(ids.length?[]:t.sources.map(f=>f.id))}>{ids.length?'取消全选':'全选'}</button>
+        {missing && <div className="wk-error">{isEn ? 'Some versions are unavailable.' : '有版本暂不可用。'}
+          <button type="button" className="btn-ghost" onClick={()=>choose(selected.map(v=>v.id))}>{isEn ? 'Remove missing' : '移除不可用版本'}</button></div>}
+        {!!t.sources.length && <><h3>{isEn ? 'Sources' : '原始资料'} · {ids.length} / {t.sources.length}</h3>
+          <button type="button" className="btn-ghost" onClick={()=>pick(ids.length?[]:t.sources.map(f=>f.id))}>{ids.length?(isEn?'Clear All':'取消全选'):(isEn?'Select All':'全选')}</button>
           {t.sources.map(f=><label className="wk-check" key={f.id}><input type="checkbox" checked={ids.includes(f.id)}
             onChange={()=>pick(toggle(ids,f.id))}/>{f.name}</label>)}</>}
       </div>
-      <div><div className="wk-heading"><h3>上下文预览</h3><small>{text.length.toLocaleString()} 字符</small></div>
+      <div><div className="wk-heading"><h3>{isEn ? 'Context Preview' : '上下文预览'}</h3><small>{text.length.toLocaleString()} {isEn ? 'chars' : '字符'}</small></div>
         <pre>{text}</pre></div>
     </div>
-    <Field label="下一步希望 AI 做什么？"><textarea required rows={2} className="textarea" value={next} onChange={e=>setNext(e.target.value)}/></Field>
-    <small className="wk-meta"><ShieldCheck size={15}/>不会自动发给其他 AI。复制仅含文字，ZIP 资料包包含所选文件。</small>
+    <Field label={isEn ? 'What should the next AI do?' : '下一步希望 AI 做什么？'}><textarea required rows={2} className="textarea" value={next} onChange={e=>setNext(e.target.value)}/></Field>
+    <small className="wk-meta"><ShieldCheck size={15}/>{isEn ? 'Never sent automatically. Copy includes text only; ZIP includes selected files.' : '不会自动发给其他 AI。复制仅含文字，ZIP 资料包包含所选文件。'}</small>
     {error && <span role="alert" className="wk-error">{error}</span>}
   </Modal>;
 }

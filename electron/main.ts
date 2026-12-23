@@ -24,7 +24,7 @@ import type {
 } from '../shared/types.js';
 import { finalizeExportFileName } from '../shared/sendName.js';
 import { changeWork, workIndex, workTask, sourceBytes, versionBytes } from '../core/workflow.js';
-import { writeFullBackupToFile, restoreFullBackupFromBuffer } from '../core/backup.js';
+import { writeFullBackupToFile, restoreFullBackupFromFile } from '../core/backup.js';
 import type { WorkRequest } from '../shared/workflow.js';
 import { WorkbenchDatabase, sanitizeFileName } from '../core/database.js';
 import { parseFileBuffer } from '../core/parser.js';
@@ -268,6 +268,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle('db:changeLibrary', (_e, command) => {
     const result = dbStore.changeLibrary(command);
     broadcastEvent({ type: 'library_updated' });
+    if (command?.type === 'save' || command?.type === 'delete') {
+      broadcastEvent({ type: 'work_updated' });
+    }
     return result;
   });
   ipcMain.handle('db:getFacets', () => dbStore.getFacets());
@@ -812,6 +815,7 @@ function registerIpcHandlers(): void {
       collections: summary.collections,
       tasks: summary.tasks,
       sources: summary.sources,
+      missingFiles: summary.missingFiles,
     };
   });
 
@@ -837,9 +841,9 @@ function registerIpcHandlers(): void {
       filters: [{ name: '墨序完整备份包', extensions: ['zip'] }],
     });
     if (res.canceled || res.filePaths.length === 0) return { restored: false };
-    const zipBuffer = fs.readFileSync(res.filePaths[0]);
     const dataDir = dbStore.dataDir;
-    const result = await restoreFullBackupFromBuffer(dataDir, zipBuffer, {
+    const result = await restoreFullBackupFromFile(dataDir, res.filePaths[0], {
+      getLiveStore: () => dbStore,
       beforeSwap: () => {
         watcherService.closeAll();
         dbStore.close();

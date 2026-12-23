@@ -159,7 +159,7 @@ export function ProjectOverview({
   const projectTasks = useMemo(
     () =>
       tasks
-        .filter((t) => t.projectId === project.id || (t.collectionId && collectionIds.has(t.collectionId)))
+        .filter((t) => (t.collectionId ? collectionIds.has(t.collectionId) : t.projectId === project.id))
         .sort((a, b) => b.updated.localeCompare(a.updated)),
     [tasks, project.id, collectionIds]
   );
