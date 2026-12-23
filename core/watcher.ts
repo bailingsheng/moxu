@@ -143,7 +143,7 @@ export class FolderWatcherService {
         const { docId, verId } = this.store.createDocumentWithVersion({
           title,
           category: watcherRow.category_default || '自动收录',
-          status: 'draft',
+          status: 'iterating',
           sourcePath: normalizedPath,
           sourceMtimeMs: mtimeMs,
           sourceSize: fileSize,
@@ -298,7 +298,7 @@ export class FolderWatcherService {
           const { docId, verId } = this.store.createDocumentWithVersion({
             title,
             category: 'AI直出',
-            status: 'draft',
+            status: 'iterating',
             sourcePath: normalizedPath,
             aiModel: 'AI直出',
             note: norm.noteHint ? `直出目录收录 · ${norm.noteHint}` : `直出目录收录 · ${fileName}`,

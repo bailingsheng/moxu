@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import {
+  Clock3, Workflow, PencilLine, RefreshCw,
   ChevronRight,
-  Layers,
+  ChevronsLeft,
+  FileText,
   CheckCircle2,
-  Pin,
+  Star,
   Plus,
   FolderSync,
   Sun,
@@ -14,14 +16,17 @@ import {
 import type { AppLocale, Facets } from '../types';
 import { getModelColor } from '../utils';
 import { t } from '../i18n';
+import { ProjectTree } from './ProjectTree';
 import moxuIcon from '../assets/moxu-icon.png';
 
-export type NavView = 'all' | 'final' | 'pinned';
+export type NavView = 'work' | 'drafts' | 'iterating' | 'all' | 'final' | 'pinned' | 'recent' | 'project' | 'collection';
 
 interface SidebarProps {
   locale: AppLocale;
+  onCollapse: () => void;
   view: NavView;
   onViewChange: (v: NavView) => void;
+  draftCount: number;
   facets: Facets | null;
   filterModel: string;
   onFilterModel: (m: string) => void;
@@ -39,8 +44,10 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   locale,
+  onCollapse,
   view,
   onViewChange,
+  draftCount,
   facets,
   filterModel,
   onFilterModel,
@@ -54,17 +61,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
 }) => {
   const stats = facets?.stats;
-  const [tagsOpen, setTagsOpen] = useState<boolean>(
-    () => localStorage.getItem('moxu_tags_open') === '1'
-  );
-  const showTags = tagsOpen || Boolean(filterCategory);
-
+  const [modelsOpen, setModelsOpen] = useState(() => localStorage.getItem('moxu_models_open') === '1');
+  const [tagsOpen, setTagsOpen] = useState(() => localStorage.getItem('moxu_tags_open'));
+  const showTags = tagsOpen === '1';
   const toggleTags = () => {
-    setTagsOpen((prev) => {
-      const next = !prev;
-      localStorage.setItem('moxu_tags_open', next ? '1' : '0');
-      return next;
-    });
+    const value = showTags ? '0' : '1';
+    localStorage.setItem('moxu_tags_open', value);
+    setTagsOpen(value);
   };
 
   return (
@@ -74,36 +77,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <img src={moxuIcon} alt="墨序" className="brand-icon-img" />
           <span>{t(locale, 'brand')}</span>
         </div>
-        <button
-          className="btn-icon app-no-drag"
-          onClick={onToggleTheme}
-          title={theme === 'light' ? '切换到深色模式' : '切换到浅色模式'}
-        >
-          {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+        <button className="btn-icon app-no-drag" onClick={onCollapse} title="收起导航栏">
+          <ChevronsLeft size={16} />
         </button>
       </div>
 
       <div className="sidebar-actions">
-        <button className="btn-primary-full" onClick={onOpenCapture}>
+        <button className="btn-primary-full" onClick={onOpenCapture} title="收录文档或导入文件">
           <Plus size={15} strokeWidth={2.2} />
           <span>{t(locale, 'captureBtn')}</span>
         </button>
       </div>
 
       <div className="sidebar-scroll">
-        <div className="nav-section">
-          <div className="nav-section-title">{t(locale, 'views')}</div>
+        <div className="nav-section nav-primary" data-view={view} aria-label={t(locale, 'views')}>
+          <button className={`nav-item ${view === 'work' ? 'active' : ''}`} onClick={() => onViewChange('work')}>
+            <span className="nav-item-left"><Workflow size={15}/>{locale === 'en' ? 'Workflows' : '工作流'}</span>
+          </button>
+          <button className={`nav-item ${view === 'drafts' ? 'active' : ''}`} onClick={() => onViewChange('drafts')}>
+            <span className="nav-item-left"><PencilLine size={15}/>{t(locale,'draft')}</span>
+            <span className="nav-count">{draftCount}</span>
+          </button>
           <button
             className={`nav-item ${view === 'all' ? 'active' : ''}`}
             onClick={() => onViewChange('all')}
           >
             <span className="nav-item-left">
-              <Layers size={14} />
+              <FileText size={15} />
               <span className="nav-item-label">{t(locale, 'allDocs')}</span>
             </span>
             <span className="nav-count">{stats?.total_documents ?? 0}</span>
           </button>
 
+          <button className={`nav-item ${view === 'iterating' ? 'active' : ''}`} onClick={() => onViewChange('iterating')}>
+            <span className="nav-item-left"><RefreshCw size={14}/>{t(locale,'iterating')}</span>
+            <span className="nav-count">{stats ? stats.total_documents - stats.final_documents : 0}</span>
+          </button>
           <button
             className={`nav-item ${view === 'final' ? 'active' : ''}`}
             onClick={() => onViewChange('final')}
@@ -120,17 +129,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={() => onViewChange('pinned')}
           >
             <span className="nav-item-left">
-              <Pin size={14} />
+              <Star size={15} />
               <span className="nav-item-label">{t(locale, 'pinnedDocs')}</span>
             </span>
             <span className="nav-count">{stats?.pinned_documents ?? 0}</span>
           </button>
+          <button className={`nav-item ${view === 'recent' ? 'active' : ''}`} onClick={() => onViewChange('recent')}>
+            <span className="nav-item-left"><Clock3 size={15}/><span>{locale === 'en' ? 'Recently opened' : '最近使用'}</span></span>
+          </button>
         </div>
+
+        <ProjectTree />
 
         {facets && facets.models.length > 0 && (
           <div className="nav-section">
             <div className="nav-section-title">
-              <span>{t(locale, 'sourceAi')}</span>
+              <button type="button" className={`nav-section-toggle ${modelsOpen ? 'open' : ''}`}
+                aria-expanded={modelsOpen} onClick={() => {
+                  localStorage.setItem('moxu_models_open', modelsOpen ? '0' : '1');
+                  setModelsOpen(!modelsOpen);
+                }}>
+                <ChevronRight size={11} className="nav-section-chevron" />{t(locale, 'sourceAi')}
+              </button>
               {filterModel && (
                 <button
                   className="sample-banner-btn"
@@ -141,7 +161,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               )}
             </div>
-            {facets.models.map((m) => {
+            {modelsOpen && facets.models.map((m) => {
               const isActive = filterModel === m.name;
               return (
                 <button
@@ -226,9 +246,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </span>
         </button>
 
-        <button className="btn-icon" onClick={onOpenSettings} title={t(locale, 'settings')}>
-          <Settings size={14} />
-        </button>
+        <div className="sidebar-bottom-row">
+          <button className="btn-ghost" onClick={onOpenSettings} title={t(locale, 'settings')}>
+            <Settings size={15} />{t(locale, 'settings')}
+          </button>
+          <button
+            className="btn-icon app-no-drag"
+            onClick={onToggleTheme}
+            title={theme === 'light' ? '切换到深色模式' : '切换到浅色模式'}
+          >
+            {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+          </button>
+        </div>
       </div>
     </aside>
   );

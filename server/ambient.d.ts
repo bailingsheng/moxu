@@ -6,6 +6,7 @@ declare module 'express' {
     query: Record<string, string | string[] | undefined>;
     body: Record<string, unknown>;
     path: string;
+    files?: NonNullable<Request['file']>[];
     file?: {
       originalname: string;
       mimetype: string;
@@ -50,6 +51,7 @@ declare module 'multer' {
   import type { RequestHandler } from 'express';
 
   interface MulterInstance {
+    array(fieldName: string, count: number): RequestHandler;
     single(fieldName: string): RequestHandler;
   }
 

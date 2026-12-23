@@ -61,6 +61,138 @@ test('creates linear versions, unique branch labels, and locks current version',
   }
 });
 
+function space(store: WorkbenchDatabase, name: string, projectId?: string | null) {
+  return store.changeLibrary({ type: 'save', kind: projectId === undefined ? 'project' : 'collection',
+    name, projectId, description: '', color: '' }).id;
+}
+
+test('upgrading pre-project databases keeps the original files, history and links on reopen', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moxu-migration-'));
+  let store = new WorkbenchDatabase(dir);
+  try {
+    const { docId, verId } = store.createDocumentWithVersion({ title: '备考', contentText: '旧库初稿' });
+    const v2 = store.addVersionToDocument({ documentId: docId, contentText: '旧库定稿' });
+    // Recreate the previous schema only inside this disposable test database.
+    store.db.exec(`
+      DROP TABLE collection_documents;
+      DROP TABLE collections;
+      DROP TABLE projects;
+      UPDATE meta SET value='5' WHERE key='schema_version';
+    `);
+    store.close();
+    store = new WorkbenchDatabase(dir);
+    assert.deepEqual(store.getLibrary(), { projects: [], collections: [], members: [] });
+    const c = space(store, '复习', space(store, '期末'));
+    store.changeLibrary({ type: 'link', collectionId: c, documentIds: [docId] });
+    store.changeLibrary({ type: 'fix', collectionId: c, documentId: docId, versionId: verId });
+    store.close();
+    store = new WorkbenchDatabase(dir);
+    assert.equal(store.getLibrary().members[0].fixed_version_id, verId);
+    const doc = store.getDocumentWithVersions(docId)!;
+    assert.equal(doc.current_version_id, v2.id);
+    assert.equal(doc.versions.length, 2);
+    assert.equal(doc.versions.find(v => v.id === verId)?.content_text, '旧库初稿');
+    assert.equal(doc.versions.find(v => v.id === v2.id)?.content_text, '旧库定稿');
+    for (const version of doc.versions) {
+      assert.equal(store.readBlob(version.blob_hash)?.toString('utf8'), version.content_text);
+    }
+    assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally {
+    if (store.db.isOpen) store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('collections share documents and keep independent versions across trash and restore', () => {
+  const { store, cleanup } = createTempDb();
+  try {
+    const p = space(store, '期末考试');
+    const a = space(store, '传热学', p);
+    const b = space(store, '考前必看', p);
+    const { docId, verId } = store.createDocumentWithVersion({ collectionId: a, contentText: '初稿', aiModel: 'ChatGPT' });
+    const latest = store.addVersionToDocument({ documentId: docId, collectionId: b, contentText: '定稿', aiModel: 'Claude' });
+    store.changeLibrary({ type: 'fix', collectionId: b, documentId: docId, versionId: verId });
+    const member = (id: string) => store.getLibrary().members.find(m => m.collection_id === id)!;
+    assert.equal(member(a).fixed_version_id, null);
+    assert.equal(member(a).ai_model, 'Claude');
+    assert.equal(member(b).ai_model, 'ChatGPT');
+    assert.equal(member(b).fixed_label, 'v1');
+    assert.equal(store.getDocumentWithVersions(docId)?.current_version_id, latest.id);
+    assert.equal(store.changeLibrary({ type: 'link', collectionId: b, documentIds: [docId,docId] }).changed, 0);
+    assert.equal(member(b).fixed_version_id, verId);
+    store.deleteVersion(verId);
+    assert.equal(member(b).fixed_label, null);
+    assert.equal(member(b).ai_model, 'Claude');
+    store.restoreVersion(verId);
+    assert.equal(member(b).fixed_label, 'v1');
+    store.deleteDocument(docId);
+    assert.equal(store.getLibrary().members.length, 0);
+    store.restoreDocument(docId);
+    assert.equal(store.getLibrary().members.length, 2);
+    store.deleteVersion(verId);
+    store.permanentlyDeleteVersion(verId);
+    assert.equal(member(b).fixed_version_id, null);
+    store.changeLibrary({ type: 'delete', kind: 'project', id: p });
+    assert.ok(store.getLibrary().collections.every(c => !c.project_id));
+    store.changeLibrary({ type: 'delete', kind: 'collection', id: a });
+    assert.equal(store.getLibrary().members.length, 1);
+    store.changeLibrary({ type: 'unlink', collectionId: b, documentIds: [docId] });
+    assert.equal(store.getLibrary().members.length, 0);
+    assert.equal(store.getDocumentWithVersions(docId)?.current_version_id, latest.id);
+  } finally { cleanup(); }
+});
+
+test('manual sort preserves group order and keeps sibling collections in their project', () => {
+  const { store, cleanup } = createTempDb();
+  try {
+    const p = space(store, '项目');
+    const a = space(store, '资料一', p);
+    const b = space(store, '资料二', p);
+    const c = space(store, '独立', null);
+    const reorder = { type: 'reorder' as const, kind: 'collection' as const, id: b, targetId: a, after: false };
+    store.changeLibrary(reorder);
+    assert.throws(() => store.changeLibrary({ ...reorder, targetId: c }));
+    assert.deepEqual(store.getLibrary().collections.filter(item => item.project_id === p).map(item => item.id), [b, a]);
+
+    const [one,two,three,four] = ['一','二','三','四'].map(contentText =>
+      store.createDocumentWithVersion({ collectionId: a, contentText }).docId);
+    const move = { type: 'position' as const, collectionId: a, documentIds: [three,one], targetId: four, after: true };
+    store.changeLibrary(move);
+    const order = () => store.getLibrary().members.map(item => item.document_id);
+    assert.deepEqual(order(), [two,four,one,three]);
+    assert.throws(() => store.changeLibrary({ ...move, targetId: one }));
+    assert.throws(() => store.changeLibrary({ ...move, documentIds: [one,'missing'] }));
+    assert.deepEqual(order(), [two,four,one,three]);
+  } finally { cleanup(); }
+});
+
+test('batch membership and capture are atomic, and sorting and moving retain version choices', () => {
+  const { store, cleanup } = createTempDb();
+  try {
+    const a = space(store, 'A', null);
+    const b = space(store, 'B', null);
+    const one = store.createDocumentWithVersion({ collectionId: a, contentText: '正文一' });
+    const two = store.createDocumentWithVersion({ collectionId: a, contentText: '正文二' });
+    const cmd = { type: 'fix' as const, collectionId: a, documentId: one.docId };
+    assert.throws(() => store.changeLibrary({ ...cmd, versionId: two.verId }));
+    store.changeLibrary({ ...cmd, versionId: one.verId });
+    store.changeLibrary({ type: 'position', collectionId: a, documentIds: [one.docId], targetId: two.docId, after: true });
+    assert.deepEqual(store.getLibrary().members.map(m => m.document_id), [two.docId,one.docId]);
+    store.changeLibrary({ type: 'link', collectionId: b, documentIds: [two.docId] });
+    const move = { type: 'link' as const, collectionId: b, moveFrom: a };
+    assert.throws(() => store.changeLibrary({ ...move, documentIds: [one.docId,two.docId] }));
+    assert.equal(store.getLibrary().members.find(m => m.document_id === one.docId)?.collection_id, a);
+    store.changeLibrary({ ...move, documentIds: [one.docId] });
+    const moved = store.getLibrary().members.find(m => m.document_id === one.docId);
+    assert.equal(moved?.collection_id, b);
+    assert.equal(moved?.fixed_version_id, one.verId);
+    assert.throws(() => store.createDocumentWithVersion({ collectionId: 'missing', contentText: '无效资料集' }));
+    assert.throws(() => store.addVersionToDocument({ documentId: one.docId, collectionId: 'missing', contentText: '撤销' }));
+    assert.equal(store.listDocuments().length, 2);
+    assert.equal(store.getDocumentWithVersions(one.docId)?.versions.length, 1);
+  } finally { cleanup(); }
+});
+
 test('supports Chinese substring search, fallback on version deletion, and standard export', () => {
   const { store, dir, cleanup } = createTempDb();
   try {

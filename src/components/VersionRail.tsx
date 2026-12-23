@@ -1,18 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Copy, ExternalLink, GitBranch, GripVertical, Star } from 'lucide-react';
+import { Copy, ExternalLink, GitBranch, GripVertical, LockKeyhole, LockKeyholeOpen, ArrowDownUp, ChevronsRight, Network } from 'lucide-react';
 import type { VersionItem } from '../types';
 import { isElectronApp } from '../api';
 import {
   buildVersionTreeOrder,
   formatBytes,
   formatDateTime,
-  getModelColor,
+  formatShortClock,
   stripMarkdownPreview,
 } from '../utils';
 
 interface VersionRailProps {
   versions: VersionItem[];
   currentVersionId: string | null;
+  versionLocked: boolean;
+  onCollapse: () => void;
+  onCompare: (version: VersionItem) => void;
   selectedVersionId: string | null;
   previewFormat?: 'source' | 'pdf';
   onSelectVersion: (id: string) => void;
@@ -25,9 +28,16 @@ interface VersionRailProps {
   onSetCurrentVersion: (id: string) => void;
 }
 
+function byNewest(a: VersionItem, b: VersionItem) {
+  return Date.parse(b.created_at) - Date.parse(a.created_at) || b.version_number - a.version_number;
+}
+
 export const VersionRail: React.FC<VersionRailProps> = ({
   versions,
   currentVersionId,
+  versionLocked,
+  onCollapse,
+  onCompare,
   selectedVersionId,
   previewFormat = 'source',
   onSelectVersion,
@@ -39,7 +49,9 @@ export const VersionRail: React.FC<VersionRailProps> = ({
   onDragOutVersionPdf,
   onSetCurrentVersion,
 }) => {
-  const [orderMode, setOrderMode] = useState<'tree' | 'time'>('tree');
+  const [orderMode, setOrderMode] = useState<'tree' | 'time'>(() =>
+    localStorage.getItem('moxu_rail_order') === 'tree' ? 'tree' : 'time'
+  );
   const desktop = isElectronApp();
   const [showDragHint, setShowDragHint] = useState<boolean>(() => {
     if (!desktop) return false;
@@ -79,7 +91,7 @@ export const VersionRail: React.FC<VersionRailProps> = ({
     if (orderMode === 'time') {
       const byId = new Map(versions.map((v) => [v.id, v]));
       return [...versions]
-        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .sort(byNewest)
         .map((v) => ({
           version: v,
           depth: 0,
@@ -90,48 +102,65 @@ export const VersionRail: React.FC<VersionRailProps> = ({
     return buildVersionTreeOrder(versions);
   }, [versions, orderMode]);
 
+  const newest = useMemo(() => orderMode === 'time' ? items[0]?.version
+    : versions.reduce<VersionItem | undefined>((best, v) =>
+        !best || byNewest(v, best) < 0 ? v : best, undefined),
+  [items, orderMode, versions]);
+  const railRef = React.useRef<HTMLElement>(null);
+  useEffect(() => {
+    railRef.current?.querySelector('.version-node.active')?.scrollIntoView({ block: 'nearest' });
+  }, [selectedVersionId, orderMode]);
+
   return (
-    <aside className="version-rail">
+    <aside ref={railRef} className="version-rail" aria-label="版本演进">
       <div className="version-rail-header">
-        <span className="version-rail-title">版本演进 ({versions.length})</span>
-        <div className="segmented-mini" title="切换版本树顺序或时间倒序">
-          <button className={orderMode === 'tree' ? 'active' : ''} onClick={() => setOrderMode('tree')}>
-            版本序
-          </button>
-          <button className={orderMode === 'time' ? 'active' : ''} onClick={() => setOrderMode('time')}>
-            时间序
-          </button>
-        </div>
+        <span className="version-rail-title" title={`共 ${versions.length} 个版本`}>版本演进</span>
+        <button className="btn-icon" title={orderMode === 'time' ? '最新在上 · 切换版本树' : '版本树 · 切换时间倒序'}
+          onClick={() => {
+            const next = orderMode === 'time' ? 'tree' : 'time';
+            setOrderMode(next);
+            localStorage.setItem('moxu_rail_order', next);
+          }}>
+          {orderMode === 'time' ? <ArrowDownUp size={15} /> : <Network size={15} />}
+        </button>
+        <button className="btn-icon" title="收起版本演进栏" onClick={onCollapse}>
+          <ChevronsRight size={16} />
+        </button>
       </div>
 
       <div className="version-rail-scroll">
         <div className="version-spine-list">
-          {items.length > 1 && <div className="version-spine-track" />}
-
-          {items.map(({ version: v, depth, parentLabel, isBranch }, idx) => {
+          {items.map(({ version: v, depth, parentLabel, isBranch }) => {
             const isCurrent = v.id === currentVersionId;
+            const locked = isCurrent && versionLocked;
+            const isLatest = v.id === newest?.id;
             const isSelected = v.id === selectedVersionId;
             const showBranch = orderMode === 'tree' && depth > 0;
-            const previewNote = v.note || stripMarkdownPreview(v.content_text).slice(0, 68) || v.file_name;
-            const prevModel = idx > 0 ? (items[idx - 1].version.ai_model || '').trim() : '';
-            const currModel = (v.ai_model || '').trim();
-            const showModelName = idx === 0 || currModel !== prevModel;
-
+            const previewNote = v.note || stripMarkdownPreview(v.content_text.slice(0, 512)).slice(0, 68) || v.file_name;
             return (
               <div
                 key={v.id}
                 className="version-spine-row"
-                style={{ paddingLeft: showBranch ? Math.min(depth, 2) * 16 : 0 }}
+                style={{ '--indent': `${showBranch ? Math.min(depth, 2) * 14 : 0}px`, paddingLeft: 'var(--indent)' } as React.CSSProperties}
               >
                 <div className="version-spine-gutter">
                   {showBranch && <span className="version-branch-elbow" />}
                   <span
-                    className={`version-spine-dot ${isCurrent ? 'current' : ''} ${isSelected ? 'selected' : ''}`}
+                    className={`version-spine-dot ${isLatest ? 'current' : ''} ${isSelected ? 'selected' : ''}`}
                   />
                 </div>
 
                 <div
                   className={`version-node ${isSelected ? 'active' : ''}`}
+                  tabIndex={0}
+                  aria-current={isSelected ? 'true' : undefined}
+                  aria-label={`预览 ${v.version_label}`}
+                  onKeyDown={(e) => {
+                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      onSelectVersion(v.id);
+                    }
+                  }}
                   draggable={desktop}
                   onDragStart={(e) => {
                     if (!desktop || !onDragOutVersion) return;
@@ -150,18 +179,9 @@ export const VersionRail: React.FC<VersionRailProps> = ({
                 >
                   <div className="version-node-top">
                     <div className="version-node-left">
-                      <span className={`ver-pill ${isCurrent ? 'current' : ''}`}>{v.version_label}</span>
-                      {isCurrent && (
-                        <span
-                          style={{
-                            fontSize: 10.5,
-                            color: 'var(--gold)',
-                            fontWeight: 500,
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          当前版
-                        </span>
+                      <span className="version-id" title={v.version_label}>{v.version_label}</span>
+                      {!locked && (isLatest || isCurrent) && (
+                        <span className="version-state">{isLatest ? '最新' : '当前版'}</span>
                       )}
                       {parentLabel && isBranch && (
                         <span className="version-branch-tag" title={`从 ${parentLabel} 分叉`}>
@@ -171,34 +191,43 @@ export const VersionRail: React.FC<VersionRailProps> = ({
                       )}
                     </div>
 
-                    <div
-                      className={`version-node-actions ${isCurrent ? 'has-star' : ''}`}
-                      onClick={(e) => e.stopPropagation()}
+                    <button
+                      className={`version-lock ${locked ? 'locked' : ''}`}
+                      aria-pressed={locked}
+                      title={locked ? '解除锁定' : '锁定为当前正式版'}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      onClick={(e) => { e.stopPropagation(); onSetCurrentVersion(v.id); }}
                     >
-                      <button
-                        className={`tiny-icon-btn ${isCurrent ? 'starred' : ''}`}
-                        onClick={() => onSetCurrentVersion(v.id)}
-                        title={isCurrent ? '已是当前正式版' : '锁定为当前正式版'}
-                      >
-                        <Star size={12} fill={isCurrent ? 'currentColor' : 'none'} />
-                      </button>
-                    </div>
+                      {locked ? <><LockKeyhole size={12} />已锁定</> : <LockKeyholeOpen size={13} />}
+                    </button>
                   </div>
 
                   <div className="version-node-meta">
-                    <span className="meta-pill" title={`来源 AI：${v.ai_model}`}>
-                      <span className="model-dot" style={{ background: getModelColor(v.ai_model) }} />
-                      {showModelName && <span>{v.ai_model}</span>}
-                    </span>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--text-muted)' }}>
-                      {formatDateTime(v.created_at)}
-                    </span>
+                    <span title={v.ai_model}>{v.ai_model}</span>
+                    <time dateTime={v.created_at} title={formatDateTime(v.created_at)}>· {formatShortClock(v.created_at)}</time>
                   </div>
 
-                  {previewNote && <div className="version-node-note">{previewNote}</div>}
+                  {previewNote && <div className="version-node-note" title={previewNote}>{previewNote}</div>}
+
+                  {parentLabel && (
+                    <button className="compare-parent" title={`与 ${parentLabel} 对比`}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      onClick={(e) => { e.stopPropagation(); onCompare(v); }}>
+                      查看差异
+                    </button>
+                  )}
 
                   {Boolean(v.pdf_blob_hash) && (
                     <div
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`预览 ${v.version_label} 附属 PDF`}
+                      onKeyDown={(event) => {
+                        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                          event.preventDefault();
+                          onSelectVersionPdf?.(v.id);
+                        }
+                      }}
                       className={`version-pdf-strip ${isSelected && previewFormat === 'pdf' ? 'active' : ''}`}
                       draggable={desktop}
                       onDragStart={(e) => {

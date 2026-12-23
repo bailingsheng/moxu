@@ -1,6 +1,8 @@
-import React, { useMemo } from 'react';
-import { Search, X, Pin, FileText } from 'lucide-react';
-import type { DocumentSummary } from '../types';
+import React, { useMemo, useState, useRef, useEffect } from 'react';
+import { Search, X, FileText, ChevronsRight, Plus, MoreHorizontal, Pin, ArrowUpDown, CheckSquare } from 'lucide-react';
+import { useLibrary } from '../library';
+import { startLibraryDrag } from '../libraryDrag';
+import type { CollectionSort, DocumentSummary } from '../types';
 import {
   formatShortClock,
   getDateGroupLabel,
@@ -8,7 +10,13 @@ import {
   STATUS_META,
 } from '../utils';
 
+const sortNames: Record<CollectionSort, string> = {
+  manual: '手动排序', updated: '最近更新', added: '添加时间', name: '文档名称',
+};
+
 interface ListColumnProps {
+  recent: boolean;
+  onExpandNav?: () => void;
   documents: DocumentSummary[];
   selectedDocId: string | null;
   searchText: string;
@@ -33,6 +41,8 @@ function getOrderedAiModels(doc: DocumentSummary): string[] {
 
 export const ListColumn: React.FC<ListColumnProps> = ({
   documents,
+  recent,
+  onExpandNav,
   selectedDocId,
   searchText,
   onSearchTextChange,
@@ -45,11 +55,29 @@ export const ListColumn: React.FC<ListColumnProps> = ({
   onClearSamples,
   onSelectDocument,
 }) => {
+  const { collection, data, members, go, setDialog, itemMenu, showMenu, docMenu, perform, capture } = useLibrary();
+  const parent = data.projects.find(p => p.id === collection?.project_id);
+  const [selected, setSelected] = useState<string[]>([]);
+  const anchor = useRef<string | null>(null);
+  const chosen = useMemo(() => selected.filter(id => documents.some(d => d.id === id)), [selected,documents]);
+  const add = (e: React.MouseEvent) => {
+    if (collection) showMenu(e, [
+      { label: '从已有文档添加', run: () => setDialog({ type: 'pick', collection }) },
+      { label: '收录新文档或文件', run: capture },
+    ]);
+  };
+  useEffect(() => {
+    if (!chosen.length) return;
+    const clear = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) setSelected([]); };
+    window.addEventListener('keydown',clear);
+    return () => window.removeEventListener('keydown',clear);
+  },[chosen.length]);
   const hasFilters = Boolean(filterModel || filterStatus || filterCategory);
 
   // Unified chronological document list: pinned docs sit cleanly in a top group,
   // followed by all remaining documents grouped by 今天 / 昨天 / 近 7 天 / YYYY年M月.
   const groupedDocs = useMemo(() => {
+    if (collection || recent) return documents.length ? [{label: recent ? '最近使用' : '', items: documents}] : [];
     const pinned: DocumentSummary[] = [];
     const regular: DocumentSummary[] = [];
 
@@ -83,35 +111,54 @@ export const ListColumn: React.FC<ListColumnProps> = ({
       }
     }
     return groups;
-  }, [documents]);
+  }, [documents,collection,recent]);
 
+  const ordered = useMemo(() => groupedDocs.flatMap(g => g.items.map(doc => doc.id)),[groupedDocs]);
+  function choose(e: React.MouseEvent, id: string) {
+    const start = ordered.indexOf(anchor.current || selectedDocId || '');
+    const end = ordered.indexOf(id);
+    if (e.shiftKey && start >= 0) {
+      setSelected(ordered.slice(Math.min(start,end), Math.max(start,end)+1));
+    } else if (e.ctrlKey || e.metaKey) {
+      const current = chosen.length ? chosen : selectedDocId && selectedDocId !== id && ordered.includes(selectedDocId) ? [selectedDocId] : [];
+      setSelected(current.includes(id) ? current.filter(key => key !== id) : [...current,id]);
+      anchor.current = id;
+    } else {
+      setSelected([]);
+      anchor.current = id;
+      onSelectDocument(id);
+    }
+  }
   const renderDocCard = (doc: DocumentSummary) => {
+    const member = members.get(doc.id);
+    const ids = chosen.includes(doc.id) ? chosen : [doc.id];
+    const canSort = collection?.sort_mode === 'manual' && !hasFilters && !searchText;
+    const more = (e: React.MouseEvent) => docMenu(e, ids);
     const isActive = selectedDocId === doc.id;
     const ts = doc.latest_created_at || doc.updated_at;
     const models = getOrderedAiModels(doc);
-    const lastModel = models[models.length - 1];
-    const fileExt = doc.latest_file_ext || doc.current_file_ext || '';
-    const aiTooltip =
-      models.length > 1
-        ? `参与 AI：${models.slice(0, -1).join('、')} → 最后修改：${lastModel}`
-        : `来源 AI：${lastModel}`;
+    const displayModel = member?.ai_model || models[models.length - 1];
+    const fileExt = (member?.file_ext || doc.current_file_ext || doc.latest_file_ext || '').replace(/^\./, '').toUpperCase();
+    const aiTooltip = member
+      ? `${member.fixed_label ? '固定版 ' + member.fixed_label : '当前版'}来源：${displayModel} · 参与 AI：${models.join('、')}`
+      : models.length > 1
+        ? `参与 AI：${models.slice(0, -1).join('、')} → 最后修改：${displayModel}`
+        : `来源 AI：${displayModel}`;
 
     return (
+      <div key={doc.id} className="doc-row" onContextMenu={more}
+        data-drop-kind={canSort ? 'documents' : undefined} data-drop-id={doc.id} data-parent={collection?.id}>
       <button
-        key={doc.id}
-        className={`list-card compact ${isActive ? 'active' : ''}`}
-        onClick={() => onSelectDocument(doc.id)}
+        aria-current={isActive ? 'true' : undefined}
+        aria-pressed={chosen.includes(doc.id)}
+        className={`list-card ${(chosen.length ? chosen.includes(doc.id) : isActive) ? 'active' : ''}`}
+        onPointerDown={e => startLibraryDrag(e, {kind:'documents', ids, source:collection?.id},
+          ids.length > 1 ? `${ids.length} 篇文档` : doc.title, perform)}
+        onClick={e => choose(e,doc.id)}
       >
         <div className="list-card-top">
-          <span className="list-card-title" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-            {doc.pinned ? (
-              <Pin size={11} style={{ color: 'var(--gold)', flexShrink: 0 }} />
-            ) : null}
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {doc.title}
-            </span>
-          </span>
-          <span className="list-card-time">{formatShortClock(ts)}</span>
+          <span className="list-card-title" title={doc.title}>{doc.title}</span>
+          <span className="list-card-time">{chosen.includes(doc.id) ? <CheckSquare size={14}/> : formatShortClock(ts)}</span>
         </div>
 
         <div className="list-card-meta">
@@ -125,50 +172,81 @@ export const ListColumn: React.FC<ListColumnProps> = ({
                 />
               ))}
             </span>
-            <span>{lastModel}</span>
+            <span>{displayModel}</span>
           </span>
 
-          {fileExt && fileExt !== '.md' && (
-            <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-              {fileExt}
-            </span>
-          )}
+          <span className="list-file-type">
+            {fileExt}{(member?.has_pdf ?? doc.current_has_pdf) && fileExt !== 'PDF' ? ' · PDF' : ''}
+          </span>
+          {member?.fixed_version_id && <span className="fixed-tag" title={member.fixed_label
+            ? '此资料集使用固定版本' : '固定版已在回收站，暂时使用当前版'}>
+            <Pin size={11}/>{member.fixed_label || '已移除'}
+          </span>}
         </div>
       </button>
+      <button className="btn-icon doc-row-more" title={doc.title + '的资料集操作'} onClick={more}><MoreHorizontal size={15}/></button>
+      </div>
     );
   };
 
   return (
     <section className="list-column">
       <div className="list-header">
-        <div className="inline-search-wrap">
-          <Search size={13} className="inline-search-icon" />
-          <input
-            className="inline-search"
-            value={searchText}
-            onChange={(e) => onSearchTextChange(e.target.value)}
-            placeholder="搜索文档或内容..."
-          />
-          {searchText ? (
-            <button
-              className="inline-search-clear"
-              onClick={() => onSearchTextChange('')}
-              aria-label="清除搜索"
-            >
-              <X size={13} />
+        {collection && <>
+          <div className="collection-crumb">
+            {parent ? <button onClick={() => go('project',parent.id)}>{parent.name}</button> : '独立资料集'}
+            <span>/</span><strong>{collection.name}</strong>
+          </div>
+          <div className="collection-title">
+            <strong title={collection.description || collection.name}>{collection.name}</strong>
+            <span>{members.size} 篇文档</span>
+            <button className="btn-icon" title="资料集操作" onClick={e => itemMenu(e,'collection',collection)}>
+              <MoreHorizontal size={16}/>
             </button>
-          ) : (
-            <button
-              type="button"
-              className="inline-search-kbd"
-              onClick={onOpenGlobalSearch}
-              title="打开全局历史版本检索 (Ctrl+K)"
-            >
-              Ctrl K
-            </button>
-          )}
+          </div>
+        </>}
+        <div className="list-search-row">
+          {onExpandNav && <button className="btn-icon" title="展开导航栏" onClick={onExpandNav}><ChevronsRight size={16} /></button>}
+          <div className="inline-search-wrap">
+            <Search size={13} className="inline-search-icon" />
+            <input
+              className="inline-search"
+              value={searchText}
+              onChange={(e) => onSearchTextChange(e.target.value)}
+              placeholder={collection ? '在资料集中搜索' : '搜索文档或内容'}
+            />
+            {searchText ? (
+              <button
+                className="inline-search-clear"
+                onClick={() => onSearchTextChange('')}
+                aria-label="清除搜索"
+              >
+                <X size={13} />
+              </button>
+            ) : !collection && (
+              <button
+                type="button"
+                className="inline-search-kbd"
+                onClick={onOpenGlobalSearch}
+                title="打开全局历史版本检索 (Ctrl+K)"
+              >
+                Ctrl K
+              </button>
+            )}
+          </div>
         </div>
-
+        {chosen.length ? <div className="collection-actions">
+          <button className="btn-ghost" onClick={e => docMenu(e,chosen)}>已选 {chosen.length} 篇 <MoreHorizontal size={15}/></button>
+          <button className="btn-ghost" onClick={() => setSelected([])}>取消</button>
+        </div> : collection && <div className="collection-actions">
+          <button className="btn-ghost" onClick={add}><Plus size={15}/>添加文档</button>
+          <button className="btn-ghost" title="手动排序时可拖动文档调整顺序"
+            onClick={e => showMenu(e,(Object.keys(sortNames) as CollectionSort[]).map(mode => ({
+              label: sortNames[mode], run: () => perform({type:'sort',collectionId:collection.id,mode}),
+            })))}>
+            <ArrowUpDown size={13}/>{sortNames[collection.sort_mode]}
+          </button>
+        </div>}
         {hasFilters && (
           <div className="active-filter-row">
             {filterModel && (
@@ -194,7 +272,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
         )}
       </div>
 
-      {sampleCount > 0 && (
+      {!collection && !recent && sampleCount > 0 && (
         <div className="sample-banner">
           <span className="sample-banner-text">含 {sampleCount} 份示例文档</span>
           <button className="sample-banner-btn" onClick={onClearSamples}>
@@ -210,18 +288,18 @@ export const ListColumn: React.FC<ListColumnProps> = ({
               <FileText size={18} />
             </div>
             <div className="empty-title">
-              {hasFilters || searchText ? '没有匹配的文档' : '暂无产出记录'}
+              {hasFilters || searchText ? '没有匹配的文档' : collection ? '资料集还是空的' : recent ? '暂无最近使用记录' : '暂无产出记录'}
             </div>
             <div className="empty-desc">
               {hasFilters || searchText
                 ? '试试放宽筛选条件，或清空搜索词。'
-                : '点击左上角「收录草稿」，或直接将文件拖入窗口即可自动归档。'}
+                : collection ? '点击「添加文档」或将文档拖到侧栏的资料集。' : recent ? '打开一篇文档后，它会出现在这里。' : '点击左上角「收录文档」，或直接将文件拖入窗口即可自动归档。'}
             </div>
           </div>
         ) : (
           groupedDocs.map((group) => (
             <div key={group.label}>
-              <div className="date-group-header">{group.label}</div>
+              {group.label && <div className="date-group-header">{group.label}</div>}
               {group.items.map((doc) => renderDocCard(doc))}
             </div>
           ))

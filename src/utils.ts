@@ -3,6 +3,7 @@ import type { DocStatus, VersionItem } from './types';
 export const PRESET_MODELS = ['Gemini', 'Claude', 'ChatGPT', 'DeepSeek', '本地/手动'];
 
 const MODEL_COLORS: Record<string, string> = {
+  antigravity: '#8655ef',
   gemini: '#4F46E5',
   claude: '#D97706',
   chatgpt: '#059669',
@@ -33,7 +34,6 @@ export function getModelColor(model: string | null | undefined): string {
 }
 
 export const STATUS_META: Record<DocStatus, { label: string; dot: string }> = {
-  draft: { label: '草稿', dot: '#A1A1AA' },
   iterating: { label: '迭代中', dot: '#3B82F6' },
   final: { label: '已定稿', dot: '#10B981' },
 };

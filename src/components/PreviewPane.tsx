@@ -1,42 +1,27 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Copy,
-  Check,
-  Download,
-  FileDown,
-  Files,
-  GitBranch,
-  Edit3,
-  Trash2,
-  Code2,
-  Eye,
-  SlidersHorizontal,
-  X,
-  Save,
-  ExternalLink,
-  ChevronDown,
-  ChevronUp,
-  GripVertical,
-  Send,
-} from 'lucide-react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Download, X, Save, ExternalLink, ChevronDown, ChevronUp, Minus, Plus } from 'lucide-react';
+import { PreviewToolbar } from './PreviewToolbar';
+import { ReadingFooter } from './ReadingFooter';
 import type { SendNameTemplate, VersionItem } from '../types';
 import { api, getRawVersionUrl, getVersionPdfUrl, isElectronApp } from '../api';
 import { renderMarkdownWithMath, renderRichHtmlWithMath } from '../mathRender';
-import { RenameSendPopover } from './RenameSendPopover';
 import {
   formatBytes,
   getModelColor,
-  isDocxExt,
   isImageExt,
   isMarkdownExt,
   isPdfExt,
   PRESET_MODELS,
 } from '../utils';
 
-interface PreviewPaneProps {
+export interface PreviewPaneProps {
+  focused: boolean;
+  onToggleFocus: () => void;
   version: VersionItem;
   docTitle?: string;
   parentVersion: VersionItem | null;
+  showVersionLabel: boolean;
+  locked: boolean;
   previewFormat?: 'source' | 'pdf';
   onChangePreviewFormat?: (fmt: 'source' | 'pdf') => void;
   sendTemplates?: SendNameTemplate[];
@@ -56,27 +41,12 @@ interface PreviewPaneProps {
   onToast: (msg: string) => void;
 }
 
-export const PreviewPane: React.FC<PreviewPaneProps> = ({
-  version,
-  docTitle,
-  parentVersion,
-  previewFormat = 'source',
-  onChangePreviewFormat,
-  sendTemplates = [],
-  onUpdateSendTemplates,
-  onBranchFrom,
-  onDragOutVersion,
-  onDragOutVersionPdf,
-  onVersionPdfChanged,
-  onSaveNewVersionFromEdit,
-  onUpdateMeta,
-  onDeleteVersion,
-  onToast,
-}) => {
+export function PreviewPane(props: PreviewPaneProps) {
+  const { version, previewFormat, onSaveNewVersionFromEdit, onUpdateMeta, onToast } = props;
+  const viewport = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(100);
+  const [dimensions, setDimensions] = useState('');
   const [rawMode, setRawMode] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [copiedFile, setCopiedFile] = useState(false);
-  const [renameSendOpen, setRenameSendOpen] = useState(false);
   const [editingContent, setEditingContent] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [draftModel, setDraftModel] = useState('本地/手动');
@@ -90,45 +60,16 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [metaPrompt, setMetaPrompt] = useState('');
   const [liveTracking, setLiveTracking] = useState(false);
   const [contextExpanded, setContextExpanded] = useState(false);
-  const [exportingPdf, setExportingPdf] = useState(false);
-
-  useEffect(() => {
-    setEditingContent(false);
-    setEditingMeta(false);
-    setRawMode(false);
-    setLiveTracking(false);
-    setContextExpanded(false);
-    setExportingPdf(false);
-    setRenameSendOpen(false);
-  }, [version.id]);
-
-  useEffect(() => {
-    if (!renameSendOpen) return;
-    const handleOutside = () => setRenameSendOpen(false);
-    window.addEventListener('mousedown', handleOutside);
-    return () => window.removeEventListener('mousedown', handleOutside);
-  }, [renameSendOpen]);
-
   const extLower = (version.file_ext || '').toLowerCase();
-  const openBtnLabel =
-    extLower === '.docx' || extLower === '.doc'
-      ? '用 Word 打开'
-      : extLower === '.xlsx' || extLower === '.xls'
-        ? '用表格打开'
-        : extLower === '.pptx' || extLower === '.ppt'
-          ? '用演示打开'
-          : extLower === '.pdf'
-            ? '用 PDF 打开'
-            : '直接打开';
-
   const isImg = isImageExt(version.file_ext);
   const isPdf = isPdfExt(version.file_ext);
-  const isDocx = isDocxExt(version.file_ext);
   const isMd = isMarkdownExt(version.file_ext) || (!version.is_binary && !version.file_ext);
   const hasRichHtml = Boolean(version.rendered_html);
   const hasAttachedPdf = Boolean(version.pdf_blob_hash) && !isPdf;
   const viewingAttachedPdf = hasAttachedPdf && previewFormat === 'pdf';
-  const canEditText = !isImg && !isPdf && !isDocx && !version.is_binary;
+  const readingPdf = viewingAttachedPdf || isPdf;
+  const readingText = !readingPdf && !isImg && !editingContent &&
+    Boolean(version.content_text || version.rendered_html);
 
   const renderedHtml = useMemo(() => {
     if (hasRichHtml && version.rendered_html) {
@@ -140,28 +81,15 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     return '';
   }, [hasRichHtml, isMd, version.rendered_html, version.content_text]);
 
-  const handleCopy = async () => {
-    if (!version.content_text) return;
-    try {
-      await navigator.clipboard.writeText(version.content_text);
-      setCopied(true);
-      onToast('已复制正文内容');
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      onToast('复制失败，请手动选择文本');
-    }
-  };
-
-  const handleCopyFile = async () => {
-    try {
-      const res = await api.copyVersionFileToClipboard(version.id);
-      setCopiedFile(true);
-      onToast(`已复制文件 ${res.fileName}，切到微信 / 桌面 / 文件夹按 Ctrl+V 即可直接发送`);
-      setTimeout(() => setCopiedFile(false), 1600);
-    } catch (err: unknown) {
-      onToast(err instanceof Error ? err.message : '复制文件失败');
-    }
-  };
+  useLayoutEffect(() => {
+    const pane = viewport.current;
+    if (!pane || !readingText || editingMeta) return;
+    const key = `moxu:reading:${version.id}:${rawMode ? 'raw' : 'rendered'}`;
+    pane.scrollTop = Number(sessionStorage.getItem(key)) || 0;
+    return () => {
+      sessionStorage.setItem(key, String(pane.scrollTop));
+    };
+  }, [version.id, readingText, rawMode, editingMeta]);
 
   const startInlineEdit = () => {
     setDraftText(version.content_text || '');
@@ -181,6 +109,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         setAsCurrent: true,
       });
       setEditingContent(false);
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '保存失败');
     } finally {
       setSavingEdit(false);
     }
@@ -196,325 +126,32 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   };
 
   const submitMeta = async () => {
-    await onUpdateMeta({
-      ai_model: metaModel,
-      version_label: metaLabel,
-      note: metaNote,
-      prompt: metaPrompt,
-    });
-    setEditingMeta(false);
+    try {
+      await onUpdateMeta({
+        ai_model: metaModel, version_label: metaLabel, note: metaNote, prompt: metaPrompt,
+      });
+      setEditingMeta(false);
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '保存失败');
+    }
+  };
+
+  const editAtTop = (start: () => void) => {
+    start();
+    requestAnimationFrame(() => viewport.current?.scrollTo(0, 0));
   };
 
   return (
     <div className="preview-stage">
-      <div className="version-meta-bar">
-        <div className="version-meta-left">
-          {parentVersion && (
-            <span style={{ fontSize: 12, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <GitBranch size={11.5} />
-              源自 {parentVersion.version_label}
-            </span>
-          )}
+      <PreviewToolbar {...props} renderedHtml={renderedHtml} rawMode={rawMode}
+        editing={editingContent || editingMeta}
+        onToggleRaw={() => setRawMode(!rawMode)}
+        onEditText={() => editAtTop(startInlineEdit)} onEditMeta={() => editAtTop(startEditMeta)}
+        onTrack={() => setLiveTracking(true)} />
 
-          {hasAttachedPdf ? (
-            <div className="format-switch-group">
-              <button
-                type="button"
-                className={`format-switch-btn ${!viewingAttachedPdf ? 'active' : ''}`}
-                draggable={isElectronApp()}
-                onDragStart={(e) => {
-                  if (!isElectronApp() || !onDragOutVersion) return;
-                  e.preventDefault();
-                  onDragOutVersion(version.id);
-                }}
-                onClick={() => onChangePreviewFormat?.('source')}
-                title={
-                  isElectronApp()
-                    ? `单击查看原文件 · 按住拖出 ${version.file_name || '原文件'}`
-                    : '查看原文件'
-                }
-              >
-                {isElectronApp() && <GripVertical size={10.5} style={{ opacity: 0.5 }} />}
-                {version.file_ext || '.md'} · {formatBytes(version.file_size)}
-              </button>
-              <button
-                type="button"
-                className={`format-switch-btn ${viewingAttachedPdf ? 'active' : ''}`}
-                draggable={isElectronApp()}
-                onDragStart={(e) => {
-                  if (!isElectronApp() || !onDragOutVersionPdf) return;
-                  e.preventDefault();
-                  onDragOutVersionPdf(version.id);
-                }}
-                onClick={() => onChangePreviewFormat?.('pdf')}
-                title={
-                  isElectronApp()
-                    ? '单击核对 PDF 分页 · 按住直接拖进微信/打印店/网页'
-                    : '预览已生成的 PDF'
-                }
-              >
-                {isElectronApp() && <GripVertical size={10.5} style={{ opacity: 0.5 }} />}
-                PDF · {formatBytes(version.pdf_size || 0)}
-              </button>
-            </div>
-          ) : (
-            <span
-              className={isElectronApp() ? 'drag-file-chip' : undefined}
-              draggable={isElectronApp()}
-              onDragStart={(e) => {
-                if (!isElectronApp() || !onDragOutVersion) return;
-                e.preventDefault();
-                onDragOutVersion(version.id);
-              }}
-              style={{
-                fontFamily: 'var(--font-mono)',
-                fontSize: 11.5,
-                color: 'var(--text-muted)',
-              }}
-              title={
-                isElectronApp()
-                  ? `按住直接将 ${version.file_name || '此文件'} 拖到微信 / 邮箱 / 网页提交框`
-                  : version.file_name || undefined
-              }
-            >
-              {isElectronApp() && <GripVertical size={11} style={{ opacity: 0.55 }} />}
-              {version.file_ext || '.md'} · {formatBytes(version.file_size)}
-            </span>
-          )}
-        </div>
-
-        <div className="version-meta-right">
-          {viewingAttachedPdf ? (
-            <>
-              {isElectronApp() && (
-                <>
-                  <button
-                    className="btn-outline"
-                    style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-                    onClick={async () => {
-                      try {
-                        await api.copyVersionPdfToClipboard(version.id);
-                        onToast('已复制 PDF 文件，切到微信按 Ctrl+V 即可直接发送');
-                      } catch (err: unknown) {
-                        onToast(err instanceof Error ? err.message : '复制 PDF 失败');
-                      }
-                    }}
-                    title="复制 PDF 文件到系统剪贴板，切微信按 Ctrl+V 直接发送（零桌面中转）"
-                  >
-                    <Copy size={12.5} />
-                    复制 PDF
-                  </button>
-                  <div className="popover-wrap" onMouseDown={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      className={`btn-outline ${renameSendOpen ? 'active' : ''}`}
-                      style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-                      onClick={() => setRenameSendOpen((v) => !v)}
-                      title="改名发送 PDF（不改本地原文件，支持快捷命名模板）"
-                    >
-                      <Send size={12} />
-                      改名发
-                    </button>
-                    <RenameSendPopover
-                      open={renameSendOpen}
-                      version={version}
-                      docTitle={docTitle || ''}
-                      initialFormat="pdf"
-                      templates={sendTemplates}
-                      onUpdateTemplates={(next) => onUpdateSendTemplates?.(next)}
-                      onDragOutVersion={onDragOutVersion}
-                      onDragOutVersionPdf={onDragOutVersionPdf}
-                      onClose={() => setRenameSendOpen(false)}
-                      onToast={onToast}
-                    />
-                  </div>
-                  <button
-                    className="btn-outline"
-                    style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-                    onClick={async () => {
-                      try {
-                        await api.openVersionPdfExternally(version.id);
-                      } catch (err: unknown) {
-                        onToast(err instanceof Error ? err.message : '打开 PDF 失败');
-                      }
-                    }}
-                    title="用系统默认 PDF 软件打开（可直接 Ctrl+P 打印）"
-                  >
-                    <ExternalLink size={12.5} />
-                    打开打印
-                  </button>
-                </>
-              )}
-
-              <button
-                className="btn-icon"
-                onClick={async () => {
-                  const ok = await api.downloadVersionPdf(version.id);
-                  if (ok) onToast('已另存 PDF 文件');
-                }}
-                title="另存 PDF 副本到指定文件夹"
-              >
-                <Download size={14} />
-              </button>
-
-              {isElectronApp() && (
-                <button
-                  className="btn-icon danger"
-                  onClick={async () => {
-                    if (!window.confirm(`移除 ${version.version_label} 附属的 PDF 文件？（原文件不受影响）`)) {
-                      return;
-                    }
-                    try {
-                      const updated = await api.removeVersionPdf(version.id);
-                      onChangePreviewFormat?.('source');
-                      onVersionPdfChanged?.(updated);
-                      onToast('已移除该版本的 PDF 附属件');
-                    } catch (err: unknown) {
-                      onToast(err instanceof Error ? err.message : '移除 PDF 失败');
-                    }
-                  }}
-                  title="仅移除此版本的 PDF 附属件（保留原文件）"
-                >
-                  <Trash2 size={14} />
-                </button>
-              )}
-            </>
-          ) : (
-            <>
-              {(isMd || hasRichHtml) && !editingContent && (
-                <button
-                  className={`btn-icon ${rawMode ? 'active' : ''}`}
-                  onClick={() => setRawMode((v) => !v)}
-                  title={rawMode ? '切换渲染预览' : '查看源码 / 纯文本'}
-                >
-                  {rawMode ? <Eye size={14} /> : <Code2 size={14} />}
-                </button>
-              )}
-
-              {canEditText && !editingContent && (
-                <button className="btn-icon" onClick={startInlineEdit} title="基于此版本直接编辑并存为新版">
-                  <Edit3 size={14} />
-                </button>
-              )}
-
-              <button className="btn-icon" onClick={onBranchFrom} title={`从 ${version.version_label} 分叉新建版本`}>
-                <GitBranch size={14} />
-              </button>
-
-              <button
-                className={`btn-icon ${editingMeta ? 'active' : ''}`}
-                onClick={() => (editingMeta ? setEditingMeta(false) : startEditMeta())}
-                title="编辑该版本的模型/备注/提示词"
-              >
-                <SlidersHorizontal size={14} />
-              </button>
-
-              {isElectronApp() && !isPdf && !isImg && !hasAttachedPdf && (
-                <button
-                  className="btn-outline"
-                  style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-                  disabled={exportingPdf}
-                  onClick={async () => {
-                    setExportingPdf(true);
-                    try {
-                      const res = await api.generateVersionPdf(version.id, renderedHtml || undefined);
-                      onVersionPdfChanged?.(res.version);
-                      onChangePreviewFormat?.('pdf');
-                      onToast(`已生成 PDF（${res.engineLabel}），可直接拖出或复制发微信`);
-                    } catch (err: unknown) {
-                      onToast(err instanceof Error ? err.message : '生成 PDF 失败');
-                    } finally {
-                      setExportingPdf(false);
-                    }
-                  }}
-                  title="静默转为原排版 PDF 并保存在当前版本（不落桌面，可直接拖出或复制发送）"
-                >
-                  <FileDown size={12.5} />
-                  {exportingPdf ? '生成中...' : '生成 PDF'}
-                </button>
-              )}
-
-              {isElectronApp() && (
-                <button
-                  className="btn-outline"
-                  style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-                  onClick={async () => {
-                    try {
-                      await api.openVersionExternally(version.id, true);
-                      setLiveTracking(true);
-                      onToast('已用本地程序打开，保存 (Ctrl+S) 后将自动存为新版本');
-                    } catch (err: unknown) {
-                      onToast(err instanceof Error ? err.message : '打开失败');
-                    }
-                  }}
-                  title="直接用电脑默认软件打开原文件，改完 Ctrl+S 保存自动沉淀为新版本"
-                >
-                  <ExternalLink size={12.5} />
-                  {openBtnLabel}
-                </button>
-              )}
-
-              {isElectronApp() && (
-                <button
-                  className="btn-icon"
-                  onClick={handleCopyFile}
-                  title="复制原文件（切到微信 / 桌面 / 文件夹按 Ctrl+V 直接发送，无需拖拽）"
-                >
-                  {copiedFile ? <Check size={14} style={{ color: '#10b981' }} /> : <Files size={14} />}
-                </button>
-              )}
-
-              <div className="popover-wrap" onMouseDown={(e) => e.stopPropagation()}>
-                <button
-                  type="button"
-                  className={`btn-icon ${renameSendOpen ? 'active' : ''}`}
-                  onClick={() => setRenameSendOpen((v) => !v)}
-                  title="改名发送（不改本地原文件，支持快捷命名模板与 Ctrl+V / 拖出）"
-                >
-                  <Send size={13.5} />
-                </button>
-                <RenameSendPopover
-                  open={renameSendOpen}
-                  version={version}
-                  docTitle={docTitle || ''}
-                  initialFormat="source"
-                  templates={sendTemplates}
-                  onUpdateTemplates={(next) => onUpdateSendTemplates?.(next)}
-                  onDragOutVersion={onDragOutVersion}
-                  onDragOutVersionPdf={onDragOutVersionPdf}
-                  onClose={() => setRenameSendOpen(false)}
-                  onToast={onToast}
-                />
-              </div>
-
-              {version.content_text && (
-                <button className="btn-icon" onClick={handleCopy} title="复制正文">
-                  {copied ? <Check size={14} style={{ color: '#10b981' }} /> : <Copy size={14} />}
-                </button>
-              )}
-
-              <button
-                className="btn-icon"
-                onClick={async () => {
-                  const ok = await api.downloadVersion(version.id);
-                  if (ok) onToast('已保存原文件');
-                }}
-                title="另存为该版本原文件"
-              >
-                <Download size={14} />
-              </button>
-
-              <button className="btn-icon danger" onClick={onDeleteVersion} title="删除此版本">
-                <Trash2 size={14} />
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      <div className="preview-scroll">
+      <div className={`preview-scroll ${readingPdf ? 'reading-pdf' : ''}`} ref={viewport}>
         <div className="preview-inner">
-          {liveTracking && (
+          {liveTracking && !readingPdf && (
             <div
               className="context-card"
               style={{
@@ -578,7 +215,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             </div>
           )}
 
-          {!editingMeta && !viewingAttachedPdf && (version.note || version.prompt) && (
+          {!editingMeta && !readingPdf && !props.focused && (version.note || version.prompt) && (
             <div className="context-strip">
               <button
                 type="button"
@@ -683,7 +320,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             />
           ) : isImg ? (
             <div className="image-stage">
-              <img src={getRawVersionUrl(version.id)} alt={version.file_name} />
+              <img src={getRawVersionUrl(version.id)} alt={version.file_name}
+                style={{ width: `${zoom}%` }}
+                onLoad={({ currentTarget: img }) => setDimensions(`${img.naturalWidth} × ${img.naturalHeight} px`)} />
               <div style={{ marginTop: 12, fontSize: 12, color: 'var(--text-muted)' }}>
                 {version.file_name} · {formatBytes(version.file_size)}
               </div>
@@ -733,6 +372,19 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           )}
         </div>
       </div>
+      {readingText && (
+        <ReadingFooter viewport={viewport} ext={extLower} raw={rawMode} text={version.content_text} html={renderedHtml} />
+      )}
+      {isImg && !readingPdf && (
+        <footer className="reading-footer">
+          <div className="image-controls">
+            <button className="btn-icon" title="缩小" disabled={zoom <= 25} onClick={() => setZoom(Math.max(25, zoom - 25))}><Minus size={13}/></button>
+            <button className="btn-ghost" title="适应宽度" onClick={() => setZoom(100)}>{zoom}%</button>
+            <button className="btn-icon" title="放大" disabled={zoom >= 400} onClick={() => setZoom(Math.min(400, zoom + 25))}><Plus size={13}/></button>
+          </div>
+          <span>{dimensions}</span>
+        </footer>
+      )}
     </div>
   );
-};
+}

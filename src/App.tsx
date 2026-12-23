@@ -3,7 +3,7 @@ import {
   Plus,
   ArrowLeftRight,
   Pin,
-  PanelLeft,
+  PanelRight,
   MoreHorizontal,
   Trash2,
   Tag,
@@ -11,7 +11,7 @@ import {
   Layers,
   ChevronDown,
   Check,
-  Star,
+  LockKeyhole,
   GitFork,
 } from 'lucide-react';
 import type {
@@ -29,6 +29,12 @@ import { api, isElectronApp, setUnauthorizedHandler } from './api';
 import { DEFAULT_SEND_NAME_TEMPLATES, normalizeSendNameTemplates } from '../shared/sendName';
 import { t } from './i18n';
 import { STATUS_META } from './utils';
+import { emptyLibrary, LibraryContext, useLibraryController, collectionList } from './library';
+import { LibraryOverlays } from './components/LibraryDialog';
+import { ProjectOverview } from './components/ProjectOverview';
+import type { WorkIndex } from '../shared/workflow';
+import type { WorkSeed } from './work/WorkArea';
+const WorkArea = React.lazy(() => import('./work/WorkArea'));
 import { Sidebar, type NavView } from './components/Sidebar';
 import { ListColumn } from './components/ListColumn';
 import { VersionRail } from './components/VersionRail';
@@ -77,6 +83,9 @@ export function App() {
   const [titleDraft, setTitleDraft] = useState('');
 
   const [railOverride, setRailOverride] = useState<boolean | null>(null);
+  const [sidebarHidden, setSidebarHidden] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 1150px)').matches);
   const [diffMode, setDiffMode] = useState(false);
   const [graphMode, setGraphMode] = useState(false);
   const [previewFormat, setPreviewFormat] = useState<'source' | 'pdf'>('source');
@@ -85,6 +94,7 @@ export function App() {
 
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureContext, setCaptureContext] = useState<CaptureContext>({});
+  const [batchTarget, setBatchTarget] = useState<string>();
   const [batchFiles, setBatchFiles] = useState<File[]>([]);
   const [batchOpen, setBatchOpen] = useState(false);
   const [watcherOpen, setWatcherOpen] = useState(false);
@@ -206,30 +216,116 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const [work, setWork] = useState<WorkIndex>({ tasks:[], templates:[] });
+  const [workSeed, setWorkSeed] = useState<WorkSeed>({});
+  const working = view === 'drafts' || view === 'work';
+  const workSequence = useRef(0);
+  const refreshWork = useCallback(async () => {
+    const n = ++workSequence.current;
+    const next = await api.workIndex();
+    if (workSequence.current === n) setWork(next);
+  }, []);
+  useEffect(() => {
+    if (authState.authenticated) refreshWork().catch(err => showToast(err.message));
+    else { workSequence.current++; setWork({ tasks:[],templates:[] }); }
+  },[authState.authenticated,refreshWork,showToast]);
+  const [library, setLibrary] = useState(emptyLibrary);
+  const [spaceId, setSpaceId] = useState('');
+  const [recentIds, setRecentIds] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem('moxu_recent_docs') || '[]'); } catch { return []; }
+  });
+  const collection = view === 'collection' ? library.collections.find(c => c.id === spaceId) : undefined;
+  const project = view === 'project' ? library.projects.find(p => p.id === spaceId) : undefined;
+  // Local mutations can overlap their own IPC / SSE notifications. Wait for the
+  // newest snapshot before navigating to a project or collection just created.
+  const libraryRequest = useRef<Promise<void> | null>(null);
+  const refreshLibrary = useCallback(() => {
+    const request: Promise<void> = api.getLibrary().then(data => {
+      if (libraryRequest.current !== request) return libraryRequest.current ?? undefined;
+      setLibrary(data);
+    });
+    libraryRequest.current = request;
+    return request;
+  }, []);
+  const loadSequence = useRef(0);
+  const listSequence = useRef(0);
+  const [requestedDoc, setRequestedDoc] = useState<{ id?: string; version?: string } | null>(null);
+
+  const navigate = useCallback((next: NavView, id = '', docId?: string, version?: string) => {
+    loadSequence.current++;
+    setView(next);
+    setSpaceId(id);
+    setRequestedDoc({ id: docId, version });
+    setSearchText('');
+    setFilterModel('');
+    setFilterCategory('');
+    setFilterStatus('');
+    setMenuOpen(false);
+    setStatusMenuOpen(false);
+    setDiffMode(false);
+    setGraphMode(false);
+    setFocusMode(false);
+    setSelectedDocId(null);
+    setSelectedVersionId(null);
+    setActiveDoc(null);
+  }, []);
+
+  const openCapture = () => {
+    setCaptureContext({});
+    setCaptureOpen(true);
+  };
+  const spaces = useLibraryController({
+    data: library, collection, project, go: navigate, refresh: refreshLibrary, toast: showToast, capture: openCapture,
+  });
+  const visibleDocs = useMemo(() => {
+    if (collection) return collectionList(documents,collection,spaces.members);
+    if (view !== 'recent') return documents;
+    const byId = new Map(documents.map(doc => [doc.id, doc]));
+    return recentIds.map(id => byId.get(id)).filter((d): d is DocumentSummary => !!d);
+  }, [collection,documents,spaces.members,view,recentIds]);
+
+  const filterKey = JSON.stringify([searchText,filterModel,filterStatus,filterCategory,view,spaceId]);
+  const [loadedKey, setLoadedKey] = useState('');
+  const activeFilter = useRef(filterKey);
+  activeFilter.current = filterKey;
+
   const refreshAll = useCallback(async () => {
+    if (activeFilter.current !== filterKey) return { docs: [] as DocumentSummary[] };
+    const seq = ++listSequence.current;
     const filterParams = {
       q: searchText,
       aiModel: filterModel,
-      status: view === 'final' ? 'final' : filterStatus,
+      status: view === 'final' || view === 'iterating' ? view : filterStatus,
       category: filterCategory,
       pinnedOnly: view === 'pinned',
     };
     const [f, docs, w] = await Promise.all([
       api.getFacets(),
-      api.getDocuments(filterParams),
+      view === 'work' || view === 'drafts' ? [] : api.getDocuments(filterParams),
       api.getWatchers(),
     ]);
+    if (seq !== listSequence.current || filterKey !== activeFilter.current) return { docs: [] as DocumentSummary[] };
+    setLoadedKey(filterKey);
     setFacets(f);
     setDocuments(docs);
     setWatchers(w);
     return { docs };
-  }, [searchText, filterModel, filterStatus, filterCategory, view]);
+  }, [searchText, filterModel, filterStatus, filterCategory, view, filterKey]);
 
   const loadDocument = useCallback(async (docId: string, preferredVersionId?: string | null) => {
+    const sequence = ++loadSequence.current;
     try {
       const detail = await api.getDocument(docId);
+      if (sequence !== loadSequence.current) return;
+      setGraphMode(false);
       setActiveDoc(detail);
       setSelectedDocId(detail.id);
+      setRequestedDoc(null);
+      setRecentIds(previous => {
+        const ids = [detail.id, ...previous.filter(id => id !== detail.id)].slice(0,50);
+        try { localStorage.setItem('moxu_recent_docs',JSON.stringify(ids)); } catch { /* optional local history */ }
+        return ids;
+      });
       setTitleDraft(detail.title);
       const targetVer =
         (preferredVersionId && detail.versions.find((v) => v.id === preferredVersionId)?.id) ||
@@ -239,28 +335,52 @@ export function App() {
       setSelectedVersionId(targetVer);
       setPreviewFormat('source');
     } catch {
+      if (sequence !== loadSequence.current) return;
+      setRequestedDoc(null);
       setActiveDoc(null);
     }
   }, []);
 
   useEffect(() => {
-    if (!authState.checked || !authState.authenticated) return;
-    let alive = true;
-    const timer = setTimeout(() => {
-      refreshAll()
-        .then(({ docs }) => {
-          if (!alive) return;
-          if (!selectedDocIdRef.current && docs.length > 0) {
-            loadDocument(docs[0].id);
-          }
-        })
-        .catch(() => {});
-    }, 80);
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [refreshAll, loadDocument, view, authState.checked, authState.authenticated]);
+    if (!authState.authenticated) return;
+    refreshLibrary().catch(err => showToast(err.message));
+  }, [authState.authenticated, refreshLibrary, showToast]);
+
+  useEffect(() => {
+    if (!authState.authenticated || !authState.checked) return;
+    const timer = setTimeout(() => refreshAll().catch(err => showToast(err.message)), searchText ? 100 : 0);
+    return () => clearTimeout(timer);
+  }, [refreshAll, authState, searchText, showToast]);
+
+  useEffect(() => {
+    if ((view === 'project' && !project) || (view === 'collection' && !collection)) {
+      navigate('all');
+      return;
+    }
+    if (working || project || loadedKey !== filterKey || !authState.authenticated) return;
+    if (selectedDocId && !requestedDoc) {
+      if (!collection || spaces.members.has(selectedDocId)) return;
+      setActiveDoc(null);
+      setSelectedDocId(null);
+      setDiffMode(false);
+      setGraphMode(false);
+    }
+    const requested = requestedDoc?.id;
+    const id = requested && (!collection || spaces.members.has(requested)) ? requested : visibleDocs[0]?.id;
+    if (!id) return;
+    const fixed = spaces.members.get(id)?.fixed_version_id;
+    void loadDocument(id, requestedDoc?.version || fixed);
+
+  }, [view,project,collection,loadedKey,filterKey,authState.authenticated,selectedDocId,requestedDoc,spaces.members,
+      visibleDocs,loadDocument,navigate]);
+
+  const openCaptureResult = async (id: string, version: string | null, target?: string) => {
+    await refreshLibrary();
+    if (target) navigate('collection', target, id, version ?? undefined);
+    else navigate('all', '', id, version ?? undefined);
+    await refreshAll();
+  };
+
 
   // Subscribe to real-time desktop IPC or web SSE events
   useEffect(() => {
@@ -284,27 +404,38 @@ export function App() {
       } else if (data.source === 'watcher' && data.title) {
         showToast(`自动捕获更新：${data.title} (${data.versionLabel || '新版'})`);
       }
+      if (data.type === 'work_updated') {
+        refreshWork().catch(() => {});
+        if (!data.documentId) return;
+      }
+      refreshLibrary().catch(() => {});
+      if (data.type === 'library_updated') return;
       refreshAll().catch(() => {});
-      if (selectedDocIdRef.current && (!data.documentId || data.documentId === selectedDocIdRef.current)) {
-        if (data.type === 'document_deleted') {
-          setActiveDoc(null);
-          setSelectedDocId(null);
-          setSelectedVersionId(null);
-        } else if (data.source === 'pdf_generated' || data.source === 'pdf_removed') {
-          api
-            .getDocument(selectedDocIdRef.current)
-            .then((detail) => setActiveDoc(detail))
-            .catch(() => {});
-        } else {
-          loadDocument(selectedDocIdRef.current, data.versionId).catch(() => {});
-        }
+      const docId = selectedDocIdRef.current;
+      if (!docId || (data.documentId && data.documentId !== docId)) return;
+      if (data.type === 'document_deleted') {
+        setActiveDoc(null);
+        setSelectedDocId(null);
+        setSelectedVersionId(null);
+      } else if (data.type !== 'watcher_updated') {
+        // A background revision updates the timeline without changing what the user is reading or editing.
+        const sequence = loadSequence.current;
+        api.getDocument(docId).then((detail) => {
+          if (sequence !== loadSequence.current || selectedDocIdRef.current !== docId) return;
+          setActiveDoc(detail);
+          if (detail.versions.length < 2) setDiffMode(false);
+          setSelectedVersionId((id) =>
+            detail.versions.some((v) => v.id === id) ? id : detail.current_version_id
+          );
+        }).catch(() => {});
       }
     });
-  }, [refreshAll, loadDocument, showToast, authState.checked, authState.authenticated]);
+  }, [refreshAll, refreshLibrary, showToast, authState.checked, authState.authenticated]);
 
   // Global file drag-and-drop (single file -> CaptureModal, 2+ files -> Smart BatchImportModal!)
   useEffect(() => {
     const onDragEnter = (e: DragEvent) => {
+      if (e.target instanceof Element && e.target.closest('.work-area')) return;
       if (Date.now() < dragOutGuardUntilRef.current) return;
       if (!e.dataTransfer?.types?.includes('Files')) return;
       dragCounterRef.current++;
@@ -332,6 +463,7 @@ export function App() {
       setIsDraggingGlobal(false);
       const droppedFiles = Array.from(e.dataTransfer.files || []);
       if (droppedFiles.length > 1) {
+        setBatchTarget(undefined);
         setBatchFiles(droppedFiles);
         setBatchOpen(true);
       } else if (droppedFiles.length === 1) {
@@ -356,11 +488,30 @@ export function App() {
 
   const activeDocId = activeDoc?.id ?? null;
   useEffect(() => {
-    setRailOverride(null);
-  }, [activeDocId]);
+    const query = window.matchMedia('(max-width: 1150px)');
+    const resize = () => setNarrow(query.matches);
+    query.addEventListener('change', resize);
+    return () => query.removeEventListener('change', resize);
+  }, []);
 
-  const showVersionRail =
-    railOverride !== null ? railOverride : Boolean(activeDoc && activeDoc.versions.length >= 2);
+  useEffect(() => {
+    setRailOverride(null);
+    if (!activeDocId) setFocusMode(false);
+  }, [activeDocId, narrow]);
+
+  const focused = focusMode && !graphMode && !diffMode && !!activeDoc;
+  const showVersionRail = !focused && !graphMode &&
+    (railOverride ?? (!narrow && (activeDoc?.versions.length ?? 0) > 1));
+  useEffect(() => {
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented ||
+          document.querySelector('.modal-backdrop, .popover-menu, .rename-send-popover, .reading-outline')) return;
+      if (focused) setFocusMode(false);
+      else if (narrow && showVersionRail) setRailOverride(false);
+    };
+    window.addEventListener('keydown', dismiss);
+    return () => window.removeEventListener('keydown', dismiss);
+  }, [focused, narrow, showVersionRail]);
 
   const activeVersion = useMemo<VersionItem | null>(() => {
     if (!activeDoc) return null;
@@ -376,6 +527,18 @@ export function App() {
     if (!activeDoc || !activeVersion?.parent_version_id) return null;
     return activeDoc.versions.find((v) => v.id === activeVersion.parent_version_id) || null;
   }, [activeDoc, activeVersion]);
+
+  // A filter may hide the open document from the list while it remains the capture target.
+  const captureTargets = useMemo(() => {
+    if (!activeDoc || documents.some((d) => d.id === activeDoc.id)) return documents;
+    return [{
+      id: activeDoc.id,
+      title: activeDoc.title,
+      current_version_label: activeDoc.versions.find((v) => v.id === activeDoc.current_version_id)?.version_label ?? null,
+      version_count: activeDoc.versions.length,
+      version_locked: activeDoc.version_locked,
+    }, ...documents];
+  }, [activeDoc, documents]);
 
   const activeWatchersCount = watchers.filter((w) => w.enabled && w.active).length;
 
@@ -394,10 +557,27 @@ export function App() {
       activeDoc.versions.find((v) => v.id !== right.id) ||
       activeDoc.versions[0];
 
+    if (narrow) setRailOverride(false);
     setDiffLeftId(fallbackLeft.id);
     setDiffRightId(right.id);
     setGraphMode(false);
     setDiffMode(true);
+  };
+
+  const toggleVersionLock = async (verId: string) => {
+    if (!activeDoc) return;
+    const locked = !(activeDoc.version_locked && activeDoc.current_version_id === verId);
+    try {
+      const updated = await api.updateDocument(activeDoc.id, {
+        current_version_id: verId,
+        version_locked: locked,
+      });
+      if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
+      await refreshAll();
+      showToast(locked ? '已锁定正式版，后续更新将单独保留' : '已解除锁定，后续更新可设为当前版');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '版本锁定失败');
+    }
   };
 
   const handleRenameCommit = async () => {
@@ -408,7 +588,7 @@ export function App() {
       return;
     }
     const updated = await api.updateDocument(activeDoc.id, { title: trimmed });
-    setActiveDoc(updated);
+    if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
     await refreshAll();
     showToast('已更新文档标题');
   };
@@ -428,8 +608,7 @@ export function App() {
     setSelectedDocId(null);
     setSelectedVersionId(null);
     setDiffMode(false);
-    const { docs } = await refreshAll();
-    if (docs.length > 0) loadDocument(docs[0].id);
+    await refreshAll();
     showToast('已移入回收站，可在「偏好设置 → 回收站」恢复');
   };
 
@@ -447,10 +626,10 @@ export function App() {
       setSelectedDocId(null);
       setSelectedVersionId(null);
       setDiffMode(false);
-      const { docs } = await refreshAll();
-      if (docs.length > 0) loadDocument(docs[0].id);
+      await refreshAll();
     } else {
-      await loadDocument(activeDoc.id, res.fallbackVersionId);
+      const fixed = spaces.members.get(activeDoc.id)?.fixed_version_id;
+      await loadDocument(activeDoc.id, fixed !== activeVersion.id && fixed ? fixed : res.fallbackVersionId);
       await refreshAll();
     }
     showToast(
@@ -466,13 +645,15 @@ export function App() {
     const next = window.prompt('修改轻量标签：', activeDoc.category);
     if (next === null) return;
     const updated = await api.updateDocument(activeDoc.id, { category: next.trim() || '默认' });
-    setActiveDoc(updated);
+    if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
     await refreshAll();
     showToast('已更新标签');
   };
 
   const shellClasses = [
     'app-shell',
+    sidebarHidden ? 'nav-collapsed' : '',
+    focused ? 'reading-focus' : '',
     isWinElectron ? 'electron-win' : '',
     isMacElectron ? 'electron-mac' : '',
   ]
@@ -496,6 +677,7 @@ export function App() {
   }
 
   return (
+    <LibraryContext.Provider value={spaces}>
     <div
       className={shellClasses}
       onClick={() => {
@@ -504,32 +686,40 @@ export function App() {
       }}
     >
       <Sidebar
+        onCollapse={() => setSidebarHidden(true)}
         locale={locale}
+        draftCount={work.tasks.filter(t => !t.docId).length}
         view={view}
-        onViewChange={(v) => {
-          setView(v);
-          setDiffMode(false);
-        }}
+        onViewChange={v => navigate(v)}
         facets={facets}
         filterModel={filterModel}
-        onFilterModel={setFilterModel}
+        onFilterModel={value => { if (project || working) navigate('all'); setFilterModel(value); }}
         filterStatus={filterStatus}
         onFilterStatus={setFilterStatus}
         filterCategory={filterCategory}
-        onFilterCategory={setFilterCategory}
+        onFilterCategory={value => { if (project || working) navigate('all'); setFilterCategory(value); }}
         activeWatchersCount={activeWatchersCount}
         theme={theme}
         onToggleTheme={() => setTheme((cur) => (cur === 'light' ? 'dark' : 'light'))}
-        onOpenCapture={() => {
-          setCaptureContext({ targetDocId: null, parentVersion: null, initialFile: null });
-          setCaptureOpen(true);
-        }}
+        onOpenCapture={openCapture}
         onOpenWatchers={() => setWatcherOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
+      {working ? <React.Suspense fallback={<div className="empty-state">正在加载任务…</div>}>
+        <WorkArea key={view + spaceId} mode={view} id={spaceId} index={work} refresh={refreshWork}
+          expand={sidebarHidden ? () => setSidebarHidden(false) : undefined}
+          seed={spaceId === 'new' ? workSeed : {}}
+          go={(mode,id='') => navigate(mode,id)}
+          openDoc={(id,ver) => navigate('all','',id,ver)}/>
+      </React.Suspense> : project ? <ProjectOverview key={project.id} project={project}
+        draft={() => { setWorkSeed({projectId:project.id}); navigate('drafts','new'); }}
+        expand={sidebarHidden ? () => setSidebarHidden(false) : undefined} /> : <>
       <ListColumn
-        documents={documents}
+        key={view + spaceId}
+        recent={view === 'recent'}
+        onExpandNav={sidebarHidden ? () => setSidebarHidden(false) : undefined}
+        documents={loadedKey === filterKey || searchText ? visibleDocs : []}
         selectedDocId={selectedDocId}
         searchText={searchText}
         onSearchTextChange={setSearchText}
@@ -560,7 +750,7 @@ export function App() {
         }}
         onSelectDocument={(docId) => {
           setDiffMode(false);
-          loadDocument(docId);
+          loadDocument(docId, spaces.members.get(docId)?.fixed_version_id);
         }}
       />
 
@@ -590,21 +780,14 @@ export function App() {
                     }}
                     title="切换文档状态"
                   >
-                    {activeDoc.status === 'final' ? (
-                      <Star size={11} style={{ color: 'var(--gold)', flexShrink: 0 }} fill="var(--gold)" />
-                    ) : (
-                      <span
-                        className="model-dot"
-                        style={{ background: STATUS_META[activeDoc.status]?.dot || '#A1A1AA' }}
-                      />
-                    )}
+                    <span className="model-dot" style={{ background: STATUS_META[activeDoc.status].dot }} />
                     <span>{t(locale, activeDoc.status)}</span>
                     <ChevronDown size={11} style={{ opacity: 0.55 }} />
                   </button>
 
                   {statusMenuOpen && (
                     <div className="popover-menu status-popover">
-                      {(['draft', 'iterating', 'final'] as DocStatus[]).map((st) => {
+                      {(['iterating', 'final'] as DocStatus[]).map((st) => {
                         const isSelected = activeDoc.status === st;
                         return (
                           <button
@@ -615,19 +798,12 @@ export function App() {
                               setStatusMenuOpen(false);
                               if (st === activeDoc.status) return;
                               const updated = await api.updateDocument(activeDoc.id, { status: st });
-                              setActiveDoc(updated);
+                              if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
                               await refreshAll();
                             }}
                           >
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 1 }}>
-                              {st === 'final' ? (
-                                <Star size={11} style={{ color: 'var(--gold)' }} fill="var(--gold)" />
-                              ) : (
-                                <span
-                                  className="model-dot"
-                                  style={{ background: STATUS_META[st].dot }}
-                                />
-                              )}
+                              <span className="model-dot" style={{ background: STATUS_META[st].dot }} />
                               <span>{t(locale, st)}</span>
                             </span>
                             {isSelected && <Check size={12} style={{ color: 'var(--text-muted)' }} />}
@@ -647,7 +823,7 @@ export function App() {
                   title={activeDoc.versions.length < 2 ? '至少需要 2 个版本才可对比' : '对比任意两个版本差异'}
                 >
                   <ArrowLeftRight size={13} />
-                  {diffMode ? t(locale, 'exitDiff') : t(locale, 'compareDiff')}
+                  <span>{diffMode ? t(locale, 'exitDiff') : t(locale, 'compareDiff')}</span>
                 </button>
 
                 <button
@@ -659,9 +835,14 @@ export function App() {
                   title="查看单文档演进脉络图（横向版本 × 纵向 AI 泳道）"
                 >
                   <GitFork size={13} />
-                  {graphMode ? '返回阅读' : '脉络图'}
+                  <span>{graphMode ? '返回阅读' : '脉络图'}</span>
                 </button>
 
+                {!showVersionRail && !graphMode && !focused && (
+                  <button className="btn-icon" title="展开版本演进栏" onClick={() => setRailOverride(true)}>
+                    <PanelRight size={16} />
+                  </button>
+                )}
                 <div className="popover-wrap" onClick={(e) => e.stopPropagation()}>
                   <button
                     className={`btn-icon ${menuOpen ? 'active' : ''}`}
@@ -683,12 +864,32 @@ export function App() {
                         <Plus size={13} />
                         {t(locale, 'newVersion')}
                       </button>
+                      <button className="popover-item" onClick={() => {
+                        setMenuOpen(false);
+                        const task = work.tasks.find(t => t.docId === activeDoc.id && !t.finished);
+                        if (task) navigate('work',task.id);
+                        else {
+                          setWorkSeed({docId: activeDoc.id, versionId: activeVersion.id, title:activeDoc.title,
+                            model:activeVersion.ai_model, collectionId:collection?.id});
+                          navigate('work','new');
+                        }
+                      }}><GitFork size={13}/>{work.tasks.some(t => t.docId === activeDoc.id && !t.finished) ? '查看工作流' : '从此版创建工作流'}</button>
+                      <button className="popover-item" onClick={() => {
+                        setMenuOpen(false);
+                        spaces.setDialog({ type:'assign', ids:[activeDoc.id] });
+                      }}><Layers size={13}/>添加到资料集</button>
+                      {collection && spaces.members.has(activeDoc.id) && (
+                        <button className="popover-item" onClick={() => {
+                          setMenuOpen(false);
+                          spaces.setDialog({ type:'fix', member:spaces.members.get(activeDoc.id)! });
+                        }}><Pin size={13}/>资料集使用的版本</button>
+                      )}
                       <button
                         className="popover-item"
                         onClick={async () => {
                           setMenuOpen(false);
                           const updated = await api.updateDocument(activeDoc.id, { pinned: !activeDoc.pinned });
-                          setActiveDoc(updated);
+                          if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
                           await refreshAll();
                           showToast(updated.pinned ? '已置顶文档' : '已取消置顶');
                         }}
@@ -696,15 +897,13 @@ export function App() {
                         <Pin size={13} />
                         {activeDoc.pinned ? '取消置顶' : '置顶此文档'}
                       </button>
-                      <button
-                        className="popover-item"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          setRailOverride(!showVersionRail);
-                        }}
-                      >
-                        <PanelLeft size={13} />
-                        {showVersionRail ? '收起版本演进栏' : '展开版本演进栏'}
+                      <button className="popover-item" onClick={() => {
+                        setMenuOpen(false);
+                        void toggleVersionLock(activeVersion.id);
+                      }}>
+                        <LockKeyhole size={13} />
+                        {activeDoc.version_locked && activeDoc.current_version_id === activeVersion.id
+                          ? '解除版本锁定' : '锁定此版为正式版'}
                       </button>
                       <div className="popover-divider" />
                       <button className="popover-item" onClick={handleEditCategory}>
@@ -722,57 +921,6 @@ export function App() {
             </header>
 
             <div className="workspace-body">
-              {showVersionRail && !graphMode && (
-                <VersionRail
-                  versions={activeDoc.versions}
-                  currentVersionId={activeDoc.current_version_id}
-                  selectedVersionId={activeVersion.id}
-                  previewFormat={previewFormat}
-                  onSelectVersion={(verId) => {
-                    setSelectedVersionId(verId);
-                    setPreviewFormat('source');
-                    if (diffMode) setDiffRightId(verId);
-                  }}
-                  onSelectVersionPdf={(verId) => {
-                    setSelectedVersionId(verId);
-                    setDiffMode(false);
-                    setGraphMode(false);
-                    setPreviewFormat('pdf');
-                  }}
-                  onOpenVersionExternally={async (ver) => {
-                    try {
-                      await api.openVersionExternally(ver.id, true);
-                      showToast(`已直接打开 ${ver.version_label}，保存 (Ctrl+S) 后自动生成新版`);
-                    } catch (err: unknown) {
-                      showToast(err instanceof Error ? err.message : '打开失败');
-                    }
-                  }}
-                  onOpenVersionPdfExternally={async (verId) => {
-                    try {
-                      await api.openVersionPdfExternally(verId);
-                    } catch (err: unknown) {
-                      showToast(err instanceof Error ? err.message : '打开 PDF 失败');
-                    }
-                  }}
-                  onCopyVersionPdf={async (verId) => {
-                    try {
-                      await api.copyVersionPdfToClipboard(verId);
-                      showToast('已复制 PDF 文件，切到微信按 Ctrl+V 即可直接发送');
-                    } catch (err: unknown) {
-                      showToast(err instanceof Error ? err.message : '复制 PDF 失败');
-                    }
-                  }}
-                  onDragOutVersion={handleStartDragOut}
-                  onDragOutVersionPdf={handleStartDragOutPdf}
-                  onSetCurrentVersion={async (verId) => {
-                    const updated = await api.updateDocument(activeDoc.id, { current_version_id: verId });
-                    setActiveDoc(updated);
-                    await refreshAll();
-                    showToast('已锁定为当前正式版 ★');
-                  }}
-                />
-              )}
-
               {graphMode ? (
                 <GraphView
                   versions={activeDoc.versions}
@@ -780,15 +928,12 @@ export function App() {
                   selectedVersionId={activeVersion.id}
                   onOpenVersion={(verId) => {
                     setSelectedVersionId(verId);
+                    setPreviewFormat('source');
                     setGraphMode(false);
                     setDiffMode(false);
                   }}
-                  onSetCurrentVersion={async (verId) => {
-                    const updated = await api.updateDocument(activeDoc.id, { current_version_id: verId });
-                    setActiveDoc(updated);
-                    await refreshAll();
-                    showToast('已锁定为当前正式版 ★');
-                  }}
+                  versionLocked={Boolean(activeDoc.version_locked)}
+                  onSetCurrentVersion={toggleVersionLock}
                   onComparePair={(leftId, rightId) => {
                     setDiffLeftId(leftId);
                     setDiffRightId(rightId);
@@ -809,9 +954,14 @@ export function App() {
                 />
               ) : (
                 <PreviewPane
+                  key={activeVersion.id}
+                  focused={focused}
+                  onToggleFocus={() => setFocusMode((prev) => !prev)}
                   version={activeVersion}
                   docTitle={activeDoc.title}
                   parentVersion={parentVersion}
+                  showVersionLabel={!showVersionRail && activeDoc.versions.length > 1}
+                  locked={Boolean(activeDoc.version_locked && activeDoc.current_version_id === activeVersion.id)}
                   previewFormat={previewFormat}
                   onChangePreviewFormat={setPreviewFormat}
                   sendTemplates={sendTemplates}
@@ -843,7 +993,7 @@ export function App() {
                       note,
                       contentText,
                       fileExt: activeVersion.file_ext || '.md',
-                      setAsCurrent,
+                      setAsCurrent: setAsCurrent && !activeDoc.version_locked,
                     });
                     await loadDocument(activeDoc.id, created.id);
                     await refreshAll();
@@ -859,14 +1009,79 @@ export function App() {
                   onToast={showToast}
                 />
               )}
+              {narrow && showVersionRail && (
+                <button className="rail-backdrop" aria-label="关闭版本演进栏" onClick={() => setRailOverride(false)} />
+              )}
+              {!graphMode && (
+                <div className="rail-slot" inert={!showVersionRail} data-open={showVersionRail}>
+                  <VersionRail
+                    versions={activeDoc.versions}
+                    versionLocked={Boolean(activeDoc.version_locked)}
+                    onCollapse={() => setRailOverride(false)}
+                    onCompare={openDiffForVersion}
+                    currentVersionId={activeDoc.current_version_id}
+                    selectedVersionId={diffMode ? diffRightId : activeVersion.id}
+                    previewFormat={previewFormat}
+                    onSelectVersion={(verId) => {
+                      if (narrow) setRailOverride(false);
+                      setSelectedVersionId(verId);
+                      setPreviewFormat('source');
+                      if (diffMode) setDiffRightId(verId);
+                    }}
+                    onSelectVersionPdf={(verId) => {
+                      if (narrow) setRailOverride(false);
+                      setSelectedVersionId(verId);
+                      setDiffMode(false);
+                      setGraphMode(false);
+                      setPreviewFormat('pdf');
+                    }}
+                    onOpenVersionExternally={async (ver) => {
+                      try {
+                        await api.openVersionExternally(ver.id, true);
+                        showToast(`已直接打开 ${ver.version_label}，保存 (Ctrl+S) 后自动生成新版`);
+                      } catch (err: unknown) {
+                        showToast(err instanceof Error ? err.message : '打开失败');
+                      }
+                    }}
+                    onOpenVersionPdfExternally={async (verId) => {
+                      try {
+                        await api.openVersionPdfExternally(verId);
+                      } catch (err: unknown) {
+                        showToast(err instanceof Error ? err.message : '打开 PDF 失败');
+                      }
+                    }}
+                    onCopyVersionPdf={async (verId) => {
+                      try {
+                        await api.copyVersionPdfToClipboard(verId);
+                        showToast('已复制 PDF 文件，切到微信按 Ctrl+V 即可直接发送');
+                      } catch (err: unknown) {
+                        showToast(err instanceof Error ? err.message : '复制 PDF 失败');
+                      }
+                    }}
+                    onDragOutVersion={handleStartDragOut}
+                    onDragOutVersionPdf={handleStartDragOutPdf}
+                    onSetCurrentVersion={toggleVersionLock}
+                  />
+                </div>
+              )}
             </div>
           </>
+        ) : collection ? (
+          <div className="empty-state app-drag">
+            <div className="empty-icon"><Layers size={20}/></div>
+            <div className="empty-title">{collection.name}</div>
+            <div className="empty-desc">{collection.description || '从已有文档中选择，或直接收录一份新文档。'}</div>
+            <div className="collection-empty-actions app-no-drag">
+              <button className="btn-outline" onClick={() => spaces.setDialog({type:'pick',collection})}>添加已有文档</button>
+              <button className="btn-solid" onClick={openCapture}><Plus size={14}/>收录文档</button>
+            </div>
+          </div>
         ) : (
           <div className="empty-state app-drag">
             <div className="empty-icon">
               <Layers size={20} />
             </div>
-            <div className="empty-title">把 AI 的每一份草稿放在台面上</div>
+            <div className="empty-title">把 AI 的每一份文档放在台面上</div>
             <div className="empty-desc">
               按时间顺序与版本演进自动归档，告别混乱的文件夹与“最终版_v3”。支持批量拖入散乱文件智能归并。
             </div>
@@ -879,48 +1094,42 @@ export function App() {
               }}
             >
               <Plus size={14} />
-              收录第一份草稿
+              收录第一份文档
             </button>
           </div>
         )}
       </main>
+      </>}
 
       <CaptureModal
         open={captureOpen}
         context={captureContext}
-        documents={documents}
+        documents={captureTargets}
         existingModels={facets?.models.map((m) => m.name) || []}
         onClose={() => setCaptureOpen(false)}
-        onHandOffBatchFiles={(picked) => {
+        onHandOffBatchFiles={(picked, target) => {
+          setBatchTarget(target);
           setBatchFiles(picked);
           setBatchOpen(true);
         }}
         onSubmitNewDocText={async (payload) => {
           const doc = await api.createDocumentText(payload);
-          setDiffMode(false);
-          await refreshAll();
-          await loadDocument(doc.id, doc.current_version_id);
+          await openCaptureResult(doc.id, doc.current_version_id, payload.collectionId);
           showToast(`已收录新文档「${doc.title}」`);
         }}
         onSubmitNewDocFile={async (payload) => {
           const doc = await api.createDocumentFile(payload);
-          setDiffMode(false);
-          await refreshAll();
-          await loadDocument(doc.id, doc.current_version_id);
+          await openCaptureResult(doc.id, doc.current_version_id, payload.collectionId);
           showToast(`已导入文件「${doc.title}」`);
         }}
         onSubmitAddVersionText={async (docId, payload) => {
           const ver = await api.addVersionText(docId, payload);
-          setDiffMode(false);
-          await refreshAll();
-          await loadDocument(docId, ver.id);
+          await openCaptureResult(docId, ver.id, payload.collectionId);
           showToast(`已追加新版本 ${ver.version_label}`);
         }}
         onSubmitAddVersionFile={async (docId, payload) => {
           const ver = await api.addVersionFile(docId, payload);
-          setDiffMode(false);
-          await refreshAll();
-          await loadDocument(docId, ver.id);
+          await openCaptureResult(docId, ver.id, payload.collectionId);
           showToast(`已导入为新版本 ${ver.version_label}`);
         }}
       />
@@ -928,11 +1137,10 @@ export function App() {
       <BatchImportModal
         open={batchOpen}
         files={batchFiles}
+        target={batchTarget ?? collection?.id}
         onClose={() => setBatchOpen(false)}
-        onImported={async (firstDocId, summary) => {
-          setDiffMode(false);
-          await refreshAll();
-          if (firstDocId) await loadDocument(firstDocId);
+        onImported={async (firstDocId, summary, target) => {
+          if (firstDocId) await openCaptureResult(firstDocId,null,target);
           showToast(`批量归并完成：导入 ${summary.docs} 篇文档，共 ${summary.versions} 个版本`);
         }}
       />
@@ -961,20 +1169,18 @@ export function App() {
           setSelectedDocId(null);
           setSelectedVersionId(null);
           setDocuments([]);
+          libraryRequest.current = null;
+          setLibrary(emptyLibrary);
+          navigate('all');
           setAuthState({ checked: true, enabled: true, authenticated: false });
         }}
         onLocaleChange={setLocale}
         onStylePresetChange={setStylePreset}
         onTrashChanged={async (restored) => {
-          const { docs } = await refreshAll();
-          if (restored?.docId) {
-            if (activeDoc && activeDoc.id === restored.docId) {
-              await loadDocument(restored.docId, restored.versionId || selectedVersionId);
-            } else if (!activeDoc) {
-              await loadDocument(restored.docId, restored.versionId);
-            }
-          } else if (!activeDoc && docs.length > 0) {
-            await loadDocument(docs[0].id);
+          await Promise.all([refreshAll(),refreshLibrary()]);
+          if (restored?.docId && !project) {
+            if (collection && !spaces.members.has(restored.docId)) return;
+            await loadDocument(restored.docId, spaces.members.get(restored.docId)?.fixed_version_id || restored.versionId);
           }
         }}
         onClose={() => setSettingsOpen(false)}
@@ -985,8 +1191,7 @@ export function App() {
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
         onPickResult={(item) => {
-          setDiffMode(false);
-          loadDocument(item.document_id, item.id);
+          navigate('all', '', item.document_id, item.id);
         }}
       />
 
@@ -1000,8 +1205,10 @@ export function App() {
         </div>
       )}
 
-      {toastMsg && <div className="toast">{toastMsg}</div>}
+      {toastMsg && <div key={toastMsg} className="toast" role="status">{toastMsg}</div>}
+      <LibraryOverlays />
     </div>
+    </LibraryContext.Provider>
   );
 }
 

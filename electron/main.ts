@@ -23,6 +23,8 @@ import type {
   ShortcutStatusMap,
 } from '../shared/types.js';
 import { finalizeExportFileName } from '../shared/sendName.js';
+import { changeWork, workIndex, workTask, sourceBytes, versionBytes } from '../core/workflow.js';
+import type { WorkRequest } from '../shared/workflow.js';
 import { WorkbenchDatabase, sanitizeFileName } from '../core/database.js';
 import { parseFileBuffer } from '../core/parser.js';
 import { copyFileToSystemClipboard, exportDocumentToPdf } from './pdfExport.js';
@@ -251,6 +253,21 @@ function toNodeBuffer(data: ArrayBuffer | Uint8Array): Buffer {
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('work:index', () => workIndex(dbStore.db));
+  ipcMain.handle('work:task', (_e, id: string) => workTask(dbStore.db,id));
+  ipcMain.handle('work:source', (_e, id: string) => sourceBytes(dbStore.db,id));
+  ipcMain.handle('work:version', (_e, id: string) => versionBytes(dbStore,id));
+  ipcMain.handle('work:change', async (_e, request: WorkRequest, files: SerializedUploadFile[]) => {
+    const task = await changeWork(dbStore,request,files.map(f => ({ name:f.name,bytes:toNodeBuffer(f.data) })));
+    broadcastEvent({ type:'work_updated', documentId: task?.docId || undefined });
+    return task;
+  });
+  ipcMain.handle('db:getLibrary', () => dbStore.getLibrary());
+  ipcMain.handle('db:changeLibrary', (_e, command) => {
+    const result = dbStore.changeLibrary(command);
+    broadcastEvent({ type: 'library_updated' });
+    return result;
+  });
   ipcMain.handle('db:getFacets', () => dbStore.getFacets());
   ipcMain.handle('db:getDocuments', (_e, params?: ListFilterParams) => dbStore.listDocuments(params));
   ipcMain.handle('db:getTimeline', (_e, params?: ListFilterParams) => dbStore.listTimeline(params));
@@ -264,10 +281,11 @@ function registerIpcHandlers(): void {
     const contentText = String(payload?.contentText || '');
     let title = String(payload?.title || '').trim();
     if (!title) {
-      const firstLine = contentText.split(/\r?\n/).find((l: string) => l.trim()) || '未命名草稿';
-      title = firstLine.replace(/^#+\s*/, '').slice(0, 48).trim() || '未命名草稿';
+      const firstLine = contentText.split(/\r?\n/).find((l: string) => l.trim()) || '未命名文档';
+      title = firstLine.replace(/^#+\s*/, '').slice(0, 48).trim() || '未命名文档';
     }
     const { docId, verId } = dbStore.createDocumentWithVersion({
+      collectionId: payload.collectionId,
       title,
       category: payload?.category,
       status: payload?.status,
@@ -284,6 +302,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('db:createDocumentFile', async (_e, payload: {
     file: SerializedUploadFile;
+    collectionId?: string;
     title?: string;
     category?: string;
     status?: string;
@@ -293,7 +312,7 @@ function registerIpcHandlers(): void {
     createdAt?: string;
   }) => {
     const buf = toNodeBuffer(payload.file.data);
-    const fileName = payload.file.name || '未命名草稿.md';
+    const fileName = payload.file.name || '未命名文档.md';
     const parsed = await parseFileBuffer(buf, fileName);
     const title =
       (payload.title || '').trim() || path.basename(fileName, path.extname(fileName)) || fileName;
@@ -302,6 +321,7 @@ function registerIpcHandlers(): void {
       (payload.file.lastModified ? new Date(payload.file.lastModified).toISOString() : null);
 
     const { docId, verId } = dbStore.createDocumentWithVersion({
+      collectionId: payload.collectionId,
       title,
       category: payload.category,
       status: payload.status,
@@ -369,6 +389,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('db:addVersionText', (_e, docId: string, payload) => {
     const ver = dbStore.addVersionToDocument({
+      collectionId: payload.collectionId,
       documentId: docId,
       parentVersionId: payload?.parentVersionId ?? null,
       aiModel: payload?.aiModel,
@@ -389,6 +410,7 @@ function registerIpcHandlers(): void {
     aiModel?: string;
     prompt?: string;
     note?: string;
+    collectionId?: string;
     setAsCurrent?: boolean;
     createdAt?: string;
   }) => {
@@ -400,6 +422,7 @@ function registerIpcHandlers(): void {
       (payload.file.lastModified ? new Date(payload.file.lastModified).toISOString() : null);
 
     const ver = dbStore.addVersionToDocument({
+      collectionId: payload.collectionId,
       documentId: docId,
       parentVersionId: payload.parentVersionId ?? null,
       aiModel: payload.aiModel,

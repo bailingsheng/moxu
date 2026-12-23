@@ -4,10 +4,11 @@ import { fileURLToPath } from 'node:url';
 import express, { type Response } from 'express';
 import multer from 'multer';
 import { WorkbenchDatabase } from '../core/database.js';
+import { changeWork, workIndex, workTask, sourceBytes, versionBytes } from '../core/workflow.js';
 import { decodeUploadedFilename, parseFileBuffer } from '../core/parser.js';
 import { FolderWatcherService } from '../core/watcher.js';
 import { finalizeExportFileName } from '../shared/sendName.js';
-import type { WorkbenchEvent } from '../shared/types.js';
+import type { WorkbenchEvent, LibraryCommand } from '../shared/types.js';
 import { createWebAuthManager } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -127,7 +128,54 @@ app.get('/api/events', (req, res) => {
   req.on('close', () => sseClients.delete(res));
 });
 
+app.get('/api/work', (_req,res) => res.json(workIndex(store.db)));
+app.get('/api/work/task/:id', (req,res) => {
+  try { res.json(workTask(store.db,req.params.id)); }
+  catch { res.status(404).json({ error:'任务不存在' }); }
+});
+app.get('/api/work/version/:id', (req,res) => {
+  try {
+    const bytes = versionBytes(store,req.params.id);
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('Content-Type','application/octet-stream');
+    res.send(Buffer.from(bytes));
+  } catch { res.status(404).json({ error:'版本不可用' }); }
+});
+app.get('/api/work/source/:id', (req,res) => {
+  try {
+    const bytes = sourceBytes(store.db,req.params.id);
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('Content-Type','application/octet-stream');
+    res.send(Buffer.from(bytes));
+  } catch { res.status(404).json({ error:'原始资料已移除' }); }
+});
+app.post('/api/work',upload.array('sources',32),async (req,res) => {
+  try {
+    const files = Array.isArray(req.files) ? req.files : [];
+    const request = typeof req.body?.request === 'string' ? JSON.parse(req.body.request) : req.body;
+    const task = await changeWork(store,request,files.map(f => ({ name:decodeUploadedFilename(f.originalname), bytes:f.buffer })));
+    broadcast({ type:'work_updated', documentId: task?.docId || undefined });
+    res.json(task);
+  } catch (err) {
+    res.status(400).json({ error:errorMessage(err,'保存任务失败') });
+  }
+});
+
 // Facets & stats
+app.get('/api/library', (_req, res) => {
+  res.json(store.getLibrary());
+});
+
+app.post('/api/library', (req, res) => {
+  try {
+    const result = store.changeLibrary(req.body as LibraryCommand);
+    broadcast({ type: 'library_updated' });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: errorMessage(err, '更新资料集失败') });
+  }
+});
+
 app.get('/api/facets', (_req, res) => {
   res.json(store.getFacets());
 });
@@ -176,7 +224,7 @@ app.post('/api/documents', upload.single('file'), async (req, res) => {
     let title = String(body.title || '').trim();
     const category = String(body.category || '默认').trim() || '默认';
     const rawStatus = String(body.status || '');
-    const status = ['draft', 'iterating', 'final'].includes(rawStatus) ? rawStatus : 'draft';
+    const status = rawStatus === 'final' ? 'final' : 'iterating';
     const aiModel = String(body.aiModel || '未指定').trim() || '未指定';
     const prompt = String(body.prompt || '');
     const note = String(body.note || '');
@@ -189,6 +237,7 @@ app.post('/api/documents', upload.single('file'), async (req, res) => {
       }
       const parsed = await parseFileBuffer(req.file.buffer, fileName);
       payload = store.createDocumentWithVersion({
+        collectionId: body.collectionId ? String(body.collectionId) : undefined,
         title,
         category,
         status,
@@ -207,10 +256,11 @@ app.post('/api/documents', upload.single('file'), async (req, res) => {
       const contentText = String(body.contentText || '');
       const fileExt = String(body.fileExt || '.md');
       if (!title) {
-        const firstLine = contentText.split(/\r?\n/).find((l) => l.trim()) || '未命名草稿';
-        title = firstLine.replace(/^#+\s*/, '').slice(0, 48).trim() || '未命名草稿';
+        const firstLine = contentText.split(/\r?\n/).find((l) => l.trim()) || '未命名文档';
+        title = firstLine.replace(/^#+\s*/, '').slice(0, 48).trim() || '未命名文档';
       }
       payload = store.createDocumentWithVersion({
+        collectionId: body.collectionId ? String(body.collectionId) : undefined,
         title,
         category,
         status,
@@ -264,6 +314,7 @@ app.post('/api/documents/:id/versions', upload.single('file'), async (req, res) 
       const fileName = decodeUploadedFilename(req.file.originalname);
       const parsed = await parseFileBuffer(req.file.buffer, fileName);
       ver = store.addVersionToDocument({
+        collectionId: body.collectionId ? String(body.collectionId) : undefined,
         documentId: req.params.id,
         parentVersionId,
         aiModel,
@@ -282,6 +333,7 @@ app.post('/api/documents/:id/versions', upload.single('file'), async (req, res) 
       const contentText = String(body.contentText || '');
       const fileExt = String(body.fileExt || '.md');
       ver = store.addVersionToDocument({
+        collectionId: body.collectionId ? String(body.collectionId) : undefined,
         documentId: req.params.id,
         parentVersionId,
         aiModel,
@@ -483,6 +535,7 @@ const server = app.listen(PORT, HOST, () => {
 
 function shutdown(): void {
   watcherService.closeAll();
+  for (const res of sseClients) res.end();
   server.close(() => {
     store.close();
     process.exit(0);

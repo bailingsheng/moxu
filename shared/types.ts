@@ -1,4 +1,5 @@
-export type DocStatus = 'draft' | 'iterating' | 'final';
+import type { WorkIndex, Task, WorkRequest } from './workflow.js';
+export type DocStatus = 'iterating' | 'final';
 export type AppLocale = 'zh-CN' | 'en';
 export type AppStylePreset = 'swiss' | 'craft';
 
@@ -8,6 +9,7 @@ export interface DocumentSummary {
   category: string;
   status: DocStatus;
   current_version_id: string | null;
+  version_locked: number;
   pinned: number;
   source_path: string | null;
   is_sample: number;
@@ -17,6 +19,7 @@ export interface DocumentSummary {
   current_version_label: string | null;
   current_ai_model: string | null;
   current_file_ext: string | null;
+  current_has_pdf: number;
   current_note: string | null;
   current_version_created_at: string | null;
   current_excerpt: string | null;
@@ -55,6 +58,7 @@ export interface DocumentDetail {
   category: string;
   status: DocStatus;
   current_version_id: string | null;
+  version_locked: number;
   pinned: number;
   source_path: string | null;
   is_sample: number;
@@ -174,6 +178,59 @@ export interface IntegrationInfo {
   mcpConfigJson: string;
 }
 
+export type LibraryKind = 'project' | 'collection';
+export type CollectionSort = 'manual' | 'updated' | 'added' | 'name';
+export type Cover = 'auto' | 'heat' | 'gauge' | 'atom' | 'checklist' | 'book';
+
+export interface SpaceItem {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  sort_order: number;
+  updated_at: string;
+}
+
+export interface Collection extends SpaceItem {
+  project_id: string | null;
+  cover: Cover;
+  sort_mode: CollectionSort;
+}
+
+export interface Membership {
+  collection_id: string;
+  document_id: string;
+  added_at: string;
+  sort_order: number;
+  fixed_version_id: string | null;
+  fixed_label: string | null;
+  file_ext: string;
+  has_pdf: number;
+  ai_model: string;
+  title: string;
+  status: DocStatus;
+  updated_at: string;
+}
+
+export interface Library {
+  projects: SpaceItem[];
+  collections: Collection[];
+  members: Membership[];
+}
+
+export type LibraryCommand =
+  | { type: 'save'; kind: LibraryKind; id?: string; name: string; description: string; color: string;
+      projectId?: string | null; cover?: Cover }
+  | { type: 'delete'; kind: LibraryKind; id: string }
+  | { type: 'reorder'; kind: LibraryKind; id: string; targetId: string; after: boolean }
+  | { type: 'sort'; collectionId: string; mode: CollectionSort }
+  | { type: 'link'; collectionId: string; documentIds: string[]; moveFrom?: string }
+  | { type: 'unlink'; collectionId: string; documentIds: string[] }
+  | { type: 'position'; collectionId: string; documentIds: string[]; targetId: string; after: boolean }
+  | { type: 'fix'; collectionId: string; documentId: string; versionId: string | null };
+
+export interface LibraryResult { id: string; changed: number }
+
 export interface ListFilterParams {
   q?: string;
   aiModel?: string;
@@ -191,6 +248,8 @@ export interface WorkbenchEvent {
     | 'document_deleted'
     | 'version_updated'
     | 'version_deleted'
+    | 'work_updated'
+    | 'library_updated'
     | 'watcher_updated'
     | 'samples_cleared'
     | 'quick_capture_clipboard'
@@ -216,10 +275,18 @@ export interface FolioDesktopBridge {
   isElectron: true;
   platform: string;
   getFacets: () => Promise<Facets>;
+  getWorkIndex: () => Promise<WorkIndex>;
+  getWorkTask: (id: string) => Promise<Task>;
+  changeWork: (request: WorkRequest, files: SerializedUploadFile[]) => Promise<Task | null>;
+  readSource: (id: string) => Promise<Uint8Array>;
+  readWorkVersion: (id: string) => Promise<Uint8Array>;
+  getLibrary: () => Promise<Library>;
+  changeLibrary: (command: LibraryCommand) => Promise<LibraryResult>;
   getDocuments: (params?: ListFilterParams) => Promise<DocumentSummary[]>;
   getTimeline: (params?: ListFilterParams) => Promise<TimelineItem[]>;
   getDocument: (id: string) => Promise<DocumentDetail>;
   createDocumentText: (payload: {
+    collectionId?: string;
     title?: string;
     category?: string;
     status?: string;
@@ -232,6 +299,7 @@ export interface FolioDesktopBridge {
   }) => Promise<DocumentDetail>;
   createDocumentFile: (payload: {
     file: SerializedUploadFile;
+    collectionId?: string;
     title?: string;
     category?: string;
     status?: string;
@@ -242,7 +310,7 @@ export interface FolioDesktopBridge {
   }) => Promise<DocumentDetail>;
   updateDocument: (
     id: string,
-    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string }>
+    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string; version_locked: boolean }>
   ) => Promise<DocumentDetail>;
   deleteDocument: (id: string) => Promise<{ deleted: boolean }>;
   listTrash: () => Promise<TrashItem[]>;
@@ -260,6 +328,7 @@ export interface FolioDesktopBridge {
       note?: string;
       contentText: string;
       fileExt?: string;
+      collectionId?: string;
       setAsCurrent?: boolean;
       createdAt?: string;
     }
@@ -272,6 +341,7 @@ export interface FolioDesktopBridge {
       aiModel?: string;
       prompt?: string;
       note?: string;
+      collectionId?: string;
       setAsCurrent?: boolean;
       createdAt?: string;
     }

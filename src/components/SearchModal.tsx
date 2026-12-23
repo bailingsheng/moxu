@@ -109,7 +109,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({ open, onClose, onPickR
             className="palette-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="全文检索所有历史草稿、文档标题、Prompt 或 AI 来源..."
+            placeholder="全文检索所有历史版本、文档标题、Prompt 或 AI 来源..."
             autoFocus
           />
           {query && (

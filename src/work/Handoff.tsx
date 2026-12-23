@@ -1,0 +1,109 @@
+import React, { useState } from 'react';
+import { Download, ShieldCheck } from 'lucide-react';
+import { branches, handoffText, inputVersion, lastCheckpoint, type Step } from '../../shared/workflow';
+import { api } from '../api';
+import { download, errorText, Field, Modal, useTask, when } from './ui';
+
+function toggle<T>(values:T[], item:T) {
+  return values.includes(item) ? values.filter(v=>v!==item) : [...values,item];
+}
+function safe(name:string) {
+  return name.replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').replace(/^\.+/,'_');
+}
+export function Handoff({step:s}:{step?:Step}) {
+  const {task:t,doc,dialog,save,toast} = useTask();
+  const prev = branches(t,s);
+  const checkpoint = lastCheckpoint(t,s);
+  const resume = checkpoint?.stepId && checkpoint.stepId===s?.id ? checkpoint.next : '';
+  const [next,setNext] = useState(resume || s?.goal || t.next || '');
+  const [target,setTarget] = useState(s?.model || '');
+  const [mode,setMode] = useState('标准');
+  const [goal,incGoal] = useState(true);
+  const [decisions,incDecisions] = useState(true);
+  const [ids,pick] = useState(t.sources.map(f=>f.id));
+  const history = t.history.filter(e=>e.kind!=='handoff' && e.kind!=='finish');
+  const chat = history.filter(e=>e.kind==='chat' && (!e.stepId || e.stepId===s?.id)).at(-1);
+  const initial = history.map((e,i)=>prev.includes(e) || e===checkpoint ||
+    (e===chat && (!checkpoint || i>history.indexOf(checkpoint))) ||
+    (!s && e.kind==='result') ? i : -1).filter(i=>i>=0);
+  const [logs,setLogs] = useState(initial);
+  const basis = inputVersion(t,s);
+  const [versions,choose] = useState([...new Set([basis,...prev.map(e=>e.versionId)].filter((v):v is string=>!!v))]);
+  const sources = t.sources.filter(f=>ids.includes(f.id));
+  const selected = (doc?.versions || []).filter(v=>versions.includes(v.id));
+  const [exporting,wait] = useState(false);
+  const [error,report] = useState('');
+  const missing = versions.length!==selected.length;
+  const text = handoffText(t,s,next,history.filter((_,i)=>logs.includes(i)),sources,
+    selected.map(v=>({title:v.file_name+' · '+v.version_label,text:mode==='精简'?'精简模式未展开正文，请确认收到原文件后再引用。':v.content_text})),goal,decisions,target);
+  function preset(m:string) {
+    setMode(m);
+    setLogs(m==='完整'?history.map((_,i)=>i):m==='标准'?initial:initial.filter(i=>history[i].kind!=='chat'));
+    pick(m==='精简'?[]:t.sources.map(f=>f.id));
+  }
+  async function record(method:string) {
+    try {
+      await save({type:'log',kind:'handoff',model:target.trim()||'手动',stepId:s?.id, text:
+        method+' · '+(s?.name || '任务接力')+' · '+sources.length+' 份资料 · '+logs.length+' 条记录\n'+
+        (selected.length ? selected.map(v=>v.version_label).join('、')+'\n':'')+next});
+      toast(method + (method==='已复制说明' && (sources.length||selected.length) ? '，所选附件需另行上传' : ''));
+    } catch (e) { toast(method+'，但接力记录未保存。'+errorText(e)); }
+  }
+  async function deliver(zip:boolean) {
+    wait(true);report('');
+    try {
+      if (!next.trim()) throw Error('请补充下一步任务');
+      const name = safe(t.title)+'-接力';
+      if (zip) {
+        const {default:Zip} = await import('jszip');
+        const pack = new Zip();
+        pack.file('接力说明.md',text);
+        let i=1;
+        for (const f of sources) pack.file('原始资料/'+i+++'-'+safe(f.name),await api.readSource(f.id));
+        for (const v of selected) {
+          pack.file('文档版本/'+safe(v.version_label)+'-'+safe(v.file_name),await api.readWorkVersion(v.id));
+        }
+        download(await pack.generateAsync({type:'blob'}),name+'.zip');
+      } else download(new Blob([text],{type:'text/markdown;charset=utf-8'}),name+'.md');
+      await record(zip?'已生成资料包':'已生成 Markdown');
+    } catch(e) {report(errorText(e));} finally {wait(false);}
+  }
+  return <Modal title="AI 上下文接力" wide ok="复制接力说明" disabled={exporting||missing} close={()=>dialog(null)}
+    submit={async()=>{
+      if (!next.trim()) throw Error('请补充下一步任务');
+      try { await navigator.clipboard.writeText(text); }
+      catch { throw Error('无法访问剪贴板。可选中预览文字手动复制，或导出 Markdown。'); }
+      await record('已复制说明');
+    }}
+    extra={<><button className="btn-outline" disabled={exporting||missing} type="button" onClick={()=>deliver(true)}><Download size={14}/>导出资料包</button>
+      <button className="btn-ghost" type="button" disabled={exporting||missing} onClick={()=>deliver(false)}>导出 Markdown</button></>}>
+    <div className="wk-transfer">
+      <div>
+        <Field label="接手模型（手动传递）"><input className="input" list="wk-models" value={target}
+          placeholder="选填，例如 ChatGPT" onChange={e=>setTarget(e.target.value)}/></Field>
+        <h3>接力内容</h3>
+        <div className="wk-options">{['精简','标准','完整'].map(m=><button type="button" key={m} aria-pressed={m===mode} onClick={()=>preset(m)}>{m}</button>)}</div>
+        <label className="wk-check"><input type="checkbox" checked={goal} onChange={()=>incGoal(!goal)}/>原始需求</label>
+        <label className="wk-check"><input type="checkbox" checked={decisions} onChange={()=>incDecisions(!decisions)}/>已确认的方案</label>
+        {!!history.length && <details open={history.length<5}><summary>记录与结论 · {logs.length} / {history.length}</summary>
+          {history.map((e,i)=><label className="wk-check" title={when(e.at)+' · '+e.text.slice(0,180)} key={i}>
+            <input type="checkbox" checked={logs.includes(i)} onChange={()=>setLogs(toggle(logs,i))}/>
+            <span>{e.model} · {e.text.slice(0,35)}</span></label>)}</details>}
+        {doc && <><h3>版本{mode==='精简'?'（仅文件）':''}</h3>
+          {doc.versions.map(v=><label key={v.id} className="wk-check"><input type="checkbox" checked={versions.includes(v.id)}
+            onChange={()=>choose(toggle(versions,v.id))}/>{v.version_label} · {v.ai_model} · {v.file_name}</label>)}</>}
+        {missing && <div className="wk-error">有版本暂不可用。
+          <button type="button" className="btn-ghost" onClick={()=>choose(selected.map(v=>v.id))}>移除不可用版本</button></div>}
+        {!!t.sources.length && <><h3>原始资料 · {ids.length} / {t.sources.length}</h3>
+          <button type="button" className="btn-ghost" onClick={()=>pick(ids.length?[]:t.sources.map(f=>f.id))}>{ids.length?'取消全选':'全选'}</button>
+          {t.sources.map(f=><label className="wk-check" key={f.id}><input type="checkbox" checked={ids.includes(f.id)}
+            onChange={()=>pick(toggle(ids,f.id))}/>{f.name}</label>)}</>}
+      </div>
+      <div><div className="wk-heading"><h3>上下文预览</h3><small>{text.length.toLocaleString()} 字符</small></div>
+        <pre>{text}</pre></div>
+    </div>
+    <Field label="下一步希望 AI 做什么？"><textarea required rows={2} className="textarea" value={next} onChange={e=>setNext(e.target.value)}/></Field>
+    <small className="wk-meta"><ShieldCheck size={15}/>不会自动发给其他 AI。复制仅含文字，ZIP 资料包包含所选文件。</small>
+    {error && <span role="alert" className="wk-error">{error}</span>}
+  </Modal>;
+}

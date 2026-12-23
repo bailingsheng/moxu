@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { migrateWork } from './workflow.js';
+import { migrateLibrary, readLibrary, applyLibraryCommand } from './library.js';
+import type { LibraryCommand } from '../shared/types.js';
 import { sha256 } from './parser.js';
 import type {
   DocumentDetail,
@@ -14,6 +17,7 @@ import type {
 } from '../shared/types.js';
 
 export interface CreateDocInput {
+  collectionId?: string;
   title?: string;
   category?: string;
   status?: string;
@@ -35,6 +39,7 @@ export interface CreateDocInput {
 }
 
 export interface AddVersionInput {
+  collectionId?: string;
   documentId: string;
   parentVersionId?: string | null;
   aiModel?: string;
@@ -54,7 +59,7 @@ export interface AddVersionInput {
   sourceSize?: number | null;
 }
 
-const CURRENT_SCHEMA_VERSION = 4;
+const CURRENT_SCHEMA_VERSION = 7;
 
 export function newId(prefix = ''): string {
   return `${prefix}${crypto.randomBytes(8).toString('hex')}`;
@@ -142,8 +147,9 @@ export class WorkbenchDatabase {
           id TEXT PRIMARY KEY,
           title TEXT NOT NULL,
           category TEXT NOT NULL DEFAULT '默认',
-          status TEXT NOT NULL DEFAULT 'draft',
+          status TEXT NOT NULL DEFAULT 'iterating',
           current_version_id TEXT,
+          version_locked INTEGER NOT NULL DEFAULT 0,
           pinned INTEGER NOT NULL DEFAULT 0,
           source_path TEXT,
           source_mtime_ms INTEGER,
@@ -194,12 +200,18 @@ export class WorkbenchDatabase {
         CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_path);
       `);
 
+      migrateLibrary(this.db);
+      migrateWork(this.db);
+
       // Safe idempotent column migrations for existing databases
       const docCols = new Set(
         (this.db.prepare('PRAGMA table_info(documents)').all() as { name: string }[]).map((c) => c.name)
       );
       if (!docCols.has('deleted_at')) {
         this.db.exec('ALTER TABLE documents ADD COLUMN deleted_at TEXT;');
+      }
+      if (!docCols.has('version_locked')) {
+        this.db.exec('ALTER TABLE documents ADD COLUMN version_locked INTEGER NOT NULL DEFAULT 0;');
       }
       if (!docCols.has('source_mtime_ms')) {
         this.db.exec('ALTER TABLE documents ADD COLUMN source_mtime_ms INTEGER;');
@@ -225,12 +237,27 @@ export class WorkbenchDatabase {
         | { value: string }
         | undefined;
       const current = row ? Number(row.value) : 0;
+      if (current < 7) {
+        this.db.exec("UPDATE documents SET status='iterating' WHERE status='draft'");
+      }
       if (current < CURRENT_SCHEMA_VERSION) {
         this.db
           .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)")
           .run(String(CURRENT_SCHEMA_VERSION));
       }
     });
+  }
+
+  getLibrary() {
+    return readLibrary(this.db);
+  }
+
+  changeLibrary(command: LibraryCommand) {
+    return this.withTransaction(() => applyLibraryCommand(this.db, command));
+  }
+
+  private linkCapture(collectionId: string | undefined, docId: string) {
+    if (collectionId) applyLibraryCommand(this.db, { type: 'link', collectionId, documentIds: [docId] });
   }
 
   saveBlobDetailed(buffer: Buffer): { hash: string; created: boolean } {
@@ -380,7 +407,7 @@ export class WorkbenchDatabase {
             docId,
             title,
             (input.category || '默认').trim() || '默认',
-            ['draft', 'iterating', 'final'].includes(input.status || '') ? input.status! : 'draft',
+            input.status === 'final' ? 'final' : 'iterating',
             verId,
             input.sourcePath ?? null,
             sourceMtimeMs,
@@ -415,6 +442,7 @@ export class WorkbenchDatabase {
             input.isBinary ? 1 : 0,
             now
           );
+        this.linkCapture(input.collectionId, docId);
       });
     } catch (err) {
       if (blobCreated) this.tryRemoveUnreferencedBlob(blobHash);
@@ -434,8 +462,8 @@ export class WorkbenchDatabase {
     try {
       verId = this.withTransaction(() => {
         const doc = this.db
-          .prepare('SELECT id, title FROM documents WHERE id = ? AND deleted_at IS NULL')
-          .get(input.documentId) as { id: string; title: string } | undefined;
+          .prepare('SELECT id, title, version_locked FROM documents WHERE id = ? AND deleted_at IS NULL')
+          .get(input.documentId) as { id: string; title: string; version_locked: number } | undefined;
         if (!doc) throw new Error('文档不存在');
 
         const now = input.createdAt || new Date().toISOString();
@@ -443,7 +471,8 @@ export class WorkbenchDatabase {
         const meta = this.computeNextVersionMeta(input.documentId, input.parentVersionId ?? null);
         const versionLabel = input.versionLabelOverride || meta.versionLabel;
         const safeFileName = input.fileName || `${sanitizeFileName(doc.title)}_${versionLabel}${fileExt}`;
-        const setAsCurrent = input.setAsCurrent !== false;
+        // Lock the delivery version independently of incoming AI, file and manual revisions.
+        const setAsCurrent = !doc.version_locked && input.setAsCurrent !== false;
         const hasSourceMeta =
           typeof input.sourceMtimeMs === 'number' &&
           Number.isFinite(input.sourceMtimeMs) &&
@@ -505,6 +534,7 @@ export class WorkbenchDatabase {
           this.db.prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run(now, input.documentId);
         }
 
+        this.linkCapture(input.collectionId, input.documentId);
         return nextVerId;
       });
     } catch (err) {
@@ -533,7 +563,7 @@ export class WorkbenchDatabase {
 
     if (params.status) {
       clauses.push('d.status = ?');
-      values.push(params.status);
+      values.push(params.status === 'draft' ? 'iterating' : params.status);
     }
     if (params.category) {
       clauses.push('d.category = ?');
@@ -569,6 +599,7 @@ export class WorkbenchDatabase {
            cv.version_label AS current_version_label,
            cv.ai_model AS current_ai_model,
            cv.file_ext AS current_file_ext,
+           (cv.pdf_blob_hash IS NOT NULL) AS current_has_pdf,
            cv.note AS current_note,
            cv.created_at AS current_version_created_at,
            SUBSTR(cv.content_text, 1, 180) AS current_excerpt,
@@ -652,7 +683,7 @@ export class WorkbenchDatabase {
     }
     if (params.status) {
       clauses.push('d.status = ?');
-      values.push(params.status);
+      values.push(params.status === 'draft' ? 'iterating' : params.status);
     }
     if (params.category) {
       clauses.push('d.category = ?');
@@ -710,29 +741,31 @@ export class WorkbenchDatabase {
 
   updateDocument(
     docId: string,
-    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string }>
+    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string; version_locked: boolean }>
   ): DocumentDetail | null {
-    const doc = this.db.prepare('SELECT * FROM documents WHERE id = ?').get(docId) as
-      | Omit<DocumentDetail, 'versions'>
-      | undefined;
-    if (!doc) return null;
+    return this.withTransaction(() => {
+      const doc = this.db.prepare('SELECT * FROM documents WHERE id = ? AND deleted_at IS NULL').get(docId) as
+        | Omit<DocumentDetail, 'versions'>
+        | undefined;
+      if (!doc) return null;
 
-    const title = patch.title !== undefined ? String(patch.title).trim() || doc.title : doc.title;
-    const category = patch.category !== undefined ? String(patch.category).trim() || '默认' : doc.category;
-    const status =
-      patch.status && ['draft', 'iterating', 'final'].includes(patch.status) ? patch.status : doc.status;
-    const pinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : doc.pinned;
-    const currentVersionId =
-      patch.current_version_id !== undefined ? patch.current_version_id : doc.current_version_id;
-    const now = new Date().toISOString();
+      const title = patch.title !== undefined ? String(patch.title).trim() || doc.title : doc.title;
+      const category = patch.category !== undefined ? String(patch.category).trim() || '默认' : doc.category;
+      const status =
+        patch.status === 'draft' ? 'iterating' : patch.status && ['iterating', 'final'].includes(patch.status) ? patch.status : doc.status;
+      const pinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : doc.pinned;
+      const target = patch.current_version_id ?? doc.current_version_id;
+      if (patch.current_version_id !== undefined && !this.db.prepare(
+        'SELECT 1 FROM versions WHERE id = ? AND document_id = ? AND deleted_at IS NULL'
+      ).get(target, docId)) return null;
 
-    this.db
-      .prepare(
-        'UPDATE documents SET title = ?, category = ?, status = ?, pinned = ?, current_version_id = ?, updated_at = ? WHERE id = ?'
-      )
-      .run(title, category, status, pinned, currentVersionId, now, docId);
+      const locked = patch.version_locked === undefined ? doc.version_locked : Number(Boolean(patch.version_locked));
+      this.db.prepare(
+        'UPDATE documents SET title = ?, category = ?, status = ?, pinned = ?, current_version_id = ?, version_locked = ?, updated_at = ? WHERE id = ?'
+      ).run(title, category, status, pinned, target, locked, new Date().toISOString(), docId);
 
-    return this.getDocumentWithVersions(docId);
+      return this.getDocumentWithVersions(docId);
+    });
   }
 
   updateVersionMeta(
@@ -811,7 +844,7 @@ export class WorkbenchDatabase {
         | undefined;
       if (doc && doc.current_version_id === verId) {
         this.db
-          .prepare('UPDATE documents SET current_version_id = ? WHERE id = ?')
+          .prepare('UPDATE documents SET current_version_id = ?, version_locked = 0 WHERE id = ?')
           .run(siblings[0].id, ver.document_id);
       }
 
@@ -940,7 +973,7 @@ export class WorkbenchDatabase {
               .get(existing.current_version_id)
           : null;
         if (!curOk) {
-          this.db.prepare('UPDATE documents SET current_version_id = ? WHERE id = ?').run(latest.id, docId);
+          this.db.prepare('UPDATE documents SET current_version_id = ?, version_locked = 0 WHERE id = ?').run(latest.id, docId);
         }
       }
 
@@ -1219,6 +1252,7 @@ export class WorkbenchDatabase {
         category: detail.category,
         status: detail.status,
         current_version_id: detail.current_version_id,
+        version_locked: detail.version_locked,
         created_at: detail.created_at,
         updated_at: detail.updated_at,
         versions: detail.versions.map((v) => ({
@@ -1421,7 +1455,7 @@ export class WorkbenchDatabase {
     this.createDocumentWithVersion({
       title: '技术文档排版与术语校对 Prompt 模板',
       category: '提示词库',
-      status: 'draft',
+      status: 'iterating',
       isSample: 1,
       aiModel: 'Claude',
       prompt: '写一段用于让 AI 校对中文专业报告排版与语言一致性的标准提示词。',
