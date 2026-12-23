@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import type { AppSettings } from '../shared/types.js';
 import { DEFAULT_SEND_NAME_TEMPLATES, normalizeSendNameTemplates } from '../shared/sendName.js';
+import { assertDataDirWritable } from '../core/database.js';
 
 const DEFAULT_SETTINGS: Omit<AppSettings, 'dataDir'> = {
   minimizeToTray: true,
@@ -72,7 +74,8 @@ export class SettingsStore {
   }
 
   update(patch: Partial<Omit<AppSettings, 'dataDir'>>): AppSettings {
-    this.cache = {
+    assertDataDirWritable(this.dataDir);
+    const nextCache: Omit<AppSettings, 'dataDir'> = {
       minimizeToTray:
         patch.minimizeToTray !== undefined ? Boolean(patch.minimizeToTray) : this.cache.minimizeToTray,
       launchAtStartup:
@@ -101,7 +104,20 @@ export class SettingsStore {
           ? normalizeSendNameTemplates(patch.sendNameTemplates)
           : this.cache.sendNameTemplates,
     };
-    fs.writeFileSync(this.filePath, JSON.stringify(this.cache, null, 2), 'utf8');
+    const tmpPath = `${this.filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, JSON.stringify(nextCache, null, 2), 'utf8');
+      fs.renameSync(tmpPath, this.filePath);
+    } finally {
+      if (fs.existsSync(tmpPath)) {
+        try {
+          fs.rmSync(tmpPath, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.cache = nextCache;
     return this.get();
   }
 }

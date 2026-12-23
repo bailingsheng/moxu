@@ -212,6 +212,20 @@ export default function WorkArea({
         setTask(t);
       }
       return t;
+    } catch (err) {
+      // On revision conflict, immediately re-fetch latest task so open dialogs can show conflict banners & sync latest fields
+      if (detail && id && errorText(err).includes('其他窗口更新')) {
+        void api
+          .getTask(id)
+          .then((latest) => {
+            if (alive.current && rev.current <= latest.rev) {
+              rev.current = latest.rev;
+              setTask(latest);
+            }
+          })
+          .catch(() => {});
+      }
+      throw err;
     } finally {
       saving.current = false;
       setBusy(false);

@@ -540,3 +540,203 @@ test('P1 #3: restore fault injection keeps DB open on safety failure and rolls b
     fs.rmSync(dirB, { recursive: true, force: true });
   }
 });
+
+test('R2 P0 #1: concurrent writes from a second SQLite handle during safety packaging are blocked by maintenance lock', async () => {
+  const dirA = makeTempDir('moxu-r2p01-a-');
+  const dirB = makeTempDir('moxu-r2p01-b-');
+  let storeA: WorkbenchDatabase | null = null;
+  let storeB: WorkbenchDatabase | null = null;
+  let writerB: WorkbenchDatabase | null = null;
+  const origCreateReadStream = fs.createReadStream;
+  try {
+    storeA = new WorkbenchDatabase(dirA);
+    storeA.createDocumentWithVersion({ title: '备份 A', contentText: 'backup-A-payload' });
+    const { buffer: backupA } = await createFullBackupBuffer(storeA);
+
+    storeB = new WorkbenchDatabase(dirB);
+    storeB.createDocumentWithVersion({ title: '原库 B', contentText: 'live-B-payload' });
+    writerB = new WorkbenchDatabase(dirB);
+
+    let queued = false;
+    let attempted = false;
+    let deniedMessage = '';
+    fs.createReadStream = function (file: fs.PathLike, ...args: unknown[]) {
+      const stream = (origCreateReadStream as (...a: unknown[]) => fs.ReadStream).call(fs, file, ...args);
+      if (!queued && storeB && path.dirname(String(file)) === storeB.blobsDir) {
+        queued = true;
+        setImmediate(() => {
+          if (!writerB?.db.isOpen) return;
+          attempted = true;
+          try {
+            writerB.createDocumentWithVersion({ title: '打包期间并发写入', contentText: 'must-be-blocked' });
+          } catch (err) {
+            deniedMessage = err instanceof Error ? err.message : String(err);
+          } finally {
+            writerB.close();
+          }
+        });
+      }
+      return stream;
+    } as typeof fs.createReadStream;
+
+    const result = await restoreFullBackupFromBuffer(dirB, backupA, {
+      getLiveStore: () => storeB,
+      beforeSwap: () => storeB!.close(),
+      reopen: () => {
+        storeB = new WorkbenchDatabase(dirB);
+        return storeB;
+      },
+    });
+    assert.equal(result.restored, true);
+    assert.equal(attempted, true);
+    assert.match(deniedMessage, /恢复维护/);
+    // Maintenance lock must be released cleanly so subsequent writes succeed
+    const post = storeB.createDocumentWithVersion({ title: '恢复后新文档', contentText: 'writable-again' });
+    assert.ok(storeB.getDocumentWithVersions(post.docId));
+  } finally {
+    fs.createReadStream = origCreateReadStream;
+    if (writerB?.db.isOpen) writerB.close();
+    if (storeA?.db.isOpen) storeA.close();
+    if (storeB?.db.isOpen) storeB.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test('R2 P0 #2: live DB with unhealable damaged blob aborts restore safely; healable damaged blob still restores cleanly', async () => {
+  const dirA = makeTempDir('moxu-r2p02-a-');
+  const dirB = makeTempDir('moxu-r2p02-b-');
+  const dirRec = makeTempDir('moxu-r2p02-rec-');
+  let storeA: WorkbenchDatabase | null = null;
+  let storeB: WorkbenchDatabase | null = null;
+  let storeRec: WorkbenchDatabase | null = null;
+  try {
+    // 1. Unhealable damaged blob (not in incoming backup) alongside a unique healthy blob
+    storeA = new WorkbenchDatabase(dirA);
+    const sharedPayload = Buffer.from('shared-healable-doc-bytes', 'utf8');
+    storeA.createDocumentWithVersion({ title: '共享可修复文档', contentText: 'shared', fileBuffer: sharedPayload });
+    const { buffer: backupA } = await createFullBackupBuffer(storeA);
+
+    storeB = new WorkbenchDatabase(dirB);
+    const bad = storeB.createDocumentWithVersion({ title: '损坏件', contentText: 'bad-only-in-B' });
+    const good = storeB.createDocumentWithVersion({ title: '完好件', contentText: 'good-only-in-B' });
+    const goodHash = storeB.getVersionById(good.verId)!.blob_hash;
+    const goodExpected = storeB.readBlob(goodHash);
+    fs.writeFileSync(path.join(storeB.blobsDir, storeB.getVersionById(bad.verId)!.blob_hash), 'corrupted');
+
+    let swapCount = 0;
+    await assert.rejects(
+      restoreFullBackupFromBuffer(dirB, backupA, {
+        getLiveStore: () => storeB,
+        beforeSwap: () => {
+          swapCount++;
+          storeB!.close();
+        },
+        reopen: () => {
+          storeB = new WorkbenchDatabase(dirB);
+          return storeB;
+        },
+      }),
+      /损坏 1 个.*损坏件.*其余 1 个完好原件/
+    );
+    assert.equal(swapCount, 0);
+    assert.equal(storeB.db.isOpen, true);
+    assert.deepEqual(storeB.readBlob(goodHash), goodExpected);
+
+    // 2. Healable damaged blob (healthy copy exists in incoming backup) succeeds AND produces a strictly valid safety ZIP!
+    storeB.permanentlyDeleteDocument(bad.docId);
+    const healable = storeB.createDocumentWithVersion({
+      title: '共享可修复文档',
+      contentText: 'shared',
+      fileBuffer: sharedPayload,
+    });
+    const sharedHash = storeB.getVersionById(healable.verId)!.blob_hash;
+    fs.writeFileSync(path.join(storeB.blobsDir, sharedHash), 'corrupted-locally');
+
+    const healedRes = await restoreFullBackupFromBuffer(dirB, backupA, {
+      getLiveStore: () => storeB,
+      beforeSwap: () => storeB!.close(),
+      reopen: () => {
+        storeB = new WorkbenchDatabase(dirB);
+        return storeB;
+      },
+    });
+    assert.equal(healedRes.restored, true);
+    assert.deepEqual(storeB.readBlob(sharedHash), sharedPayload);
+
+    // Independent restore of the generated safety ZIP into a brand-new dir must recover BOTH the healthy unique doc AND the healed doc!
+    storeRec = new WorkbenchDatabase(dirRec);
+    await restoreFullBackupFromFile(dirRec, healedRes.safetyBackupDir!, {
+      getLiveStore: () => storeRec,
+      beforeSwap: () => storeRec!.close(),
+      reopen: () => {
+        storeRec = new WorkbenchDatabase(dirRec);
+        return storeRec;
+      },
+    });
+    assert.deepEqual(storeRec.readBlob(goodHash), goodExpected);
+    assert.deepEqual(storeRec.readBlob(sharedHash), sharedPayload);
+  } finally {
+    if (storeA?.db.isOpen) storeA.close();
+    if (storeB?.db.isOpen) storeB.close();
+    if (storeRec?.db.isOpen) storeRec.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+    fs.rmSync(dirRec, { recursive: true, force: true });
+  }
+});
+
+test('R2 P1 #4: rollback directory ENOSPC leaves live DB open and queryable without restart', async () => {
+  const dirA = makeTempDir('moxu-r2p14-a-');
+  const dirB = makeTempDir('moxu-r2p14-b-');
+  let storeA: WorkbenchDatabase | null = null;
+  let storeB: WorkbenchDatabase | null = null;
+  const origMkdirSync = fs.mkdirSync;
+  try {
+    storeA = new WorkbenchDatabase(dirA);
+    storeA.createDocumentWithVersion({ title: '备份 A', contentText: 'A' });
+    const { buffer: backupA } = await createFullBackupBuffer(storeA);
+
+    storeB = new WorkbenchDatabase(dirB);
+    const old = storeB.createDocumentWithVersion({ title: '原库文档', contentText: 'original-live' });
+
+    let injected = false;
+    let swapCalls = 0;
+    fs.mkdirSync = function (file: fs.PathLike, ...args: unknown[]) {
+      if (
+        storeB &&
+        path.dirname(String(file)) === storeB.dataDir &&
+        path.basename(String(file)).startsWith('.restore-rollback-')
+      ) {
+        injected = true;
+        throw Object.assign(new Error('模拟磁盘空间不足'), { code: 'ENOSPC' });
+      }
+      return (origMkdirSync as (...a: unknown[]) => string | undefined).call(fs, file, ...args);
+    } as typeof fs.mkdirSync;
+
+    await assert.rejects(
+      restoreFullBackupFromBuffer(dirB, backupA, {
+        getLiveStore: () => storeB,
+        beforeSwap: () => {
+          swapCalls++;
+          storeB!.close();
+        },
+        reopen: () => {
+          storeB = new WorkbenchDatabase(dirB);
+          return storeB;
+        },
+      }),
+      /磁盘空间不足/
+    );
+    assert.equal(injected, true);
+    assert.equal(swapCalls, 0);
+    assert.equal(storeB.db.isOpen, true);
+    assert.equal(storeB.getDocumentWithVersions(old.docId)?.title, '原库文档');
+  } finally {
+    fs.mkdirSync = origMkdirSync;
+    if (storeA?.db.isOpen) storeA.close();
+    if (storeB?.db.isOpen) storeB.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});

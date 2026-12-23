@@ -871,8 +871,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <div className="settings-desc" style={{ lineHeight: 1.55 }}>
                     {locale === 'en'
-                      ? 'Download a full snapshot (.zip) of SQLite, versions, PDFs, projects, and workflow sources, or restore one safely.'
-                      : '导出包含数据库、全部版本、PDF、项目资料集与工作流附件的完整快照（.zip），或随时安全恢复。'}
+                      ? 'Download a full snapshot (.zip) of SQLite, versions, PDFs, projects, and workflow sources, or restore one safely. Web upload defaults to 1 GiB (adjust MOXU_MAX_BACKUP_MB or use the Desktop app for larger archives).'
+                      : '导出包含数据库、全部版本、PDF、项目资料集与工作流附件的完整快照（.zip），或随时安全恢复。Web 端默认上传恢复上限为 1 GiB，更大归档可通过服务端 MOXU_MAX_BACKUP_MB 调高上限或改用桌面端直接恢复。'}
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button

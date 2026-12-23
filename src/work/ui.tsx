@@ -32,7 +32,21 @@ export function download(blob:Blob, name:string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
-export const errorText = (err:unknown) => err instanceof Error ? err.message : '操作失败';
+export const errorText = (err: unknown, locale: AppLocale = 'zh-CN') => {
+  const raw = err instanceof Error ? err.message : locale === 'en' ? 'Operation failed' : '操作失败';
+  if (locale === 'en') {
+    if (raw.includes('任务已在其他窗口更新')) {
+      return 'This task was updated in another window. Sync latest changes before saving.';
+    }
+    if (raw.includes('此步骤当前不可接力')) {
+      return 'This step is no longer open for handoff.';
+    }
+    if (raw.includes('资料库正在执行恢复维护')) {
+      return 'Library is currently restoring from backup. Please retry once restore finishes.';
+    }
+  }
+  return raw;
+};
 export function Modal({title, ok, close, submit, children, extra, wide, disabled, closeOnSuccess=true, locale='zh-CN'}: {
   title:string; ok:string; close:()=>void; submit:()=>Promise<void>; children:React.ReactNode;
   extra?:React.ReactNode; wide?:boolean; disabled?:boolean; closeOnSuccess?:boolean; locale?:AppLocale;
@@ -56,7 +70,7 @@ export function Modal({title, ok, close, submit, children, extra, wide, disabled
         if (busy || disabled) return;
         setBusy(true); setError('');
         try { await submit(); if (closeOnSuccess) close(); }
-        catch(e) { setError(errorText(e)); }
+        catch(e) { setError(errorText(e, locale)); }
         finally { setBusy(false); }
       }}>
       <header className="modal-header"><h2>{title}</h2>

@@ -6,11 +6,19 @@ import { Field, Modal, Model, useTask, errorText } from './ui';
 import { Execution } from './Execution';
 import { TaskDetail } from './TaskDetail';
 
+const FORMAT_EN: Record<string, string> = {
+  进度记录: 'Progress Note',
+  Markdown: 'Markdown',
+  'Word 文档 (.docx)': 'Word Document (.docx)',
+  PDF: 'PDF',
+  其他文件: 'Other File',
+};
+
 export function WorkflowView({remove}:{remove:()=>void}) {
   const {task:t,save,busy,index,toast,dialog,locale} = useTask();
   const isEn = locale === 'en';
   const [tab,setTab] = useState(t.started?'run':'edit');
-  const [plan,update] = useState<Plan>(()=>t.plan.length?t.plan:studyPlan());
+  const [plan,update] = useState<Plan>(()=>t.plan.length?t.plan:studyPlan(isEn));
   const [picked,pick] = useState(()=>plan.flat().find(s=>s.name==='Word 排版')?.id || plan[0][0].id);
   const [template,setTemplate] = useState(false);
   const [title,name] = useState(t.title);
@@ -81,8 +89,8 @@ export function WorkflowView({remove}:{remove:()=>void}) {
       report('');
       if (!mounted.current) flushPending();
     } catch(e) {
-      if (mounted.current) report(errorText(e));
-      else toast((isEn ? 'Plan not saved: ' : '编排未保存，')+errorText(e));
+      if (mounted.current) report(errorText(e, locale));
+      else toast((isEn ? 'Plan not saved: ' : '编排未保存，')+errorText(e, locale));
     } finally { writing.current=false; setStarting(false); }
   }
   // Flush after the in-flight request releases the revision, or on navigation
@@ -150,7 +158,7 @@ export function WorkflowView({remove}:{remove:()=>void}) {
               <select aria-label={isEn ? 'Apply template' : '套用模板'} className="select" value="" disabled={locked} onChange={e=>{
                 const value=e.target.value;
                 if (!value || !window.confirm(isEn ? 'Replace current blueprint with template? Source files stay intact.' : '使用模板替换当前编排？任务资料会保留。')) return;
-                const p=value==='study'?studyPlan():value==='simple'?[[step(isEn ? 'Organize Sources' : '整理资料')]]:index.templates.find(x=>x.id===value)?.plan;
+                const p=value==='study'?studyPlan(isEn):value==='simple'?[[step(isEn ? 'Organize Sources' : '整理资料')]]:index.templates.find(x=>x.id===value)?.plan;
                 if (p) {edit(p);pick(p[0][0].id);}
               }}><option value="">{isEn ? 'Apply Template' : '套用模板'}</option><option value="study">{isEn ? 'Exam Review' : '期末复习'}</option><option value="simple">{isEn ? 'Blank Flow' : '空白流程'}</option>
                 {index.templates.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select>
@@ -198,7 +206,7 @@ export function WorkflowView({remove}:{remove:()=>void}) {
               <label className="wk-check"><input type="checkbox" disabled={selected.lockText} checked={selected.expand} onChange={e=>patch({expand:e.target.checked})}/>{isEn ? 'Allow additions' : '允许补充内容'}</label>
             </div>
             <Field label={isEn ? 'Output Format' : '输出形式'}><select className="select" value={selected.format} onChange={e=>patch({format:e.target.value})}>
-              {['进度记录','Markdown','Word 文档 (.docx)','PDF','其他文件'].map(x=><option key={x}>{x}</option>)}</select></Field>
+              {['进度记录','Markdown','Word 文档 (.docx)','PDF','其他文件'].map(x=><option key={x} value={x}>{isEn ? (FORMAT_EN[x] || x) : x}</option>)}</select></Field>
             {!t.started && <div className="wk-actions">
               <button className="btn-outline" disabled={!row} onClick={()=>shift(-1)}><ArrowUp size={13}/>{isEn ? 'Move Up' : '上移组'}</button>
               <button className="btn-outline" disabled={row===plan.length-1} onClick={()=>shift(1)}><ArrowDown size={13}/>{isEn ? 'Move Down' : '下移组'}</button>

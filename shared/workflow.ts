@@ -25,7 +25,7 @@ export type WorkIndex = { tasks: TaskRow[]; templates: Template[] };
 export type WorkAction =
   | { type: 'create'; fields: TaskFields; chat?: string; docId?: string; versionId?: string; plan?: Plan }
   | { type: 'edit'; fields: TaskFields }
-  | { type: 'log'; kind: 'chat'|'checkpoint'|'handoff'; model: string; text: string; phase?: Phase; next?: string; stepId?: string }
+  | { type: 'log'; kind: 'chat'|'checkpoint'|'handoff'; model: string; text: string; phase?: Phase; next?: string; stepId?: string; keepModel?: boolean }
   | { type: 'attach' }
   | { type: 'detach'; sourceId: string }
   | { type: 'plan'; plan: Plan; start?: boolean }
@@ -40,7 +40,16 @@ export function step(name: string, model = 'ChatGPT', goal = '', format = '进�
   return { id: Math.random().toString(36).slice(2), name, model, goal, format,
     lockText: false, lockMath: false, expand: false };
 }
-export function studyPlan(): Plan {
+export function studyPlan(isEn = false): Plan {
+  if (isEn) {
+    return [
+      [step('Extract Key Points','Gemini','Read source files, extract key topics by chapter, and cite page numbers.'),
+        step('Organize Examples','ChatGPT','Summarize representative problem types, formulas, and solution steps.')],
+      [{ ...step('Synthesize Draft','Claude','Combine both branches into a cohesive review document.','Markdown'), expand: true }],
+      [{ ...step('Word Layout','Codex','Unify heading hierarchy, equation numbering, margins, and TOC.','Word 文档 (.docx)'), lockText: true, lockMath: true }],
+      [step('Final Review','ChatGPT','Verify coverage and textbook citations, then list revision notes.')],
+    ];
+  }
   return [
     [step('提取考点','Gemini','阅读原始资料，按章节提取考点，标明来源。'),
       step('梳理例题','ChatGPT','归纳典型题型、公式与解题步骤。')],

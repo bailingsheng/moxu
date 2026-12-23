@@ -241,3 +241,73 @@ test('P2 #7: moving a collection between projects updates workIndex and task bod
   assert.equal(workIndex(db.db).tasks[0].projectId, projB);
   assert.equal(workTask(db.db, task.id).projectId, projB);
 });
+
+test('R2 P1 #3: pure checkpoint/chat log preserves concurrently updated next/phase/model and rejects stale revisions', async (ctx) => {
+  const { apply } = env(ctx);
+  const t0 = await apply(null, {
+    type: 'create',
+    fields: { ...fields, model: 'Gemini', phase: '待开始', next: '阅读第一章' },
+  });
+
+  // Tab B edits next, phase, and model concurrently -> rev advances from 1 to 2
+  const t1 = await apply(t0, {
+    type: 'edit',
+    fields: { ...fields, model: 'Claude', phase: '等待接力', next: '乙更新为第三章例题' },
+  });
+  assert.equal(t1.rev, t0.rev + 1);
+
+  // Tab A submits using pinned stale rev 0 -> MUST reject with conflict instead of overwriting Tab B!
+  await assert.rejects(
+    apply(t0, {
+      type: 'log',
+      kind: 'checkpoint',
+      model: 'Gemini',
+      keepModel: true,
+      text: '甲整理的进度正文',
+    }),
+    /其他窗口更新/
+  );
+
+  // After syncing latest rev 1, a pure checkpoint log (phase/next omitted, keepModel=true) preserves Tab B's next/phase/model!
+  const t2 = await apply(t1, {
+    type: 'log',
+    kind: 'checkpoint',
+    model: 'Gemini',
+    keepModel: true,
+    text: '甲整理的进度正文',
+  });
+  assert.equal(t2.next, '乙更新为第三章例题');
+  assert.equal(t2.phase, '等待接力');
+  assert.equal(t2.model, 'Claude');
+  assert.equal(t2.history.at(-1)?.text, '甲整理的进度正文');
+
+  // Same for chat paste log: pure chat append preserves task fields
+  const t3 = await apply(t2, {
+    type: 'log',
+    kind: 'chat',
+    model: 'DeepSeek',
+    keepModel: true,
+    text: '一段粘贴的对话记录',
+  });
+  assert.equal(t3.next, '乙更新为第三章例题');
+  assert.equal(t3.phase, '等待接力');
+  assert.equal(t3.model, 'Claude');
+  assert.equal(t3.history.at(-1)?.kind, 'chat');
+
+  // Step-scoped checkpoint records step-specific next without mutating task-level next or model when keepModel=true
+  const plan = studyPlan();
+  const started = await apply(t3, { type: 'plan', plan, start: true });
+  const step0 = plan[0][0];
+  const t4 = await apply(started, {
+    type: 'log',
+    kind: 'checkpoint',
+    stepId: step0.id,
+    model: step0.model,
+    keepModel: true,
+    text: '步骤内进展',
+    next: '步骤专属下一步',
+  });
+  assert.equal(t4.next, '乙更新为第三章例题');
+  assert.equal(t4.model, 'Claude');
+  assert.equal(lastCheckpoint(t4, step0)?.next, '步骤专属下一步');
+});

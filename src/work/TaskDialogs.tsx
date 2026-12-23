@@ -137,7 +137,7 @@ export function EditTask({
           const plan = !flow
             ? undefined
             : template === 'study'
-              ? studyPlan()
+              ? studyPlan(isEn)
               : template === 'empty'
                 ? [[step(isEn ? 'Organize Sources' : '整理资料')]]
                 : index.templates.find((t) => t.id === template)?.plan;
@@ -419,20 +419,214 @@ function Result({ s }: { s?: Step }) {
   );
 }
 
-export function TaskDialogs({ modal: d }: { modal: Dialog }) {
-  const { task: t, doc, save, dialog, toast, index, locale, showProjects } = useTask();
+function resolveResumeNext(t: Task, s?: Step): string {
+  const checkpoint = lastCheckpoint(t, s);
+  return s ? (checkpoint?.stepId === s.id && checkpoint.next) || s.goal : t.next;
+}
+
+function LogDialog({ kind, initialStep }: { kind: 'chat' | 'checkpoint'; initialStep?: Step }) {
+  const { task: t, save, dialog, toast, locale } = useTask();
   const isEn = locale === 'en';
+  const chat = kind === 'chat';
   const active = openSteps(t);
-  const initial = d.step || (active.length === 1 ? active[0] : undefined);
+  const initial = initialStep || (active.length === 1 ? active[0] : undefined);
   const [stepId, setStepId] = useState(initial?.id || '');
   const [model, who] = useState(initial?.model || t.model);
   const [text, write] = useState('');
   const [phase, select] = useState(t.phase);
-  const resume = (s?: Step) => {
-    const checkpoint = lastCheckpoint(t, s);
-    return s ? (checkpoint?.stepId === s.id && checkpoint.next) || s.goal : t.next;
-  };
-  const [next, change] = useState(resume(initial));
+  const [next, change] = useState(() => resolveResumeNext(t, initial));
+
+  // Pin the revision opened with, and track which task-level fields the user actively edited
+  // so pure log appends never silently revert another window's updated phase/next/model.
+  const baseRev = useRef(t.rev);
+  const modelEdited = useRef(false);
+  const phaseEdited = useRef(false);
+  const nextEdited = useRef(false);
+  const [remoteChanged, setRemoteChanged] = useState(false);
+
+  useEffect(() => {
+    if (t.rev <= baseRev.current) return;
+    const latestActive = openSteps(t);
+    const currentStep = stepId ? latestActive.find((s) => s.id === stepId) : undefined;
+    const stepStillOpen = !stepId || !!currentStep;
+    const anyFieldEdited = modelEdited.current || phaseEdited.current || nextEdited.current;
+
+    if (!stepStillOpen) {
+      setRemoteChanged(true);
+      return;
+    }
+
+    if (!anyFieldEdited) {
+      baseRev.current = t.rev;
+      select(t.phase);
+      change(resolveResumeNext(t, currentStep));
+      who(currentStep?.model || t.model);
+      setRemoteChanged(false);
+    } else {
+      setRemoteChanged(true);
+    }
+  }, [t, stepId]);
+
+  const close = () => dialog(null);
+  const prompt = isEn
+    ? 'Summarize our current task into a structured handoff checkpoint for another AI: original goal & constraints, reviewed sources with citations, confirmed decisions, completed work, open issues, and concrete next steps. Keep exact figures, formulas, and page numbers.'
+    : '请把本次任务整理成可供另一个 AI 直接接手的进度记录。列出原始目标和限制、已读资料及出处、已确认方案、已完成的工作、尚未解决的问题，以及下一步具体要做什么。保留重要数据、公式和页码，标明不确定的部分。若还没有产出文档，请明确说明。';
+
+  return (
+    <Modal
+      locale={locale}
+      title={chat ? (isEn ? 'Paste Chat' : '粘贴对话') : isEn ? 'Save Checkpoint' : '保存进度'}
+      ok={isEn ? 'Save' : '保存'}
+      close={close}
+      submit={async () => {
+        await save(
+          {
+            type: 'log',
+            kind,
+            text,
+            model,
+            keepModel: !modelEdited.current,
+            phase: phaseEdited.current ? phase : undefined,
+            next: nextEdited.current ? next : undefined,
+            stepId: stepId || undefined,
+          },
+          [],
+          baseRev.current
+        );
+        toast(chat ? (isEn ? 'Chat saved' : '已保存对话') : isEn ? 'Checkpoint archived' : '进度已存档');
+      }}
+    >
+      {remoteChanged && (
+        <div
+          className="wk-error"
+          role="alert"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
+        >
+          <span>
+            {isEn
+              ? 'This task changed in another window. Your drafted text is preserved; sync latest task fields before saving.'
+              : '此任务已在其他窗口更新，当前保留了你的正文与输入。直接保存将被拦截，避免覆盖对方修改。'}
+          </span>
+          <button
+            type="button"
+            className="btn-outline"
+            onClick={() => {
+              const latestActive = openSteps(t);
+              const existingStep = stepId ? latestActive.find((s) => s.id === stepId) : undefined;
+              const nextStep = existingStep || (latestActive.length === 1 ? latestActive[0] : undefined);
+              setStepId(nextStep?.id || '');
+              who(nextStep?.model || t.model);
+              select(t.phase);
+              change(resolveResumeNext(t, nextStep));
+              modelEdited.current = false;
+              phaseEdited.current = false;
+              nextEdited.current = false;
+              baseRev.current = t.rev;
+              setRemoteChanged(false);
+            }}
+          >
+            {isEn ? 'Sync Latest (Keep Text)' : '同步最新字段（保留正文）'}
+          </button>
+        </div>
+      )}
+      {!!active.length && (
+        <Field label={isEn ? 'Scope' : '记录归属'}>
+          <select
+            className="select"
+            value={stepId}
+            onChange={(e) => {
+              const selected = active.find((s) => s.id === e.target.value);
+              const oldStep = active.find((s) => s.id === stepId);
+              if (!nextEdited.current || next === resolveResumeNext(t, oldStep)) {
+                change(resolveResumeNext(t, selected));
+                nextEdited.current = false;
+              }
+              setStepId(e.target.value);
+              if (!modelEdited.current) {
+                who(selected?.model || t.model);
+              }
+            }}
+          >
+            <option value="">{isEn ? 'Entire Task' : '整个任务'}</option>
+            {active.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} · {s.model}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      <div className="wk-fields">
+        <Field label={isEn ? 'Source AI' : '记录来源'}>
+          <input
+            className="input"
+            list="wk-models"
+            required
+            value={model}
+            onChange={(e) => {
+              modelEdited.current = true;
+              who(e.target.value);
+            }}
+          />
+        </Field>
+        <Field label={isEn ? 'Status' : '进度'}>
+          <select
+            className="select"
+            value={phase}
+            onChange={(e) => {
+              phaseEdited.current = true;
+              select(e.target.value as TaskFields['phase']);
+            }}
+          >
+            {phases.map((p) => (
+              <option key={p} value={p}>
+                {isEn ? PHASE_EN[p] : p}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+      {!chat && (
+        <details className="wk-checkpoint">
+          <summary>{isEn ? 'Prompt current AI to summarize progress' : '让当前 AI 帮我整理进度'}</summary>
+          <p>{prompt}</p>
+          <button
+            type="button"
+            className="btn-outline"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(prompt);
+                toast(isEn ? 'Prompt copied — paste the reply below' : '已复制指令，拿到回复后粘贴到下方');
+              } catch {
+                toast(isEn ? 'Select and copy the prompt above' : '请选中上方指令手动复制');
+              }
+            }}
+          >
+            {isEn ? 'Copy Prompt' : '复制存档指令'}
+          </button>
+        </details>
+      )}
+      <Field label={chat ? (isEn ? 'Chat Transcript' : '对话原文') : isEn ? 'Completed Work & Open Issues' : '已完成的工作和未解决的问题'}>
+        <textarea className="textarea" rows={7} autoFocus required value={text} onChange={(e) => write(e.target.value)} />
+      </Field>
+      <Field label={isEn ? 'Next Step' : '下一步'}>
+        <textarea
+          className="textarea"
+          rows={2}
+          value={next}
+          onChange={(e) => {
+            nextEdited.current = true;
+            change(e.target.value);
+          }}
+        />
+      </Field>
+    </Modal>
+  );
+}
+
+export function TaskDialogs({ modal: d }: { modal: Dialog }) {
+  const { task: t, doc, save, dialog, toast, index, locale, showProjects } = useTask();
+  const isEn = locale === 'en';
   const [version, pick] = useState(t.versionId || '');
   const close = () => dialog(null);
   if (d.type === 'edit') {
@@ -470,83 +664,5 @@ export function TaskDialogs({ modal: d }: { modal: Dialog }) {
       </Modal>
     );
   }
-  const chat = d.type === 'chat';
-  const prompt = isEn
-    ? 'Summarize our current task into a structured handoff checkpoint for another AI: original goal & constraints, reviewed sources with citations, confirmed decisions, completed work, open issues, and concrete next steps. Keep exact figures, formulas, and page numbers.'
-    : '请把本次任务整理成可供另一个 AI 直接接手的进度记录。列出原始目标和限制、已读资料及出处、已确认方案、已完成的工作、尚未解决的问题，以及下一步具体要做什么。保留重要数据、公式和页码，标明不确定的部分。若还没有产出文档，请明确说明。';
-  return (
-    <Modal
-      locale={locale}
-      title={chat ? (isEn ? 'Paste Chat' : '粘贴对话') : isEn ? 'Save Checkpoint' : '保存进度'}
-      ok={isEn ? 'Save' : '保存'}
-      close={close}
-      submit={async () => {
-        await save({ type: 'log', kind: chat ? 'chat' : 'checkpoint', text, model, phase, next, stepId: stepId || undefined });
-        toast(chat ? (isEn ? 'Chat saved' : '已保存对话') : isEn ? 'Checkpoint archived' : '进度已存档');
-      }}
-    >
-      {!!active.length && (
-        <Field label={isEn ? 'Scope' : '记录归属'}>
-          <select
-            className="select"
-            value={stepId}
-            onChange={(e) => {
-              const selected = active.find((s) => s.id === e.target.value);
-              const oldStep = active.find((s) => s.id === stepId);
-              if (next === resume(oldStep)) change(resume(selected));
-              setStepId(e.target.value);
-              who(selected?.model || t.model);
-            }}
-          >
-            <option value="">{isEn ? 'Entire Task' : '整个任务'}</option>
-            {active.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} · {s.model}
-              </option>
-            ))}
-          </select>
-        </Field>
-      )}
-      <div className="wk-fields">
-        <Field label={isEn ? 'Source AI' : '记录来源'}>
-          <input className="input" list="wk-models" required value={model} onChange={(e) => who(e.target.value)} />
-        </Field>
-        <Field label={isEn ? 'Status' : '进度'}>
-          <select className="select" value={phase} onChange={(e) => select(e.target.value as TaskFields['phase'])}>
-            {phases.map((p) => (
-              <option key={p} value={p}>
-                {isEn ? PHASE_EN[p] : p}
-              </option>
-            ))}
-          </select>
-        </Field>
-      </div>
-      {!chat && (
-        <details className="wk-checkpoint">
-          <summary>{isEn ? 'Prompt current AI to summarize progress' : '让当前 AI 帮我整理进度'}</summary>
-          <p>{prompt}</p>
-          <button
-            type="button"
-            className="btn-outline"
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(prompt);
-                toast(isEn ? 'Prompt copied — paste the reply below' : '已复制指令，拿到回复后粘贴到下方');
-              } catch {
-                toast(isEn ? 'Select and copy the prompt above' : '请选中上方指令手动复制');
-              }
-            }}
-          >
-            {isEn ? 'Copy Prompt' : '复制存档指令'}
-          </button>
-        </details>
-      )}
-      <Field label={chat ? (isEn ? 'Chat Transcript' : '对话原文') : isEn ? 'Completed Work & Open Issues' : '已完成的工作和未解决的问题'}>
-        <textarea className="textarea" rows={7} autoFocus required value={text} onChange={(e) => write(e.target.value)} />
-      </Field>
-      <Field label={isEn ? 'Next Step' : '下一步'}>
-        <textarea className="textarea" rows={2} value={next} onChange={(e) => change(e.target.value)} />
-      </Field>
-    </Modal>
-  );
+  return <LogDialog kind={d.type === 'chat' ? 'chat' : 'checkpoint'} initialStep={d.step} />;
 }

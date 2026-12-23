@@ -69,6 +69,97 @@ function collectCounts(db: DatabaseSync): BackupManifest['counts'] {
   };
 }
 
+/**
+ * Computes a lightweight fingerprint of all mutable user data inside SQLite so restore can
+ * detect any concurrent write committed by an external connection between snapshot & swap.
+ */
+function computeDbStateFingerprint(db: DatabaseSync, settingsPath?: string): string {
+  const scalar = (sql: string): string => {
+    try {
+      const row = db.prepare(sql).get() as Record<string, unknown> | undefined;
+      if (!row) return '';
+      return Object.values(row)
+        .map((v) => String(v ?? ''))
+        .join(':');
+    } catch {
+      return '';
+    }
+  };
+  let settingsHash = '';
+  if (settingsPath && fs.existsSync(settingsPath)) {
+    try {
+      settingsHash = sha256(fs.readFileSync(settingsPath));
+    } catch {
+      settingsHash = 'unreadable';
+    }
+  }
+  return [
+    scalar('PRAGMA data_version'),
+    scalar('SELECT COUNT(*), COALESCE(MAX(updated_at), ""), COALESCE(MAX(deleted_at), "") FROM documents'),
+    scalar('SELECT COUNT(*), COALESCE(MAX(created_at), ""), COALESCE(MAX(deleted_at), ""), COALESCE(SUM(pdf_size), 0) FROM versions'),
+    scalar('SELECT COUNT(*), COALESCE(MAX(updated_at), "") FROM projects'),
+    scalar('SELECT COUNT(*), COALESCE(MAX(updated_at), "") FROM collections'),
+    scalar('SELECT COUNT(*) FROM collection_documents'),
+    scalar('SELECT COUNT(*) FROM project_documents'),
+    scalar('SELECT COUNT(*), COALESCE(MAX(updated), ""), COALESCE(SUM(rev), 0) FROM work_tasks'),
+    scalar('SELECT COUNT(*) FROM work_sources'),
+    scalar('SELECT COUNT(*) FROM work_templates'),
+    scalar('SELECT COUNT(*), COALESCE(MAX(last_event_at), "") FROM watched_folders'),
+    settingsHash,
+  ].join('|');
+}
+
+function describeAffectedHashes(db: DatabaseSync, hashes: Set<string>, limit = 5): string[] {
+  const labels: string[] = [];
+  if (hashes.size === 0) return labels;
+  try {
+    const verRows = db
+      .prepare(
+        `SELECT d.title, v.version_label, v.blob_hash, v.pdf_blob_hash
+         FROM versions v
+         LEFT JOIN documents d ON d.id = v.document_id`
+      )
+      .all() as {
+      title: string | null;
+      version_label: string;
+      blob_hash: string | null;
+      pdf_blob_hash: string | null;
+    }[];
+    for (const r of verRows) {
+      if (labels.length >= limit) break;
+      const title = r.title || '未命名文档';
+      if (r.blob_hash && hashes.has(r.blob_hash)) {
+        labels.push(`「${title}」${r.version_label}`);
+      }
+      if (labels.length < limit && r.pdf_blob_hash && hashes.has(r.pdf_blob_hash)) {
+        labels.push(`「${title}」${r.version_label} PDF`);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const hasWorkSources = db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'work_sources'")
+      .get();
+    if (hasWorkSources && labels.length < limit) {
+      const srcRows = db.prepare('SELECT name, blob_hash FROM work_sources').all() as {
+        name: string;
+        blob_hash: string | null;
+      }[];
+      for (const r of srcRows) {
+        if (labels.length >= limit) break;
+        if (r.blob_hash && hashes.has(r.blob_hash)) {
+          labels.push(`附件「${r.name}」`);
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return labels;
+}
+
 function writeFileAtomically(destPath: string, data: Buffer): void {
   const tmpPath = `${destPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
@@ -110,16 +201,103 @@ function verifyBlobFileHash(filePath: string, expectedHash: string): boolean {
   }
 }
 
+interface RestoreLockHandle {
+  path: string;
+  token: string;
+  setPhase: (phase: 'packaging' | 'swapping' | 'reopening') => void;
+  release: () => void;
+}
+
+function acquireRestoreLock(dataDir: string): RestoreLockHandle {
+  const lockPath = path.join(dataDir, '.restore.lock');
+  const token = crypto.randomBytes(8).toString('hex');
+  const writePayload = (phase: 'packaging' | 'swapping' | 'reopening') =>
+    JSON.stringify({ pid: process.pid, token, phase, startedAt: Date.now() });
+
+  const tryCreate = () => {
+    const fd = fs.openSync(lockPath, 'wx');
+    try {
+      fs.writeFileSync(fd, writePayload('packaging'), 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+
+  try {
+    tryCreate();
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code !== 'EEXIST') throw err;
+    // Check whether existing lock is stale
+    let stale = false;
+    try {
+      const existing = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { pid?: number; startedAt?: number };
+      const ageMs = typeof existing.startedAt === 'number' ? Date.now() - existing.startedAt : 0;
+      if (ageMs > 10 * 60 * 1000) {
+        stale = true;
+      } else if (typeof existing.pid === 'number' && existing.pid > 0 && existing.pid !== process.pid) {
+        try {
+          process.kill(existing.pid, 0);
+        } catch (killErr) {
+          if ((killErr as { code?: string })?.code === 'ESRCH') stale = true;
+        }
+      }
+    } catch {
+      stale = true;
+    }
+    if (!stale) {
+      throw new Error('另一个进程或窗口正在执行备份恢复，请稍后再试');
+    }
+    try {
+      fs.rmSync(lockPath, { force: true });
+    } catch {
+      // ignore
+    }
+    tryCreate();
+  }
+
+  return {
+    path: lockPath,
+    token,
+    setPhase: (phase) => {
+      try {
+        writeFileAtomically(lockPath, Buffer.from(writePayload(phase), 'utf8'));
+      } catch {
+        // best-effort phase update
+      }
+    },
+    release: () => {
+      try {
+        if (fs.existsSync(lockPath)) {
+          const raw = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { token?: string };
+          if (raw.token === token) fs.rmSync(lockPath, { force: true });
+        }
+      } catch {
+        try {
+          fs.rmSync(lockPath, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    },
+  };
+}
+
 /**
  * Builds a validated, WAL-consistent JSZip archive object using file streams for blobs
  * so large binaries are not duplicated simultaneously in memory.
- * Verifies SHA-256 integrity of EVERY referenced blob before writing; fails explicitly
- * if any referenced blob is missing or corrupted (unless allowIncomplete is opted in).
+ * Verifies SHA-256 integrity of EVERY referenced blob before writing; optionally supplements
+ * missing/damaged blobs from a pre-verified `supplementBlobsDir` (e.g. incoming backup during restore).
+ * Fails explicitly if ANY referenced blob remains missing or corrupted.
  */
 async function buildVerifiedBackupZip(
   store: WorkbenchDatabase,
   tmpDir: string,
-  options?: { settingsPath?: string; appVersion?: string; allowIncomplete?: boolean }
+  options?: {
+    settingsPath?: string;
+    appVersion?: string;
+    supplementBlobsDir?: string;
+  }
 ): Promise<{ zip: JSZip; manifest: BackupManifest }> {
   const snapshotPath = path.join(tmpDir, 'workbench.db');
   store.db.exec(`VACUUM INTO '${escapeSqlString(snapshotPath)}'`);
@@ -155,22 +333,45 @@ async function buildVerifiedBackupZip(
       continue;
     }
     const blobPath = path.join(store.blobsDir, hash);
+    if (fs.existsSync(blobPath) && verifyBlobFileHash(blobPath, hash)) {
+      validBlobs.push({ hash, filePath: blobPath });
+      continue;
+    }
+    // Check verified supplement directory (e.g. incoming backup healing a damaged local blob)
+    if (options?.supplementBlobsDir) {
+      const supPath = path.join(options.supplementBlobsDir, hash);
+      if (fs.existsSync(supPath) && verifyBlobFileHash(supPath, hash)) {
+        validBlobs.push({ hash, filePath: supPath });
+        continue;
+      }
+    }
     if (!fs.existsSync(blobPath)) {
       missingBlobs.push(hash);
-      continue;
-    }
-    if (!verifyBlobFileHash(blobPath, hash)) {
+    } else {
       corruptBlobs.push(hash);
-      continue;
     }
-    validBlobs.push({ hash, filePath: blobPath });
   }
 
-  if (!options?.allowIncomplete && (missingBlobs.length > 0 || corruptBlobs.length > 0)) {
+  if (missingBlobs.length > 0 || corruptBlobs.length > 0) {
     const parts: string[] = [];
     if (missingBlobs.length > 0) parts.push(`缺失 ${missingBlobs.length} 个引用原件`);
     if (corruptBlobs.length > 0) parts.push(`损坏 ${corruptBlobs.length} 个引用原件（哈希校验不匹配）`);
-    throw new Error(`完整备份校验未通过：${parts.join('，')}。请先检查本地文件仓后再备份。`);
+    const badSet = new Set([...missingBlobs, ...corruptBlobs]);
+    let affected: string[] = [];
+    try {
+      const inspectDb = new DatabaseSync(snapshotPath, { open: true, readOnly: true });
+      try {
+        affected = describeAffectedHashes(inspectDb, badSet, 5);
+      } finally {
+        inspectDb.close();
+      }
+    } catch {
+      // ignore
+    }
+    const detail = affected.length > 0 ? `；涉及：${affected.join('、')}${badSet.size > affected.length ? ' 等' : ''}` : '';
+    throw new Error(
+      `完整备份校验未通过：${parts.join('，')}${detail}（其余 ${validBlobs.length} 个完好原件仍保留在当前资料库）。请先排查或修复本地文件仓后再操作。`
+    );
   }
 
   const zip = new JSZip();
@@ -203,7 +404,7 @@ async function buildVerifiedBackupZip(
     appVersion: options?.appVersion || '0.6.0',
     schemaVersion,
     blobCount: validBlobs.length,
-    missingBlobCount: missingBlobs.length + corruptBlobs.length,
+    missingBlobCount: 0,
     hasSettings,
     counts,
   };
@@ -219,7 +420,7 @@ async function buildVerifiedBackupZip(
 export async function writeFullBackupToFile(
   store: WorkbenchDatabase,
   destPath: string,
-  options?: { settingsPath?: string; appVersion?: string; allowIncomplete?: boolean }
+  options?: { settingsPath?: string; appVersion?: string; supplementBlobsDir?: string }
 ): Promise<{ path: string; size: number; manifest: BackupManifest }> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moxu-backup-'));
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
@@ -247,7 +448,7 @@ export async function writeFullBackupToFile(
 
 export async function createFullBackupBuffer(
   store: WorkbenchDatabase,
-  options?: { settingsPath?: string; appVersion?: string; allowIncomplete?: boolean }
+  options?: { settingsPath?: string; appVersion?: string }
 ): Promise<{ buffer: Buffer; manifest: BackupManifest }> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moxu-backup-buf-'));
   const tmpZip = path.join(tmpDir, 'backup.zip');
@@ -382,15 +583,17 @@ export interface RestoreHooks {
 }
 
 /**
- * Restores a backup archive safely with strict end-to-end transactional semantics:
+ * Restores a backup archive safely with strict end-to-end transactional & concurrency semantics:
  * 1. Extracts & strictly verifies the incoming archive solely from its own contents (SQLite integrity + SHA-256 of every referenced blob).
- * 2. BEFORE closing live DB or watchers, writes a standalone, self-contained safety backup ZIP
- *    (DB + all referenced blobs + settings.json) under `<dataDir>/.pre-restore-backups/` and verifies it is readable.
- *    This safety snapshot is completely independent of future blob GC and can restore the previous library into an empty folder.
- * 3. Closes live DB/watchers, swaps DB, overwrites missing OR corrupted blobs atomically (healing damaged local files),
- *    and updates settings.json.
- * 4. If ANY post-swap step fails (including reopen), rolls back DB, blobs, and settings.json from the pre-restore state
- *    and reopens cleanly.
+ * 2. Acquires an exclusive maintenance lock (`.restore.lock`) BEFORE snapshotting the live DB, preventing concurrent writes
+ *    across desktop, web, watcher, MCP, CLI, or secondary SQLite handles during safety packaging & swap.
+ * 3. Creates a strict, standalone, self-contained safety backup ZIP (DB + every referenced blob + settings.json).
+ *    If live DB has a damaged/missing blob whose healthy copy exists in the incoming archive, supplements the safety backup
+ *    automatically so restoring a valid backup still heals local corruption; otherwise aborts cleanly before touching live DB.
+ * 4. Verifies the live DB fingerprint did not change during safety packaging AND prepares `.restore-rollback-*` BEFORE closing live DB.
+ * 5. Closes live DB/watchers, swaps DB, overwrites missing OR corrupted blobs atomically, updates settings.json, and reopens.
+ * 6. Any failure after `beforeSwap()` guarantees rollback of DB + settings + `reopen()`. If rollback itself fails, preserves
+ *    both the standalone safety ZIP and rollback directory for manual rescue.
  */
 export async function restoreFullBackupFromBuffer(
   dataDir: string,
@@ -400,10 +603,11 @@ export async function restoreFullBackupFromBuffer(
   const resolvedDir = path.resolve(dataDir);
   fs.mkdirSync(resolvedDir, { recursive: true });
 
-  // Phase 1: Strictly verify incoming archive BEFORE touching live DB or creating safety files
+  // Phase 1: Strictly verify incoming archive BEFORE locking or touching live DB
   const incoming = await stageAndVerifyBackupZip(resolvedDir, zipBuffer);
 
-  // Phase 2: Create a verified, standalone pre-restore safety snapshot BEFORE calling beforeSwap()
+  // Phase 2: Enter exclusive maintenance mode BEFORE snapshotting live DB
+  const lock = acquireRestoreLock(resolvedDir);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const safetyRoot = path.join(resolvedDir, '.pre-restore-backups');
   const safetyZipPath = path.join(safetyRoot, `pre-restore-${stamp}.moxu-backup.zip`);
@@ -413,29 +617,58 @@ export async function restoreFullBackupFromBuffer(
   const liveWalPath = `${liveDbPath}-wal`;
   const liveShmPath = `${liveDbPath}-shm`;
   let rollbackDir: string | null = null;
+  let keepRollbackDirForRescue = false;
   let createdSafetyPath: string | undefined;
 
   try {
     const liveStore = hooks.getLiveStore?.() ?? null;
+    let preSnapshotFingerprint: string | null = null;
+
     if (liveStore && liveStore.db.isOpen) {
+      // Serialize behind any in-flight SQLite writer from another connection/process that started before .restore.lock
+      try {
+        liveStore.db.exec('BEGIN IMMEDIATE');
+        liveStore.db.exec('ROLLBACK');
+      } catch {
+        // ignore if already inside a transaction or unavailable
+      }
+      preSnapshotFingerprint = computeDbStateFingerprint(liveStore.db, liveSettingsPath);
       fs.mkdirSync(safetyRoot, { recursive: true });
       if (hooks.writeSafetyBackup) {
         await hooks.writeSafetyBackup(liveStore, safetyZipPath);
       } else {
-        await writeFullBackupToFile(liveStore, safetyZipPath, { allowIncomplete: true });
+        // Strictly verified safety snapshot; supplements damaged/missing live blobs from incoming verified archive if available
+        await writeFullBackupToFile(liveStore, safetyZipPath, {
+          supplementBlobsDir: incoming.stageBlobsDir,
+        });
       }
-      // Sanity-check safety file is non-empty on disk before we ever close live DB
       if (!fs.existsSync(safetyZipPath) || fs.statSync(safetyZipPath).size === 0) {
         throw new Error('安全副本写入不完整，已中止恢复（当前资料库未受影响）');
       }
+      // Verify the generated safety ZIP is independently restorable under the exact same strict rules
+      if (!hooks.writeSafetyBackup) {
+        const verifiedSafety = await stageAndVerifyBackupZip(resolvedDir, fs.readFileSync(safetyZipPath));
+        fs.rmSync(verifiedSafety.stageDir, { recursive: true, force: true });
+      }
       createdSafetyPath = safetyZipPath;
+
+      // Belt-and-suspenders check: abort cleanly if ANY external writer bypassed the lock during packaging
+      if (liveStore.db.isOpen) {
+        const postSnapshotFingerprint = computeDbStateFingerprint(liveStore.db, liveSettingsPath);
+        if (postSnapshotFingerprint !== preSnapshotFingerprint) {
+          throw new Error('恢复中止：安全快照打包期间检测到资料库有新写入，已保留当前资料库');
+        }
+      }
     }
 
-    // Phase 3: Close live DB & watchers cleanly and snapshot raw live files for instant rollback
-    hooks.beforeSwap();
-
+    // Prepare rollback directory BEFORE closing live DB so ENOSPC here leaves live DB open & untouched
     rollbackDir = path.join(resolvedDir, `.restore-rollback-${crypto.randomBytes(6).toString('hex')}`);
     fs.mkdirSync(rollbackDir, { recursive: true });
+
+    // Phase 3: Close live DB & watchers cleanly — from this point on, EVERY error guarantees reopen()!
+    lock.setPhase('swapping');
+    hooks.beforeSwap();
+
     try {
       if (fs.existsSync(liveDbPath)) fs.copyFileSync(liveDbPath, path.join(rollbackDir, 'workbench.db'));
       if (fs.existsSync(liveWalPath)) fs.copyFileSync(liveWalPath, path.join(rollbackDir, 'workbench.db-wal'));
@@ -444,11 +677,11 @@ export async function restoreFullBackupFromBuffer(
         fs.writeFileSync(path.join(rollbackDir, 'settings.json'), prevSettingsBytes);
       }
     } catch (snapErr) {
-      // Failed right after beforeSwap before mutating live files -> reopen original DB immediately
+      lock.setPhase('reopening');
       try {
         hooks.reopen();
       } catch {
-        // best-effort reopen
+        keepRollbackDirForRescue = true;
       }
       throw new Error(
         `准备回滚副本失败，已保持原资料库不变：${snapErr instanceof Error ? snapErr.message : String(snapErr)}`
@@ -475,16 +708,17 @@ export async function restoreFullBackupFromBuffer(
         writeFileAtomically(liveSettingsPath, incoming.settingsBytes);
       }
 
+      lock.setPhase('reopening');
       const reopened = hooks.reopen();
-      // Safe to sweep old live blobs now because the standalone safety ZIP already preserves every old blob & setting
-      reopened.cleanupUnreferencedBlobs({ minAgeMs: 0 });
+      // Safe to sweep old live blobs now because the standalone verified safety ZIP preserves every old blob & setting
+      reopened.cleanupUnreferencedBlobs({ minAgeMs: 0, allowDuringRestoreReopen: true });
       return {
         restored: true,
         manifest: incoming.manifest,
         safetyBackupDir: createdSafetyPath || safetyRoot,
       };
     } catch (swapErr) {
-      // Automatic rollback of DB + settings (+ reopen) so original library & preferences stay intact
+      // Automatic rollback of DB + settings + reopen so original library & preferences stay intact
       let rollbackOk = false;
       try {
         if (fs.existsSync(liveWalPath)) fs.rmSync(liveWalPath, { force: true });
@@ -501,23 +735,32 @@ export async function restoreFullBackupFromBuffer(
         } else if (fs.existsSync(liveSettingsPath)) {
           fs.rmSync(liveSettingsPath, { force: true });
         }
+        lock.setPhase('reopening');
         hooks.reopen();
         rollbackOk = true;
       } catch {
         rollbackOk = false;
+        keepRollbackDirForRescue = true;
       }
 
       const baseMsg = swapErr instanceof Error ? swapErr.message : String(swapErr);
       if (rollbackOk) {
         throw new Error(`恢复失败，已自动回滚到恢复前状态（原库与设置完好）：${baseMsg}`);
       }
+      const rescueHints = [
+        createdSafetyPath ? `独立安全快照：${createdSafetyPath}` : '',
+        rollbackDir ? `回滚目录：${rollbackDir}` : '',
+      ].filter(Boolean);
       throw new Error(
-        `恢复失败且自动回滚异常：${baseMsg}${createdSafetyPath ? `。请使用独立安全快照手动恢复：${createdSafetyPath}` : ''}`
+        `恢复失败且自动回滚异常：${baseMsg}${rescueHints.length ? `。已保留救援文件（${rescueHints.join('；')}）` : ''}`
       );
     }
   } finally {
+    lock.release();
     fs.rmSync(incoming.stageDir, { recursive: true, force: true });
-    if (rollbackDir) fs.rmSync(rollbackDir, { recursive: true, force: true });
+    if (rollbackDir && !keepRollbackDirForRescue) {
+      fs.rmSync(rollbackDir, { recursive: true, force: true });
+    }
   }
 }
 

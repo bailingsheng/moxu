@@ -128,7 +128,9 @@ export class FolderWatcherService {
           sourceMtimeMs: mtimeMs,
           sourceSize: fileSize,
         });
-        this.store.db.prepare('UPDATE watched_folders SET last_event_at = ? WHERE id = ?').run(now, watcherRow.id);
+        this.store.withTransaction(() => {
+          this.store.db.prepare('UPDATE watched_folders SET last_event_at = ? WHERE id = ?').run(now, watcherRow.id);
+        });
         this.broadcast({
           type: 'version_created',
           documentId: existingDoc.id,
@@ -159,7 +161,9 @@ export class FolderWatcherService {
           fileBuffer: buffer,
           isBinary: parsed.isBinary,
         });
-        this.store.db.prepare('UPDATE watched_folders SET last_event_at = ? WHERE id = ?').run(now, watcherRow.id);
+        this.store.withTransaction(() => {
+          this.store.db.prepare('UPDATE watched_folders SET last_event_at = ? WHERE id = ?').run(now, watcherRow.id);
+        });
         this.broadcast({
           type: 'version_created',
           documentId: docId,
@@ -373,18 +377,20 @@ export class FolderWatcherService {
 
     const id = newId('watch_');
     const now = new Date().toISOString();
-    this.store.db
-      .prepare(
-        `INSERT INTO watched_folders (id, folder_path, ai_model_default, category_default, enabled, created_at)
-         VALUES (?, ?, ?, ?, 1, ?)`
-      )
-      .run(
-        id,
-        resolved,
-        (input.aiModelDefault || '本地自动捕获').trim() || '本地自动捕获',
-        (input.categoryDefault || '自动收录').trim() || '自动收录',
-        now
-      );
+    this.store.withTransaction(() => {
+      this.store.db
+        .prepare(
+          `INSERT INTO watched_folders (id, folder_path, ai_model_default, category_default, enabled, created_at)
+           VALUES (?, ?, ?, ?, 1, ?)`
+        )
+        .run(
+          id,
+          resolved,
+          (input.aiModelDefault || '本地自动捕获').trim() || '本地自动捕获',
+          (input.categoryDefault || '自动收录').trim() || '自动收录',
+          now
+        );
+    });
 
     const row = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow;
     this.startWatcherForRow(row);
@@ -395,7 +401,9 @@ export class FolderWatcherService {
   toggleWatcher(id: string, enabled: boolean): WatcherFolder | null {
     const row = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow | undefined;
     if (!row) return null;
-    this.store.db.prepare('UPDATE watched_folders SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, id);
+    this.store.withTransaction(() => {
+      this.store.db.prepare('UPDATE watched_folders SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, id);
+    });
     const updated = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow;
     if (updated.enabled) {
       this.startWatcherForRow(updated);
@@ -408,9 +416,12 @@ export class FolderWatcherService {
 
   removeWatcher(id: string): boolean {
     this.stopWatcherById(id);
-    const info = this.store.db.prepare('DELETE FROM watched_folders WHERE id = ?').run(id);
+    const removed = this.store.withTransaction(() => {
+      const info = this.store.db.prepare('DELETE FROM watched_folders WHERE id = ?').run(id);
+      return Number(info.changes) > 0;
+    });
     this.broadcast({ type: 'watcher_updated' });
-    return Number(info.changes) > 0;
+    return removed;
   }
 
   async scanWatcherFolder(
