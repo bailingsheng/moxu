@@ -1,5 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
-import { ArrowDown, ArrowUp, CheckCircle2, FileText, GitFork, GripVertical, Layers,
+import { ArrowDown, ArrowUp, CheckCircle2, ChevronDown, FileText, GitFork, GripVertical, Layers,
   Lock, Minus, Paperclip, Play, Plus, Save, Trash2 } from 'lucide-react';
 import { openSteps, resultFor, step, studyPlan, type Plan, type Step } from '../../shared/workflow';
 import { Field, Modal, Model, useTask, errorText } from './ui';
@@ -157,7 +157,7 @@ export function WorkflowView({remove}:{remove:()=>void}) {
               }}><Trash2 size={15}/></button>}</div>
           <fieldset disabled={t.started || starting}>
             <Field label="步骤名称"><input className="input" maxLength={60} value={selected.name} onChange={e=>patch({name:e.target.value})}/></Field>
-            <Field label="执行模型"><input className="input" list="wk-models" value={selected.model} onChange={e=>patch({model:e.target.value})}/></Field>
+            <Field label="执行模型"><div className="wk-combobox"><input className="input" list="wk-models" value={selected.model} onChange={e=>patch({model:e.target.value})}/><ChevronDown size={14} className="wk-combobox-icon" aria-hidden="true"/></div></Field>
             <Field label="任务要求"><textarea className="textarea" rows={3} value={selected.goal} onChange={e=>patch({goal:e.target.value})}/></Field>
             <div><small>修改权限</small>
               <label className="wk-check"><input type="checkbox" checked={selected.lockText} onChange={e=>patch({lockText:e.target.checked,expand:false})}/>锁定正文</label>

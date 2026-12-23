@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchDatabase } from './database.js';
+import { applyLibraryCommand } from './library.js';
 import { parseFileBuffer } from './parser.js';
 import { phases, openSteps, inputVersion, compareText, type Task, type Plan, type WorkIndex,
   type WorkRequest, type TaskFields, type Entry, type Step } from '../shared/workflow.js';
@@ -166,6 +167,11 @@ export async function changeWork(store: WorkbenchDatabase, req: WorkRequest, fil
         if (!doc || !ver) throw Error('无法读取起始版本');
         t.docId = doc.id;
         t.versionId = ver.id;
+        if (t.collectionId) {
+          applyLibraryCommand(db, { type: 'link', collectionId: t.collectionId, documentIds: [doc.id] });
+        } else if (t.projectId) {
+          applyLibraryCommand(db, { type: 'linkProject', projectId: t.projectId, documentIds: [doc.id] });
+        }
         t.history.push({ kind:'result', text:'起始版本 ' + ver.version_label, at:now, model:ver.ai_model, versionId:ver.id });
       }
       db.prepare("INSERT INTO work_tasks VALUES(?,0,'{}','{}',?)").run(t.id,now);
@@ -203,6 +209,13 @@ export async function changeWork(store: WorkbenchDatabase, req: WorkRequest, fil
       }
       case 'edit':
         Object.assign(t,readFields(db,a.fields));
+        if (t.docId && db.prepare('SELECT 1 FROM documents WHERE id=? AND deleted_at IS NULL').get(t.docId)) {
+          if (t.collectionId) {
+            applyLibraryCommand(db, { type: 'link', collectionId: t.collectionId, documentIds: [t.docId] });
+          } else if (t.projectId) {
+            applyLibraryCommand(db, { type: 'linkProject', projectId: t.projectId, documentIds: [t.docId] });
+          }
+        }
         break;
       case 'log': {
         if (!['checkpoint','chat','handoff'].includes(a.kind)) throw Error('记录类型无效');
@@ -237,7 +250,7 @@ export async function changeWork(store: WorkbenchDatabase, req: WorkRequest, fil
           const contentText = parsed?.contentText ?? a.text!;
           const payload = { contentText, aiModel:model, note:note || current?.name || '收录成果', fileBuffer:file?.bytes,
             fileName:file?.name, fileExt:parsed?.fileExt, renderedHtml:parsed?.renderedHtml, mimeType:parsed?.mimeType,
-            isBinary:parsed?.isBinary, collectionId:t.collectionId || undefined };
+            isBinary:parsed?.isBinary, collectionId:t.collectionId || undefined, projectId:t.projectId || undefined };
           const parentId = a.parentId || inputVersion(t,current) || undefined;
           if (t.docId) {
             const doc = store.getDocumentWithVersions(t.docId);

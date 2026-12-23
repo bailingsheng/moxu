@@ -1,8 +1,20 @@
 import React, { createContext, useContext, useMemo, useState } from 'react';
 import { api } from './api';
-import type { Collection, DocumentSummary, Library, LibraryCommand, LibraryKind, Membership, SpaceItem } from './types';
+import type { Collection, DocumentSummary, Library, LibraryCommand, LibraryKind, Membership, ProjectMembership, SpaceItem } from './types';
 
-export const emptyLibrary: Library = { projects: [], collections: [], members: [] };
+export const emptyLibrary: Library = { projects: [], collections: [], members: [], projectMembers: [] };
+
+export interface ProjectDocEntry {
+  document_id: string;
+  collection_id: string | null;
+  added_at: string;
+  file_ext: string;
+  has_pdf: number;
+  ai_model: string;
+  title: string;
+  status: Membership['status'];
+  updated_at: string;
+}
 
 export function collectionTitle(c: Collection, library: Library) {
   const p = library.projects.find(item => item.id === c.project_id);
@@ -51,7 +63,9 @@ export function useLibraryController(props: LibraryProps) {
   const [menu, setMenu] = useState<{ x: number; y: number; actions: MenuAction[] } | null>(null);
   const index = useMemo(() => {
     const byCollection = new Map<string, Map<string, Membership>>();
-    const byProject = new Map<string, Map<string, Membership>>();
+    const byProject = new Map<string, Map<string, ProjectDocEntry>>();
+    const uncollectedByProject = new Map<string, ProjectMembership[]>();
+    const collectedDocIdsByProject = new Map<string, Set<string>>();
     const parents = new Map(data.collections.map(c => [c.id, c.project_id]));
     for (const m of data.members) {
       if (!byCollection.has(m.collection_id)) byCollection.set(m.collection_id, new Map());
@@ -59,11 +73,27 @@ export function useLibraryController(props: LibraryProps) {
       const parent = parents.get(m.collection_id);
       if (parent) {
         if (!byProject.has(parent)) byProject.set(parent, new Map());
+        if (!collectedDocIdsByProject.has(parent)) collectedDocIdsByProject.set(parent, new Set());
+        collectedDocIdsByProject.get(parent)!.add(m.document_id);
         const group = byProject.get(parent)!;
-        if (!group.has(m.document_id) || m.added_at > group.get(m.document_id)!.added_at) group.set(m.document_id, m);
+        if (!group.has(m.document_id) || m.added_at > group.get(m.document_id)!.added_at) {
+          group.set(m.document_id, m);
+        }
       }
     }
-    return { byProject, byCollection };
+    for (const pm of data.projectMembers || []) {
+      const collected = collectedDocIdsByProject.get(pm.project_id);
+      if (!collected?.has(pm.document_id)) {
+        if (!uncollectedByProject.has(pm.project_id)) uncollectedByProject.set(pm.project_id, []);
+        uncollectedByProject.get(pm.project_id)!.push(pm);
+      }
+      if (!byProject.has(pm.project_id)) byProject.set(pm.project_id, new Map());
+      const group = byProject.get(pm.project_id)!;
+      if (!group.has(pm.document_id)) {
+        group.set(pm.document_id, { ...pm, collection_id: null });
+      }
+    }
+    return { byProject, byCollection, uncollectedByProject };
   }, [data]);
   const members = useMemo(() => index.byCollection.get(collection?.id || '') || new Map<string, Membership>(),
     [index,collection?.id]);
@@ -77,6 +107,7 @@ export function useLibraryController(props: LibraryProps) {
     try {
       const result = await change(command);
       if (command.type === 'link') toast(result.changed ? `已添加 ${result.changed} 篇文档` : '所选文档已在该资料集中');
+      if (command.type === 'linkProject') toast(result.changed ? `已归入项目（${result.changed} 篇文档）` : '所选文档已在该项目中');
     } catch (e) { toast(e instanceof Error ? e.message : '操作失败'); }
   }
   function showMenu(e: React.MouseEvent, actions: MenuAction[]) {

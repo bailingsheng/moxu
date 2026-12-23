@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { Collection, Library, LibraryCommand, LibraryResult, Membership, SpaceItem } from '../shared/types.js';
+import type { Collection, Library, LibraryCommand, LibraryResult, Membership, ProjectMembership, SpaceItem } from '../shared/types.js';
 
 export function migrateLibrary(db: DatabaseSync) {
   db.exec(`
@@ -22,9 +22,16 @@ export function migrateLibrary(db: DatabaseSync) {
       sort_order INTEGER NOT NULL, added_at TEXT NOT NULL,
       PRIMARY KEY (collection_id, document_id)
     );
+    CREATE TABLE IF NOT EXISTS project_documents (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+      added_at TEXT NOT NULL,
+      PRIMARY KEY (project_id, document_id)
+    );
     CREATE INDEX IF NOT EXISTS idx_collections_project ON collections(project_id,sort_order);
     CREATE INDEX IF NOT EXISTS idx_collection_docs ON collection_documents(document_id);
     CREATE INDEX IF NOT EXISTS idx_collection_fixed ON collection_documents(fixed_version_id);
+    CREATE INDEX IF NOT EXISTS idx_project_docs ON project_documents(document_id);
   `);
 }
 
@@ -41,7 +48,16 @@ export function readLibrary(db: DatabaseSync): Library {
     JOIN versions v ON v.id=COALESCE(f.id,d.current_version_id) AND v.deleted_at IS NULL
     ORDER BY m.collection_id,m.sort_order,m.document_id
   `).all() as unknown as Membership[];
-  return { projects, collections, members };
+  const projectMembers = db.prepare(`
+    SELECT pm.project_id, pm.document_id, pm.added_at,
+           d.title, d.status, d.updated_at,
+           v.ai_model, v.file_ext, (v.pdf_blob_hash IS NOT NULL) AS has_pdf
+    FROM project_documents pm
+    JOIN documents d ON d.id=pm.document_id AND d.deleted_at IS NULL
+    JOIN versions v ON v.id=d.current_version_id AND v.deleted_at IS NULL
+    ORDER BY pm.project_id, pm.added_at DESC, pm.document_id
+  `).all() as unknown as ProjectMembership[];
+  return { projects, collections, members, projectMembers };
 }
 
 function requireCollection(db: DatabaseSync, id: string) {
@@ -100,6 +116,28 @@ export function applyLibraryCommand(db: DatabaseSync, cmd: LibraryCommand): Libr
       if (!project) db.prepare('UPDATE collections SET project_id=?,cover=? WHERE id=?').run(parent,cover,id);
     }
     return { id, changed: 1 };
+  }
+
+  if (cmd.type === 'linkProject' || cmd.type === 'unlinkProject') {
+    const pid = cmd.projectId;
+    if (!pid || !db.prepare('SELECT id FROM projects WHERE id=?').get(pid)) throw new Error('项目不存在');
+    if (!Array.isArray(cmd.documentIds) || !cmd.documentIds.length) throw new Error('请选择文档');
+    const exists = db.prepare('SELECT id FROM documents WHERE id=? AND deleted_at IS NULL');
+    const add = db.prepare(
+      'INSERT INTO project_documents(project_id,document_id,added_at) VALUES(?,?,?) ON CONFLICT(project_id,document_id) DO NOTHING'
+    );
+    const remove = db.prepare('DELETE FROM project_documents WHERE project_id=? AND document_id=?');
+    let changed = 0;
+    for (const doc of new Set(cmd.documentIds)) {
+      if (cmd.type === 'unlinkProject') {
+        changed += Number(remove.run(pid, doc).changes);
+        continue;
+      }
+      if (!exists.get(doc)) throw new Error('文档不存在或已移入回收站');
+      changed += Number(add.run(pid, doc, now).changes);
+    }
+    if (changed) db.prepare('UPDATE projects SET updated_at=? WHERE id=?').run(now, pid);
+    return { id: pid, changed };
   }
 
   const id = cmd.collectionId;

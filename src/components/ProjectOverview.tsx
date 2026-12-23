@@ -61,7 +61,9 @@ export function CollectionArt({ item }: { item: Pick<Collection, "cover" | "name
   </svg>;
 }
 
-export function ProjectOverview({ project, expand, draft }: { project: SpaceItem; expand?: () => void; draft: () => void }) {
+export function ProjectOverview({ project, expand, draft, openDoc }: {
+  project: SpaceItem; expand?: () => void; draft: () => void; openDoc?: (id: string, version?: string) => void;
+}) {
   const { data, byProject, byCollection, go, itemMenu, setDialog } = useLibrary();
   const [all, setAll] = useState(false);
   const collections = data.collections.filter(c => c.project_id === project.id);
@@ -118,9 +120,11 @@ export function ProjectOverview({ project, expand, draft }: { project: SpaceItem
               {all ? '收起' : '查看全部'}<ChevronRight size={14}/></button>}
           </div>
           {(all ? members : members.slice(0,4)).map(m =>
-            <button key={m.document_id} className="project-recent" onClick={() => go('collection',m.collection_id,m.document_id)}>
+            <button key={m.document_id} className="project-recent" onClick={() =>
+              m.collection_id ? go('collection',m.collection_id,m.document_id) : openDoc?.(m.document_id)
+            }>
               <span><FileText size={16}/><strong>{m.title}</strong></span>
-              <span>{collections.find(c => c.id === m.collection_id)?.name}</span>
+              <span>{m.collection_id ? collections.find(c => c.id === m.collection_id)?.name : '未归类文档'}</span>
               <span><i className="model-dot" style={{background:getModelColor(m.ai_model)}}/>{m.ai_model}</span>
               <time>{activity(m.updated_at)}</time>
             </button>)}

@@ -13,6 +13,8 @@ function dropCommand(item: Item, target: HTMLElement, after: boolean): LibraryCo
     }
   } else if (dropKind === 'collection' && targetId !== item.source) {
     return { type: 'link', collectionId: targetId, documentIds: item.ids };
+  } else if (dropKind === 'project') {
+    return { type: 'linkProject', projectId: targetId, documentIds: item.ids };
   } else if (dropKind === 'documents' && item.source && item.source === parent && !item.ids.includes(targetId)) {
     return { type: 'position', collectionId: item.source, documentIds: item.ids, targetId, after };
   }
@@ -51,7 +53,7 @@ export function startLibraryDrag(event: ReactPointerEvent<HTMLButtonElement>, it
     const cmd = dropCommand(item, target, after);
     if (cmd) {
       marker = target;
-      marker.dataset.drop = cmd.type === 'link' ? 'link' : after ? 'after' : 'before';
+      marker.dataset.drop = (cmd.type === 'link' || cmd.type === 'linkProject') ? 'link' : after ? 'after' : 'before';
     }
     return cmd;
   }

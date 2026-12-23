@@ -218,6 +218,7 @@ export function App() {
 
   const [work, setWork] = useState<WorkIndex>({ tasks:[], templates:[] });
   const [workSeed, setWorkSeed] = useState<WorkSeed>({});
+  const [syncTick, setSyncTick] = useState(0);
   const working = view === 'drafts' || view === 'work';
   const workSequence = useRef(0);
   const refreshWork = useCallback(async () => {
@@ -410,13 +411,24 @@ export function App() {
         setSelectedVersionId(null);
         setDiffMode(false);
         setGraphMode(false);
+        setSyncTick((n) => n + 1);
         navigate('all');
         Promise.all([refreshAll(), refreshLibrary(), refreshWork()]).catch(() => {});
         return;
       }
       if (data.type === 'work_updated') {
+        setSyncTick((n) => n + 1);
         refreshWork().catch(() => {});
         if (!data.documentId) return;
+      }
+      if (
+        data.type === 'document_updated' ||
+        data.type === 'document_deleted' ||
+        data.type === 'version_updated' ||
+        data.type === 'version_deleted' ||
+        data.type === 'library_updated'
+      ) {
+        setSyncTick((n) => n + 1);
       }
       refreshLibrary().catch(() => {});
       if (data.type === 'library_updated') return;
@@ -717,13 +729,14 @@ export function App() {
       />
 
       {working ? <React.Suspense fallback={<div className="empty-state">正在加载任务…</div>}>
-        <WorkArea key={view + spaceId} mode={view} id={spaceId} index={work} refresh={refreshWork}
+        <WorkArea key={view + spaceId} mode={view} id={spaceId} index={work} syncTick={syncTick} refresh={refreshWork}
           expand={sidebarHidden ? () => setSidebarHidden(false) : undefined}
           seed={spaceId === 'new' ? workSeed : {}}
           go={(mode,id='') => navigate(mode,id)}
           openDoc={(id,ver) => navigate('all','',id,ver)}/>
       </React.Suspense> : project ? <ProjectOverview key={project.id} project={project}
         draft={() => { setWorkSeed({projectId:project.id}); navigate('drafts','new'); }}
+        openDoc={(id,ver) => navigate('all','',id,ver)}
         expand={sidebarHidden ? () => setSidebarHidden(false) : undefined} /> : <>
       <ListColumn
         key={view + spaceId}

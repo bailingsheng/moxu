@@ -81,7 +81,7 @@ test('upgrading pre-project databases keeps the original files, history and link
     `);
     store.close();
     store = new WorkbenchDatabase(dir);
-    assert.deepEqual(store.getLibrary(), { projects: [], collections: [], members: [] });
+    assert.deepEqual(store.getLibrary(), { projects: [], collections: [], members: [], projectMembers: [] });
     const c = space(store, '复习', space(store, '期末'));
     store.changeLibrary({ type: 'link', collectionId: c, documentIds: [docId] });
     store.changeLibrary({ type: 'fix', collectionId: c, documentId: docId, versionId: verId });

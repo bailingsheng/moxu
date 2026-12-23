@@ -18,6 +18,7 @@ import type {
 
 export interface CreateDocInput {
   collectionId?: string;
+  projectId?: string;
   title?: string;
   category?: string;
   status?: string;
@@ -40,6 +41,7 @@ export interface CreateDocInput {
 
 export interface AddVersionInput {
   collectionId?: string;
+  projectId?: string;
   documentId: string;
   parentVersionId?: string | null;
   aiModel?: string;
@@ -269,8 +271,12 @@ export class WorkbenchDatabase {
     return this.withTransaction(() => applyLibraryCommand(this.db, command));
   }
 
-  private linkCapture(collectionId: string | undefined, docId: string) {
-    if (collectionId) applyLibraryCommand(this.db, { type: 'link', collectionId, documentIds: [docId] });
+  private linkCapture(collectionId: string | undefined, docId: string, projectId?: string) {
+    if (collectionId) {
+      applyLibraryCommand(this.db, { type: 'link', collectionId, documentIds: [docId] });
+    } else if (projectId) {
+      applyLibraryCommand(this.db, { type: 'linkProject', projectId, documentIds: [docId] });
+    }
   }
 
   saveBlobDetailed(buffer: Buffer): { hash: string; created: boolean } {
@@ -470,7 +476,7 @@ export class WorkbenchDatabase {
           input.isBinary ? 1 : 0,
           now
         );
-      this.linkCapture(input.collectionId, docId);
+      this.linkCapture(input.collectionId, docId, input.projectId);
     });
 
     return { docId, verId };
@@ -556,7 +562,7 @@ export class WorkbenchDatabase {
           this.db.prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run(now, input.documentId);
         }
 
-        this.linkCapture(input.collectionId, input.documentId);
+        this.linkCapture(input.collectionId, input.documentId, input.projectId);
         return nextVerId;
       });
 
@@ -1358,12 +1364,23 @@ export class WorkbenchDatabase {
         lines.push(`## ${proj.name}`);
         if (proj.description) lines.push('', proj.description);
         const projCols = library.collections.filter((c) => c.project_id === proj.id);
+        const inCollection = new Set<string>();
         for (const col of projCols) {
           const colMembers = library.members.filter((m) => m.collection_id === col.id);
           lines.push('', `### 资料集：${col.name}（${colMembers.length} 篇）`);
           if (col.description) lines.push(col.description);
           for (const m of colMembers) {
+            inCollection.add(m.document_id);
             lines.push(`- ${m.title}（${m.ai_model}${m.fixed_label ? ` · 固定 ${m.fixed_label}` : ''}）`);
+          }
+        }
+        const directDocs = library.projectMembers.filter(
+          (pm) => pm.project_id === proj.id && !inCollection.has(pm.document_id)
+        );
+        if (directDocs.length > 0) {
+          lines.push('', `### 未归类文档（${directDocs.length} 篇）`);
+          for (const m of directDocs) {
+            lines.push(`- ${m.title}（${m.ai_model}）`);
           }
         }
         lines.push('');

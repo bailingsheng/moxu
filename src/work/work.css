@@ -1,6 +1,6 @@
 /* Tasks are separate from the reader. Keep desktop titlebar and theme tokens. */
 .work-area {
-  --wk-line: 1px solid var(--border-strong);
+  --wk-line: 1px solid var(--border-subtle);
   --wk-pad: clamp(18px,2.2vw,38px);
   color: var(--text-primary); font-size: 14px; container-type:inline-size;
 }
@@ -17,8 +17,17 @@
 .work-area button:focus-visible { outline:2px solid var(--gold); outline-offset:-2px; }
 .work-area :is(.btn-solid,.btn-outline,.btn-ghost) { flex:none; white-space:nowrap; }
 .work-area .wk-primary { color:white; background:var(--gold); border-color:transparent; padding-inline:15px; min-height:34px; }
-[data-style="swiss"] .work-area .wk-primary { background:#2052df; }
-.work-area .wk-primary:hover { filter:brightness(1.12); }
+[data-theme="dark"]:not([data-style="swiss"]) .work-area .wk-primary,
+[data-theme="dark"]:not([data-style="swiss"]) .wk-line button,
+[data-theme="dark"]:not([data-style="swiss"]) .wk-progress i.checked { color:#141312; }
+[data-style="swiss"] .work-area .wk-primary { background:#2052df; color:#ffffff; }
+[data-style="swiss"][data-theme="dark"] .work-area .wk-primary { background:#2563eb; color:#ffffff; }
+.work-area .wk-primary:hover { filter:brightness(1.08); }
+.wk-wait { cursor:pointer; }
+.wk-wait:focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
+.wk-combobox { position:relative; display:flex; align-items:center; }
+.wk-combobox .input { width:100%; padding-right:28px; }
+.wk-combobox-icon { position:absolute; right:10px; color:var(--text-muted); pointer-events:none; }
 .wk-breadcrumb { justify-content:flex-start; gap:12px; border-bottom:var(--wk-line); font-size:13px; }
 .wk-breadcrumb span { color:var(--text-muted); }
 .wk-breadcrumb strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:500; }

@@ -58,7 +58,13 @@ export function Execution() {
       <div className="wk-heading"><h2>{s?.name || '人工定稿'}</h2>
         {result && <small><CheckCircle2 size={14}/> 已完成</small>}
         {doc && doc.versions.length>1 && <button className="btn-outline" style={{marginLeft:'auto'}}
-          onClick={()=>compare([base?.id || doc.versions.at(-2)!.id,output?.id || doc.versions.at(-1)!.id])}>
+          onClick={()=>{
+            const rightId = output?.id || doc.versions.at(-1)!.id;
+            const leftId = (base?.id && base.id !== rightId)
+              ? base.id
+              : [...doc.versions].reverse().find(v => v.id !== rightId)?.id || doc.versions[0].id;
+            compare([leftId, rightId]);
+          }}>
           <ArrowLeftRight size={14}/>对比版本</button>}
       </div>
       {t.docId && !doc && <p className="wk-muted">暂未读取到关联文档。若已移入回收站，请先恢复。</p>}

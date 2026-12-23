@@ -156,3 +156,27 @@ test('notes-only workflow can collect a first version before finalization and ex
   assert.ok(db.deleteDocument(t.docId!));
   assert.throws(()=>versionBytes(db,t.versionId!),/回收站/);
 });
+
+test('project-only workflow task without collection automatically links generated document into project_documents', async ctx => {
+  const { db, apply } = env(ctx);
+  const projectId = db.changeLibrary({ type: 'save', kind: 'project', name: '传热学期末复习', description: '', color: '' }).id;
+  const t = await apply(null, { type: 'create', fields: { ...fields, projectId, collectionId: null } });
+  const produced = await apply(t, { type: 'result', text: '# 第一章导热总结', note: '生成初稿', model: 'Claude' });
+  assert.ok(produced.docId);
+
+  const lib = db.getLibrary();
+  assert.equal(lib.projectMembers.length, 1);
+  assert.equal(lib.projectMembers[0].project_id, projectId);
+  assert.equal(lib.projectMembers[0].document_id, produced.docId);
+
+  // Soft deleting hides project membership; restoring brings it back cleanly
+  assert.ok(db.deleteDocument(produced.docId!));
+  assert.equal(db.getLibrary().projectMembers.length, 0);
+  assert.ok(db.restoreDocument(produced.docId!));
+  assert.equal(db.getLibrary().projectMembers.length, 1);
+
+  // Supports many-to-many across multiple projects without overwriting
+  const projectB = db.changeLibrary({ type: 'save', kind: 'project', name: '毕业论文', description: '', color: '' }).id;
+  db.changeLibrary({ type: 'linkProject', projectId: projectB, documentIds: [produced.docId!] });
+  assert.equal(db.getLibrary().projectMembers.length, 2);
+});

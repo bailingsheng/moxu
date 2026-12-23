@@ -258,10 +258,23 @@ export interface Membership {
   updated_at: string;
 }
 
+export interface ProjectMembership {
+  project_id: string;
+  document_id: string;
+  added_at: string;
+  file_ext: string;
+  has_pdf: number;
+  ai_model: string;
+  title: string;
+  status: DocStatus;
+  updated_at: string;
+}
+
 export interface Library {
   projects: SpaceItem[];
   collections: Collection[];
   members: Membership[];
+  projectMembers: ProjectMembership[];
 }
 
 export type LibraryCommand =
@@ -272,6 +285,8 @@ export type LibraryCommand =
   | { type: 'sort'; collectionId: string; mode: CollectionSort }
   | { type: 'link'; collectionId: string; documentIds: string[]; moveFrom?: string }
   | { type: 'unlink'; collectionId: string; documentIds: string[] }
+  | { type: 'linkProject'; projectId: string; documentIds: string[] }
+  | { type: 'unlinkProject'; projectId: string; documentIds: string[] }
   | { type: 'position'; collectionId: string; documentIds: string[]; targetId: string; after: boolean }
   | { type: 'fix'; collectionId: string; documentId: string; versionId: string | null };
 

@@ -13,10 +13,10 @@ import { WorkflowView } from './WorkflowView';
 
 export type WorkSeed = { docId?:string; versionId?:string; title?:string; model?:string; projectId?:string; collectionId?:string };
 type Props = {
-  id:string; mode:Mode; index:WorkIndex; seed:WorkSeed; refresh:()=>Promise<void>; expand?:()=>void;
+  id:string; mode:Mode; index:WorkIndex; seed:WorkSeed; syncTick?:number; refresh:()=>Promise<void>; expand?:()=>void;
   go:(mode:Mode,id?:string)=>void; openDoc:(id:string,version?:string)=>void;
 };
-export default function WorkArea({id,mode,seed,index,go,openDoc,refresh,expand}:Props) {
+export default function WorkArea({id,mode,seed,syncTick=0,index,go,openDoc,refresh,expand}:Props) {
   const { toast,data } = useLibrary();
   const detail = id && id !== 'new';
   const flow = mode === 'work';
@@ -35,16 +35,21 @@ export default function WorkArea({id,mode,seed,index,go,openDoc,refresh,expand}:
   useEffect(() => {
     alive.current = true;
     if (detail) api.getTask(id).then(t => {
-      if (alive.current && rev.current <= t.rev) { rev.current = t.rev; setTask(t); }
-    }).catch(e => setError(errorText(e)));
+      if (alive.current && rev.current <= t.rev) { rev.current = t.rev; setTask(t); setError(''); }
+    }).catch(e => {
+      if (!alive.current) return;
+      if (syncTick > 0 && task) go(mode);
+      else setError(errorText(e));
+    });
     return () => { alive.current = false; };
-  },[id,detail]);
+  },[id,detail,syncTick]);
   useEffect(() => {
     let current = true;
     if (task?.docId) api.getDocument(task.docId).then(d => { if (current) setDoc(d); })
       .catch(() => { if (current) setDoc(null); });
+    else setDoc(null);
     return () => { current = false; };
-  },[task?.docId,task?.versionId,task?.finished,task?.rev]);
+  },[task?.docId,task?.versionId,task?.finished,task?.rev,syncTick]);
 
   const save:Save = async (action,uploads=[]) => {
     if (saving.current) throw Error('正在保存，请稍后重试');
@@ -78,6 +83,9 @@ export default function WorkArea({id,mode,seed,index,go,openDoc,refresh,expand}:
   function open(t:TaskRow) { go(mode,t.id); }
   function closeCreate() { create(null); setFiles([]); if (id === 'new') go(mode); }
   return <main className="workspace-column work-area"
+    onDragOver={e => {
+      if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); e.stopPropagation(); }
+    }}
     onDrop={e => {
       if (!e.dataTransfer.files.length) return;
       e.preventDefault(); e.stopPropagation();
@@ -103,14 +111,16 @@ export default function WorkArea({id,mode,seed,index,go,openDoc,refresh,expand}:
         </div>
         {!!waiting.length && <section>
           <h2><Pause size={21} fill="currentColor"/>等待接力</h2>
-          {waiting.map(t => <button className="wk-wait" key={t.id} onClick={() => open(t)}>
+          {waiting.map(t => <div role="button" tabIndex={0} className="wk-wait" key={t.id}
+            onClick={() => open(t)}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(t); } }}>
             <div><small>{path(t)}</small><h2>{t.title}</h2><p>{t.summary || '查看任务记录，确认下一步安排。'}</p>
               <div className="wk-meta"><Model name={t.model}/><span><Paperclip size={14}/>{t.files} 份资料</span>
                 <span><MessageSquare size={14}/>{t.chats} 条记录</span><span><Clock3 size={14}/>{when(t.updated)}</span></div>
             </div>
             <CollectionArt item={{name:t.title,cover:'auto',color:''}}/>
             <span className="btn-solid wk-primary">换 AI 接手 <ArrowRight size={16}/></span>
-          </button>)}
+          </div>)}
         </section>}
         <section><div className="wk-heading"><h2>{flow?'全部任务':waiting.length?'其他草稿':'全部草稿'}</h2>
           <div className="wk-actions"><input className="input" type="search" placeholder="查找任务" value={query} onChange={e=>setQuery(e.target.value)}/>
