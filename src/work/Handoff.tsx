@@ -152,7 +152,7 @@ export function Handoff({step:s}:{step?:Step}) {
     wait(true);report('');
     try {
       if (!next.trim()) throw Error(isEn ? 'Enter the next step task' : '请补充下一步任务');
-      const checkedRev = await verifyFreshBeforeDeliver();
+      let checkedRev = await verifyFreshBeforeDeliver();
       const name = safe(t.title)+'-接力';
       if (zip) {
         const {default:Zip} = await import('jszip');
@@ -163,7 +163,10 @@ export function Handoff({step:s}:{step?:Step}) {
         for (const v of selected) {
           pack.file('文档版本/'+safe(v.version_label)+'-'+safe(v.file_name),await api.readWorkVersion(v.id));
         }
-        download(await pack.generateAsync({type:'blob'}),name+'.zip');
+        const blob = await pack.generateAsync({type:'blob'});
+        // Re-verify live task & step status right before triggering download in case another window completed the step during packaging
+        checkedRev = await verifyFreshBeforeDeliver();
+        download(blob,name+'.zip');
       } else download(new Blob([text],{type:'text/markdown;charset=utf-8'}),name+'.md');
       await record(zip?'已生成资料包':'已生成 Markdown', checkedRev);
     } catch(e) {report(errorText(e, locale));} finally {wait(false);}
