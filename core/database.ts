@@ -243,11 +243,20 @@ export class WorkbenchDatabase {
     fs.mkdirSync(this.blobsDir, { recursive: true });
 
     this.db = new DatabaseSync(this.dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL;');
-    this.db.exec('PRAGMA foreign_keys = ON;');
-    this.db.exec('PRAGMA busy_timeout = 5000;');
-    this.db.exec('PRAGMA synchronous = NORMAL;');
-    this.runMigrations();
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL;');
+      this.db.exec('PRAGMA foreign_keys = ON;');
+      this.db.exec('PRAGMA busy_timeout = 5000;');
+      this.db.exec('PRAGMA synchronous = NORMAL;');
+      this.runMigrations();
+    } catch (err) {
+      try {
+        if (this.db.isOpen) this.db.close();
+      } catch {
+        // ignore secondary close error
+      }
+      throw err;
+    }
   }
 
   close(): void {

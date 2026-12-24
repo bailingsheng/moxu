@@ -222,6 +222,26 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function scheduleBackgroundLockRelease(handle: RestoreLockHandle): void {
+  const delays = [500, 1500, 3000];
+  let idx = 0;
+  const tick = () => {
+    void handle
+      .releaseAsync()
+      .then((res) => {
+        if (!res.released && idx < delays.length) {
+          const timer = setTimeout(tick, delays[idx++]);
+          if (typeof timer.unref === 'function') timer.unref();
+        }
+      })
+      .catch(() => {
+        // ignore background retry errors
+      });
+  };
+  const timer = setTimeout(tick, delays[idx++]);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
 async function removeDirBestEffort(dirPath: string, retries = 4): Promise<{ removed: boolean; error?: string }> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < retries; attempt++) {
@@ -901,7 +921,10 @@ export async function restoreFullBackupFromBuffer(
       const lockRel = await activeLock.releaseAsync();
       lock = null;
       if (!lockRel.released) {
-        warnings.push(`维护锁释放受阻（${lockRel.error || '请稍后重试'}），如后续无法保存可手动移除 .restore.lock`);
+        scheduleBackgroundLockRelease(activeLock);
+        warnings.push(
+          `维护锁 .restore.lock 因文件占用暂未释放（${lockRel.error || '请稍后重试'}），当前写入暂时受限，后台正在重试释放；如持续无法保存请重启应用`
+        );
       }
       const stageClean = await removeDirBestEffort(incoming.stageDir);
       incoming = null;
@@ -966,7 +989,10 @@ export async function restoreFullBackupFromBuffer(
         }
 
         if (touchedSettings) {
-          if (prevSettingsBytes !== null) {
+          const safeSettings = path.join(activeRollbackDir, 'settings.json');
+          if (fs.existsSync(safeSettings)) {
+            restoreRollbackFile(safeSettings, liveSettingsPath);
+          } else if (prevSettingsBytes !== null) {
             writeFileAtomically(liveSettingsPath, prevSettingsBytes);
           } else if (fs.existsSync(liveSettingsPath)) {
             fs.rmSync(liveSettingsPath, { force: true });
@@ -986,22 +1012,49 @@ export async function restoreFullBackupFromBuffer(
         keepRollbackDirForRescue = true;
       }
 
+      // Release lock BEFORE throwing so persistent lock-release failures are reported accurately to the caller
+      let lockSuffix = '';
+      if (lock) {
+        const lockToRelease = lock;
+        lock = null;
+        const lockRel = await lockToRelease.releaseAsync();
+        if (!lockRel.released) {
+          scheduleBackgroundLockRelease(lockToRelease);
+          lockSuffix = `。注意：维护锁 .restore.lock 因文件占用暂未释放（${lockRel.error || '文件占用'}），当前写入已暂停，后台正在重试释放；若持续无法保存请重启应用`;
+        }
+      }
+
       const baseMsg = swapErr instanceof Error ? swapErr.message : String(swapErr);
       if (rollbackOk) {
-        throw new Error(`恢复失败，已自动回滚到恢复前状态（原库与设置完好）：${baseMsg}`);
+        throw new Error(`恢复失败，已自动回滚到恢复前状态（原库与设置完好）：${baseMsg}${lockSuffix}`);
       }
       const rescueHints = [
         createdSafetyPath ? `独立安全快照：${createdSafetyPath}` : '',
         rollbackDir ? `回滚目录：${rollbackDir}` : '',
       ].filter(Boolean);
       throw new Error(
-        `恢复失败且自动回滚异常：${baseMsg}${rescueHints.length ? `。已保留救援文件（${rescueHints.join('；')}）` : ''}`
+        `恢复失败且自动回滚异常：${baseMsg}${rescueHints.length ? `。已保留救援文件（${rescueHints.join('；')}）` : ''}${lockSuffix}`
       );
     }
+  } catch (outerErr) {
+    if (lock) {
+      const lockToRelease = lock;
+      lock = null;
+      const lockRel = await lockToRelease.releaseAsync();
+      if (!lockRel.released) {
+        scheduleBackgroundLockRelease(lockToRelease);
+        const msg = outerErr instanceof Error ? outerErr.message : String(outerErr);
+        throw new Error(
+          `${msg}。注意：维护锁 .restore.lock 因文件占用暂未释放（${lockRel.error || '文件占用'}），当前写入已暂停，后台正在重试释放；若持续无法保存请重启应用`
+        );
+      }
+    }
+    throw outerErr;
   } finally {
     if (lock) {
       try {
-        await lock.releaseAsync();
+        const rel = await lock.releaseAsync();
+        if (!rel.released) scheduleBackgroundLockRelease(lock);
       } catch {
         // never override primary result/error from finally
       }

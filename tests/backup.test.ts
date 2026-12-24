@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import JSZip from 'jszip';
 import { WorkbenchDatabase } from '../core/database';
 import { FolderWatcherService } from '../core/watcher';
@@ -1070,6 +1071,145 @@ test('R4 P0/P1: rollback cleans half-opened reopen handle, non-fatal cleanup & l
     fs.readFileSync = origReadFileSync;
     fs.writeFileSync = origWriteFileSync;
     for (const w of watchers) w.closeAll();
+    if (storeA?.db.isOpen) storeA.close();
+    if (storeB?.db.isOpen) storeB.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test('R5 P1/P2: constructor migration failure closes handle for rollback, ENOSPC settings rollback uses same-volume rename, and persistent lock-release failure is reported', async () => {
+  const dirA = makeTempDir('moxu-r5-a-');
+  const dirB = makeTempDir('moxu-r5-b-');
+  let storeA: WorkbenchDatabase | null = null;
+  let storeB: WorkbenchDatabase | null = null;
+  const origExec = DatabaseSync.prototype.exec;
+  const origCopyFileSync = fs.copyFileSync;
+  const origWriteFileSync = fs.writeFileSync;
+  const origRmSync = fs.rmSync;
+  try {
+    storeA = new WorkbenchDatabase(dirA);
+    storeA.createDocumentWithVersion({ title: '备份 A', contentText: 'A' });
+    fs.writeFileSync(path.join(dirA, 'settings.json'), JSON.stringify({ theme: 'dark' }), 'utf8');
+    const { buffer: backupA } = await createFullBackupBuffer(storeA);
+
+    storeB = new WorkbenchDatabase(dirB);
+    const oldB = storeB.createDocumentWithVersion({ title: '旧库 B', contentText: 'B' });
+    const settingsPath = path.join(dirB, 'settings.json');
+    const lockPath = path.join(dirB, '.restore.lock');
+    fs.writeFileSync(settingsPath, JSON.stringify({ theme: 'light' }), 'utf8');
+
+    // 1. Migration failure inside WorkbenchDatabase constructor must close native handle so Windows rollback succeeds
+    let constructing = false;
+    let leakedRef: WeakRef<DatabaseSync> | null = null;
+    DatabaseSync.prototype.exec = function (sql: string) {
+      if (constructing && !leakedRef && sql.includes('CREATE TABLE IF NOT EXISTS meta')) {
+        leakedRef = new WeakRef(this);
+        throw new Error('simulated constructor migration error');
+      }
+      return origExec.call(this, sql);
+    };
+    let attempts = 0;
+    await assert.rejects(
+      restoreFullBackupFromBuffer(dirB, backupA, {
+        getLiveStore: () => storeB,
+        beforeSwap: () => {
+          if (storeB?.db.isOpen) storeB.close();
+        },
+        reopen: () => {
+          attempts++;
+          constructing = attempts === 1;
+          const next = new WorkbenchDatabase(dirB);
+          storeB = next;
+          return storeB;
+        },
+      }),
+      /已自动回滚/
+    );
+    DatabaseSync.prototype.exec = origExec;
+    assert.ok(leakedRef);
+    assert.equal(Boolean(leakedRef.deref()?.isOpen), false);
+    assert.equal(storeB.db.isOpen, true);
+    assert.equal(storeB.getDocumentWithVersions(oldB.docId)?.title, '旧库 B');
+    assert.equal(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).theme, 'light');
+
+    // 2. Rollback settings temp-file ENOSPC falls back to same-volume rename from rollbackDir/settings.json
+    let rollingBack = false;
+    let enospcHits = 0;
+    fs.copyFileSync = function (src: fs.PathLike, dest: fs.PathLike, ...args: unknown[]) {
+      if (rollingBack && String(dest).startsWith(`${settingsPath}.`)) {
+        enospcHits++;
+        throw Object.assign(new Error('ENOSPC settings copy'), { code: 'ENOSPC' });
+      }
+      return (origCopyFileSync as (...a: unknown[]) => void).call(fs, src, dest, ...args);
+    } as typeof fs.copyFileSync;
+    fs.writeFileSync = function (p: fs.PathOrFileDescriptor, data: unknown, ...args: unknown[]) {
+      if (rollingBack && String(p).startsWith(`${settingsPath}.`)) {
+        enospcHits++;
+        throw Object.assign(new Error('ENOSPC settings write'), { code: 'ENOSPC' });
+      }
+      return (origWriteFileSync as (...a: unknown[]) => void).call(fs, p, data, ...args);
+    } as typeof fs.writeFileSync;
+
+    attempts = 0;
+    await assert.rejects(
+      restoreFullBackupFromBuffer(dirB, backupA, {
+        getLiveStore: () => storeB,
+        beforeSwap: () => {
+          if (storeB?.db.isOpen) storeB.close();
+        },
+        reopen: () => {
+          attempts++;
+          if (attempts === 1) {
+            rollingBack = true;
+            throw new Error('simulated reopen failure for ENOSPC settings rollback');
+          }
+          storeB = new WorkbenchDatabase(dirB);
+          return storeB;
+        },
+      }),
+      /已自动回滚/
+    );
+    fs.copyFileSync = origCopyFileSync;
+    fs.writeFileSync = origWriteFileSync;
+    assert.ok(enospcHits >= 1);
+    assert.equal(storeB.db.isOpen, true);
+    assert.equal(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).theme, 'light');
+    assert.ok(storeB.createDocumentWithVersion({ title: 'ENOSPC 回滚后可写', contentText: 'ok' }).docId);
+
+    // 3. Persistent lock-release EBUSY on rollback explicitly reports remaining lock status in thrown error
+    let rmHits = 0;
+    fs.rmSync = function (p: fs.PathLike, ...args: unknown[]) {
+      if (String(p) === lockPath) {
+        rmHits++;
+        throw Object.assign(new Error('EBUSY persistent lock'), { code: 'EBUSY' });
+      }
+      return (origRmSync as (...a: unknown[]) => void).call(fs, p, ...args);
+    } as typeof fs.rmSync;
+    attempts = 0;
+    await assert.rejects(
+      restoreFullBackupFromBuffer(dirB, backupA, {
+        getLiveStore: () => storeB,
+        beforeSwap: () => {
+          if (storeB?.db.isOpen) storeB.close();
+        },
+        reopen: () => {
+          attempts++;
+          if (attempts === 1) throw new Error('simulated reopen fail for lock warning');
+          storeB = new WorkbenchDatabase(dirB);
+          return storeB;
+        },
+      }),
+      /维护锁|\.restore\.lock|写入已暂停/
+    );
+    fs.rmSync = origRmSync;
+    assert.ok(rmHits >= 6);
+    if (fs.existsSync(lockPath)) fs.rmSync(lockPath, { force: true });
+  } finally {
+    DatabaseSync.prototype.exec = origExec;
+    fs.copyFileSync = origCopyFileSync;
+    fs.writeFileSync = origWriteFileSync;
+    fs.rmSync = origRmSync;
     if (storeA?.db.isOpen) storeA.close();
     if (storeB?.db.isOpen) storeB.close();
     fs.rmSync(dirA, { recursive: true, force: true });

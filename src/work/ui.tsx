@@ -10,6 +10,7 @@ export type Save = (action: WorkAction, files?: File[], expectedRev?: number) =>
 export type Tools = {
   task: Task; doc: DocumentDetail | null; index: WorkIndex; locale: AppLocale; showProjects: boolean;
   save: Save; busy: boolean;
+  syncTask: (latest: Task) => void;
   dialog: (d:Dialog|null) => void; go:(mode:Mode,id?:string) => void;
   openDoc:(id:string,ver?:string) => void; toast:(message:string)=>void;
 };

@@ -605,7 +605,27 @@ export default function WorkArea({
           </div>
         </div>
       ) : task ? (
-        <Context.Provider value={{ task, doc, index, locale, showProjects, save, busy, dialog, go, openDoc, toast }}>
+        <Context.Provider
+          value={{
+            task,
+            doc,
+            index,
+            locale,
+            showProjects,
+            save,
+            busy,
+            syncTask: (latest) => {
+              if (alive.current && rev.current <= latest.rev) {
+                rev.current = latest.rev;
+                setTask(latest);
+              }
+            },
+            dialog,
+            go,
+            openDoc,
+            toast,
+          }}
+        >
           {showWorkflowCanvas ? (
             <WorkflowView remove={() => remove(task)} />
           ) : (

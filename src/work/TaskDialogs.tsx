@@ -636,7 +636,7 @@ export function TaskDialogs({ modal: d }: { modal: Dialog }) {
     return <EditTask task={t} locale={locale} showProjects={showProjects} index={index} save={save} close={close} />;
   }
   if (d.type === 'result') return <Result s={d.step} />;
-  if (d.type === 'hand') return <Handoff step={d.step} />;
+  if (d.type === 'hand') return <Handoff key={d.step?.id || 'task'} step={d.step} />;
   if (d.type === 'finish') {
     return (
       <Modal

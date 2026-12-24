@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, ShieldCheck } from 'lucide-react';
-import { branches, handoffText, inputVersion, lastCheckpoint, stepNext, type Step } from '../../shared/workflow';
+import { ArrowRight, Download, ShieldCheck } from 'lucide-react';
+import { branches, handoffText, inputVersion, lastCheckpoint, openSteps, stepNext, type Step, type Task } from '../../shared/workflow';
 import { api } from '../api';
 import { download, errorText, Field, Modal, useTask, when } from './ui';
 
@@ -10,9 +10,28 @@ function toggle<T>(values:T[], item:T) {
 function safe(name:string) {
   return name.replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').replace(/^\.+/,'_');
 }
+function buildScopeSignature(t: Task, s?: Step): string {
+  const history = t.history.filter((e) => e.kind !== 'handoff' && e.kind !== 'finish');
+  const relevant = history.filter((e) => !s || !e.stepId || e.stepId === s.id);
+  return JSON.stringify({
+    next: stepNext(t, s),
+    goal: t.goal,
+    decisions: t.decisions,
+    basis: inputVersion(t, s),
+    sources: t.sources.map((f) => f.id),
+    relevantCount: relevant.length,
+    lastAt: relevant.at(-1)?.at || '',
+    lastText: relevant.at(-1)?.text || '',
+  });
+}
 export function Handoff({step:s}:{step?:Step}) {
-  const {task:t,doc,dialog,save,toast,locale} = useTask();
+  const {task:t,doc,dialog,save,syncTask,toast,locale} = useTask();
   const isEn = locale === 'en';
+  const currentOpen = openSteps(t);
+  const stepClosed = Boolean(s && !currentOpen.some((x) => x.id === s.id));
+  const taskFinished = t.finished;
+  const staleClosed = taskFinished || stepClosed;
+
   const prev = branches(t,s);
   const checkpoint = lastCheckpoint(t,s);
   const latestNext = stepNext(t, s);
@@ -38,24 +57,20 @@ export function Handoff({step:s}:{step?:Step}) {
   const logsEdited = useRef(false);
   const sourcesEdited = useRef(false);
   const versionsEdited = useRef(false);
-  const relevantHistory = history.filter(e => !s || !e.stepId || e.stepId === s.id);
-  const scopeSignature = JSON.stringify({
-    next: latestNext,
-    goal: t.goal,
-    decisions: t.decisions,
-    basis,
-    sources: t.sources.map(f => f.id),
-    relevantCount: relevantHistory.length,
-    lastAt: relevantHistory.at(-1)?.at || '',
-    lastText: relevantHistory.at(-1)?.text || '',
-  });
+  const scopeSignature = buildScopeSignature(t, s);
   const prevScopeSig = useRef(scopeSignature);
   const [remoteNotice, setRemoteNotice] = useState<'synced' | 'conflict' | null>(null);
+  const [errorResetKey, setErrorResetKey] = useState(0);
 
   const computeModeLogs = (m: string) =>
     m === '完整' ? history.map((_, i) => i) : m === '标准' ? initial : initial.filter((i) => history[i].kind !== 'chat');
 
   useEffect(() => {
+    if (staleClosed) {
+      // Step completed or task finalized elsewhere: NEVER falsely say "synced" or clobber user's handwritten text
+      setRemoteNotice(null);
+      return;
+    }
     if (scopeSignature === prevScopeSig.current) return;
     prevScopeSig.current = scopeSignature;
     const anyManualSelection = nextEdited.current || logsEdited.current || sourcesEdited.current || versionsEdited.current;
@@ -64,7 +79,7 @@ export function Handoff({step:s}:{step?:Step}) {
     if (!sourcesEdited.current) pick(mode === '精简' ? [] : t.sources.map(f => f.id));
     if (!versionsEdited.current) choose(defaultVersions);
     setRemoteNotice(anyManualSelection ? 'conflict' : 'synced');
-  }, [scopeSignature]);
+  }, [scopeSignature, staleClosed]);
 
   const sources = t.sources.filter(f=>ids.includes(f.id));
   const selected = (doc?.versions || []).filter(v=>versions.includes(v.id));
@@ -73,6 +88,41 @@ export function Handoff({step:s}:{step?:Step}) {
   const missing = versions.length!==selected.length;
   const text = handoffText(t,s,next,history.filter((_,i)=>logs.includes(i)),sources,
     selected.map(v=>({title:v.file_name+' · '+v.version_label,text:mode==='精简'?'精简模式未展开正文，请确认收到原文件后再引用。':v.content_text})),goal,decisions,target);
+
+  // Re-verify live server revision & step open status RIGHT BEFORE copying or downloading
+  // to close the race window between another window finishing a step and SSE notification arriving.
+  async function verifyFreshBeforeDeliver(): Promise<number> {
+    if (staleClosed) {
+      throw Error(
+        taskFinished
+          ? isEn ? 'This task is already finalized. Cannot export an obsolete handoff.' : '此任务已定稿完成，已阻止导出过期接力说明。'
+          : isEn ? 'This step has already completed. Switch to the current open step first.' : '此步骤已在其他窗口完成，已阻止导出过期接力说明，请切换到当前步骤。'
+      );
+    }
+    const latest = await api.getTask(t.id);
+    if (latest.rev > t.rev) {
+      syncTask(latest);
+    }
+    if (latest.finished) {
+      throw Error(isEn ? 'This task was just finalized in another window. Copy/export blocked.' : '此任务刚在其他窗口定稿，已阻止复制或导出过期接力说明。');
+    }
+    if (s && !openSteps(latest).some((x) => x.id === s.id)) {
+      throw Error(
+        isEn
+          ? `Step "${s.name}" just completed in another window. Switch to the next open step before exporting.`
+          : `步骤「${s.name}」刚在其他窗口完成，已阻止复制或导出过期接力说明，请切换到当前步骤。`
+      );
+    }
+    if (latest.rev !== t.rev && buildScopeSignature(latest, s) !== scopeSignature) {
+      throw Error(
+        isEn
+          ? 'New progress just arrived from another window. Review the updated preview before copying or exporting.'
+          : '检测到其他窗口刚刚更新了本步骤进度，已为你刷新最新信息，请核对预览后再复制或导出。'
+      );
+    }
+    return latest.rev;
+  }
+
   function preset(m:string) {
     setMode(m);
     logsEdited.current = false;
@@ -80,11 +130,21 @@ export function Handoff({step:s}:{step?:Step}) {
     setLogs(computeModeLogs(m));
     pick(m==='精简'?[]:t.sources.map(f=>f.id));
   }
-  async function record(method:string) {
+  async function record(method:string, expectedRev: number) {
     try {
-      await save({type:'log',kind:'handoff',model:target.trim()||'手动',stepId:s?.id, text:
-        method+' · '+(s?.name || '任务接力')+' · '+sources.length+' 份资料 · '+logs.length+' 条记录\n'+
-        (selected.length ? selected.map(v=>v.version_label).join('、')+'\n':'')+next});
+      await save(
+        {
+          type:'log',
+          kind:'handoff',
+          model:target.trim()||'手动',
+          stepId:s?.id,
+          text:
+            method+' · '+(s?.name || '任务接力')+' · '+sources.length+' 份资料 · '+logs.length+' 条记录\n'+
+            (selected.length ? selected.map(v=>v.version_label).join('、')+'\n':'')+next,
+        },
+        [],
+        expectedRev
+      );
       toast(method + (method==='已复制说明' && (sources.length||selected.length) ? '，所选附件需另行上传' : ''));
     } catch (e) { toast(method+'，但接力记录未保存。'+errorText(e, locale)); }
   }
@@ -92,6 +152,7 @@ export function Handoff({step:s}:{step?:Step}) {
     wait(true);report('');
     try {
       if (!next.trim()) throw Error(isEn ? 'Enter the next step task' : '请补充下一步任务');
+      const checkedRev = await verifyFreshBeforeDeliver();
       const name = safe(t.title)+'-接力';
       if (zip) {
         const {default:Zip} = await import('jszip');
@@ -104,19 +165,67 @@ export function Handoff({step:s}:{step?:Step}) {
         }
         download(await pack.generateAsync({type:'blob'}),name+'.zip');
       } else download(new Blob([text],{type:'text/markdown;charset=utf-8'}),name+'.md');
-      await record(zip?'已生成资料包':'已生成 Markdown');
+      await record(zip?'已生成资料包':'已生成 Markdown', checkedRev);
     } catch(e) {report(errorText(e, locale));} finally {wait(false);}
   }
-  return <Modal locale={locale} title={isEn ? 'AI Context Handoff' : 'AI 上下文接力'} wide ok={isEn ? 'Copy Handoff Prompt' : '复制接力说明'} disabled={exporting||missing} close={()=>dialog(null)}
+  return <Modal locale={locale} errorResetKey={errorResetKey} title={isEn ? 'AI Context Handoff' : 'AI 上下文接力'} wide ok={isEn ? 'Copy Handoff Prompt' : '复制接力说明'} disabled={exporting||missing||staleClosed} close={()=>dialog(null)}
     submit={async()=>{
       if (!next.trim()) throw Error(isEn ? 'Enter the next step task' : '请补充下一步任务');
+      const checkedRev = await verifyFreshBeforeDeliver();
       try { await navigator.clipboard.writeText(text); }
       catch { throw Error(isEn ? 'Clipboard unavailable. Copy from preview or export Markdown.' : '无法访问剪贴板。可选中预览文字手动复制，或导出 Markdown。'); }
-      await record(isEn ? 'Prompt copied' : '已复制说明');
+      await record(isEn ? 'Prompt copied' : '已复制说明', checkedRev);
     }}
-    extra={<><button className="btn-outline" disabled={exporting||missing} type="button" onClick={()=>deliver(true)}><Download size={14}/>{isEn ? 'Export ZIP Pack' : '导出资料包'}</button>
-      <button className="btn-ghost" type="button" disabled={exporting||missing} onClick={()=>deliver(false)}>{isEn ? 'Export Markdown' : '导出 Markdown'}</button></>}>
-    {remoteNotice && (
+    extra={<><button className="btn-outline" disabled={exporting||missing||staleClosed} type="button" onClick={()=>deliver(true)}><Download size={14}/>{isEn ? 'Export ZIP Pack' : '导出资料包'}</button>
+      <button className="btn-ghost" type="button" disabled={exporting||missing||staleClosed} onClick={()=>deliver(false)}>{isEn ? 'Export Markdown' : '导出 Markdown'}</button></>}>
+    {staleClosed && (
+      <div className="wk-error" role="alert" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div>
+          {taskFinished
+            ? isEn
+              ? 'This task was finalized in another window. Copy and export are disabled to prevent handing off obsolete instructions (your handwritten text below is preserved).'
+              : '此任务已在其他窗口定稿完成。已保留你下方的手写内容，并阻止复制与导出过期接力说明。'
+            : isEn
+              ? `Step "${s?.name}" was completed in another window. Your handwritten text is preserved, and copy/export for this finished step is disabled.`
+              : `步骤「${s?.name}」已在其他窗口完成，旧接力说明已过期（下方手写内容已保留）。为避免把过期任务发给 AI，当前已阻止复制与导出。`}
+        </div>
+        {!taskFinished && currentOpen.length === 1 && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-outline"
+              onClick={() => dialog({ type: 'hand', step: currentOpen[0] })}
+            >
+              {isEn ? `Switch to current step: ${currentOpen[0].name}` : `切换到当前步骤：${currentOpen[0].name}`}
+              <ArrowRight size={14} />
+            </button>
+          </div>
+        )}
+        {!taskFinished && currentOpen.length > 1 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>{isEn ? 'Choose an active parallel branch:' : '请选择当前可接力的并行分支：'}</span>
+            {currentOpen.map((branch) => (
+              <button
+                key={branch.id}
+                type="button"
+                className="btn-outline"
+                onClick={() => dialog({ type: 'hand', step: branch })}
+              >
+                {branch.name} <ArrowRight size={13} />
+              </button>
+            ))}
+          </div>
+        )}
+        {!taskFinished && currentOpen.length === 0 && (
+          <div style={{ fontSize: 12 }}>
+            {isEn
+              ? 'All workflow steps are complete. Close this dialog to proceed to Manual Finalization.'
+              : '所有编排步骤均已完成，可关闭弹窗前往「人工定稿」。'}
+          </div>
+        )}
+      </div>
+    )}
+    {!staleClosed && remoteNotice && (
       <div className="wk-error" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <span>
           {remoteNotice === 'synced'
@@ -141,12 +250,22 @@ export function Handoff({step:s}:{step?:Step}) {
               pick(mode === '精简' ? [] : t.sources.map(f => f.id));
               choose(defaultVersions);
               setRemoteNotice(null);
+              report('');
+              setErrorResetKey((k) => k + 1);
             }}
           >
             {isEn ? 'Sync Latest (Keep Model)' : '同步最新进度（保留模型）'}
           </button>
         ) : (
-          <button type="button" className="btn-ghost" onClick={() => setRemoteNotice(null)}>
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={() => {
+              setRemoteNotice(null);
+              report('');
+              setErrorResetKey((k) => k + 1);
+            }}
+          >
             {isEn ? 'Dismiss' : '知道了'}
           </button>
         )}
