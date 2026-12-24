@@ -2061,6 +2061,12 @@ select {
   gap: 6px;
 }
 
+.doc-media-header .doc-byline-note {
+  max-height: min(32vh, 240px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 .preview-scroll.reading-pdf { padding: 0; }
 .reading-pdf .preview-inner { height: 100%; max-width: none; }
 .reading-pdf .context-card { margin: 16px; }

@@ -154,7 +154,7 @@ export function PreviewPane(props: PreviewPaneProps) {
   }, [docTitle]);
 
   const startRenameTitle = () => {
-    if (!onRenameDocTitle) return;
+    if (!onRenameDocTitle || editingContent) return;
     skipCommitOnBlurRef.current = false;
     setTitleDraft(docTitle);
     setEditingTitle(true);
@@ -212,15 +212,18 @@ export function PreviewPane(props: PreviewPaneProps) {
   }, [isMediaPreview, editingContent, version.id, onStickyTitleChange]);
 
   // Unified layout effect: extract headings (after synchronous dedupLeadingH1 is already applied),
-  // restore saved reading scroll position + chapter anchor with zero drift, and sync scrollspy.
+  // restore saved reading scroll position + chapter anchor with zero drift (even across right-rail
+  // width transitions and raw/format switches), and sync scrollspy.
   const activeIndexRef = useRef(0);
   const manualJumpUntilRef = useRef(0);
   const headingsRef = useRef<OutlineHeading[]>([]);
   const outlineLabelRef = useRef<string>(isEn ? 'Outline' : '目录');
+  const saveCurrentScrollNowRef = useRef<(() => void) | null>(null);
 
   useLayoutEffect(() => {
     const pane = viewport.current;
     if (!pane || !readingText) {
+      saveCurrentScrollNowRef.current = null;
       setCountLabel('');
       headingsRef.current = [];
       onOutlineChange?.({
@@ -288,52 +291,45 @@ export function PreviewPane(props: PreviewPaneProps) {
       return top;
     };
 
+    const isNodeLiveInPane = (node: HTMLElement | null | undefined): node is HTMLElement =>
+      Boolean(node && node.isConnected && pane.contains(node));
+
     const scrollKey = `moxu:reading:${version.id}:${rawMode ? 'raw' : 'rendered'}`;
-    let savedTop = 0;
-    let savedHeadingIndex = -1;
-    let savedHeadingOffset: number | null = null;
-    let savedWidth: number | null = null;
+    type ScrollSnapshot = {
+      top: number;
+      headingIndex: number;
+      headingOffset: number | null;
+      width: number | null;
+    };
+
+    let saved: ScrollSnapshot | null = null;
     if (!editingMeta) {
       try {
         const rawSaved = sessionStorage.getItem(scrollKey);
         if (rawSaved) {
           if (rawSaved.startsWith('{')) {
-            const parsed = JSON.parse(rawSaved) as {
-              top?: number;
-              headingIndex?: number;
-              headingOffset?: number | null;
-              width?: number | null;
-            };
-            if (typeof parsed.top === 'number' && Number.isFinite(parsed.top)) savedTop = parsed.top;
-            if (typeof parsed.headingIndex === 'number' && Number.isInteger(parsed.headingIndex)) {
-              savedHeadingIndex = parsed.headingIndex;
-            }
-            if (typeof parsed.headingOffset === 'number' && Number.isFinite(parsed.headingOffset)) {
-              savedHeadingOffset = parsed.headingOffset;
-            }
-            if (typeof parsed.width === 'number' && Number.isFinite(parsed.width)) {
-              savedWidth = parsed.width;
-            }
+            const parsed = JSON.parse(rawSaved) as Partial<ScrollSnapshot>;
+            const top = typeof parsed.top === 'number' && Number.isFinite(parsed.top) ? parsed.top : 0;
+            const headingIndex =
+              typeof parsed.headingIndex === 'number' && Number.isInteger(parsed.headingIndex)
+                ? parsed.headingIndex
+                : -1;
+            const headingOffset =
+              typeof parsed.headingOffset === 'number' && Number.isFinite(parsed.headingOffset)
+                ? parsed.headingOffset
+                : null;
+            const width =
+              typeof parsed.width === 'number' && Number.isFinite(parsed.width) ? parsed.width : null;
+            saved = { top, headingIndex, headingOffset, width };
           } else {
             const n = Number(rawSaved);
-            if (Number.isFinite(n)) savedTop = n;
+            if (Number.isFinite(n)) {
+              saved = { top: n, headingIndex: -1, headingOffset: null, width: null };
+            }
           }
         }
       } catch {
         // ignore storage parse failures
-      }
-
-      if (
-        savedWidth !== null &&
-        Math.abs(savedWidth - pane.clientWidth) > 2 &&
-        savedHeadingOffset !== null &&
-        savedHeadingIndex >= 0 &&
-        savedHeadingIndex < visibleNodes.length
-      ) {
-        const layoutTop = getLayoutTopInPane(visibleNodes[savedHeadingIndex]);
-        pane.scrollTop = Math.max(0, layoutTop - savedHeadingOffset);
-      } else {
-        pane.scrollTop = savedTop;
       }
     }
 
@@ -351,22 +347,103 @@ export function PreviewPane(props: PreviewPaneProps) {
       return current;
     };
 
-    let initialActive = computeActiveIndex();
-    const nearBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 4;
-    if (
-      !editingMeta &&
-      nearBottom &&
-      savedHeadingIndex >= initialActive &&
-      savedHeadingIndex < visibleNodes.length
-    ) {
-      initialActive = savedHeadingIndex;
-      manualJumpUntilRef.current = Date.now() + 180;
+    let lastValidSnapshot: ScrollSnapshot | null = null;
+    const captureLiveSnapshot = (): ScrollSnapshot | null => {
+      if (editingMeta || !pane.isConnected) return null;
+      if (article && !article.isConnected) return null;
+      const hasNodes = visibleNodes.length > 0;
+      const anchorIdx = hasNodes
+        ? Math.min(Math.max(0, activeIndexRef.current), visibleNodes.length - 1)
+        : -1;
+      const anchorNode = anchorIdx >= 0 ? visibleNodes[anchorIdx] : null;
+      if (hasNodes && !isNodeLiveInPane(anchorNode)) {
+        // Old rendered article nodes were already replaced (e.g. rawMode/PDF toggle) — never read detached offsetTop=0
+        return null;
+      }
+      const headingOffset =
+        anchorNode && isNodeLiveInPane(anchorNode)
+          ? Math.round(getLayoutTopInPane(anchorNode) - pane.scrollTop)
+          : null;
+      const snap: ScrollSnapshot = {
+        top: pane.scrollTop,
+        headingIndex: anchorNode ? anchorIdx : -1,
+        headingOffset,
+        width: pane.clientWidth,
+      };
+      lastValidSnapshot = snap;
+      return snap;
+    };
+
+    const persistSnapshot = (snap: ScrollSnapshot | null) => {
+      if (!snap || editingMeta) return;
+      try {
+        sessionStorage.setItem(scrollKey, JSON.stringify(snap));
+      } catch {
+        // ignore storage quota errors
+      }
+    };
+
+    saveCurrentScrollNowRef.current = () => {
+      const snap = captureLiveSnapshot() || lastValidSnapshot;
+      persistSnapshot(snap);
+    };
+
+    let pendingRestore: ScrollSnapshot | null = null;
+    let pendingRestoreDeadline = 0;
+    let lastAppliedRestoreTop: number | null = null;
+
+    const applySavedPosition = (target: ScrollSnapshot) => {
+      if (
+        target.width !== null &&
+        Math.abs(target.width - pane.clientWidth) > 2 &&
+        target.headingOffset !== null &&
+        target.headingIndex >= 0 &&
+        target.headingIndex < visibleNodes.length &&
+        isNodeLiveInPane(visibleNodes[target.headingIndex])
+      ) {
+        const layoutTop = getLayoutTopInPane(visibleNodes[target.headingIndex]);
+        pane.scrollTop = Math.max(0, layoutTop - target.headingOffset);
+      } else {
+        pane.scrollTop = target.top;
+      }
+      lastAppliedRestoreTop = pane.scrollTop;
+    };
+
+    if (!editingMeta) {
+      if (saved) {
+        applySavedPosition(saved);
+        // Keep a short re-anchor window so right-rail width transitions (210ms) settle cleanly onto the exact chapter
+        pendingRestore = saved;
+        pendingRestoreDeadline = Date.now() + 450;
+      } else {
+        pane.scrollTop = 0;
+      }
     }
-    activeIndexRef.current = initialActive;
+
+    const syncActiveHeading = (preserveBottomTarget?: ScrollSnapshot | null) => {
+      let current = computeActiveIndex();
+      const nearBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 4;
+      if (
+        preserveBottomTarget &&
+        nearBottom &&
+        preserveBottomTarget.headingIndex >= current &&
+        preserveBottomTarget.headingIndex < visibleNodes.length
+      ) {
+        current = preserveBottomTarget.headingIndex;
+        manualJumpUntilRef.current = Date.now() + 180;
+      }
+      activeIndexRef.current = current;
+      return current;
+    };
+
+    const initialActive = syncActiveHeading(!editingMeta ? saved : null);
+    if (!editingMeta) captureLiveSnapshot();
 
     const jumpTo = (targetIdx: number) => {
       const targetNode = visibleNodes[targetIdx];
       if (!targetNode) return;
+      pendingRestore = null;
+      lastAppliedRestoreTop = null;
       manualJumpUntilRef.current = Date.now() + 650;
       targetNode.scrollIntoView({
         block: 'start',
@@ -388,45 +465,71 @@ export function PreviewPane(props: PreviewPaneProps) {
       jumpTo,
     });
 
+    const cancelPendingRestore = () => {
+      pendingRestore = null;
+      lastAppliedRestoreTop = null;
+    };
+
     const onScroll = () => {
-      if (extracted.length === 0 || Date.now() < manualJumpUntilRef.current) return;
-      const current = computeActiveIndex();
-      if (current !== activeIndexRef.current) {
-        activeIndexRef.current = current;
+      if (pendingRestore && Date.now() <= pendingRestoreDeadline) {
+        if (lastAppliedRestoreTop !== null && Math.abs(pane.scrollTop - lastAppliedRestoreTop) > 4) {
+          pendingRestore = null;
+          lastAppliedRestoreTop = null;
+        }
+      }
+      if (extracted.length > 0 && Date.now() >= manualJumpUntilRef.current) {
+        const current = computeActiveIndex();
+        if (current !== activeIndexRef.current) {
+          activeIndexRef.current = current;
+          onOutlineChange?.({
+            headings: extracted,
+            label: outlineLabel,
+            activeIndex: current,
+            jumpTo,
+          });
+        }
+      }
+      captureLiveSnapshot();
+    };
+
+    let lastObservedWidth = pane.clientWidth;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        const nextWidth = pane.clientWidth;
+        if (Math.abs(nextWidth - lastObservedWidth) <= 0.5) return;
+        lastObservedWidth = nextWidth;
+        if (!pendingRestore || Date.now() > pendingRestoreDeadline) {
+          pendingRestore = null;
+          lastAppliedRestoreTop = null;
+          return;
+        }
+        applySavedPosition(pendingRestore);
+        const updatedActive = syncActiveHeading(pendingRestore);
         onOutlineChange?.({
           headings: extracted,
           label: outlineLabel,
-          activeIndex: current,
+          activeIndex: updatedActive,
           jumpTo,
         });
-      }
-    };
+        captureLiveSnapshot();
+      });
+      ro.observe(pane);
+    }
+
     pane.addEventListener('scroll', onScroll, { passive: true });
+    pane.addEventListener('wheel', cancelPendingRestore, { passive: true });
+    pane.addEventListener('pointerdown', cancelPendingRestore, { passive: true });
+    pane.addEventListener('touchstart', cancelPendingRestore, { passive: true });
     return () => {
+      ro?.disconnect();
       pane.removeEventListener('scroll', onScroll);
-      if (!editingMeta) {
-        try {
-          const anchorIdx =
-            visibleNodes.length > 0
-              ? Math.min(Math.max(0, activeIndexRef.current), visibleNodes.length - 1)
-              : -1;
-          const anchorNode = anchorIdx >= 0 ? visibleNodes[anchorIdx] : null;
-          const headingOffset = anchorNode
-            ? Math.round(getLayoutTopInPane(anchorNode) - pane.scrollTop)
-            : null;
-          sessionStorage.setItem(
-            scrollKey,
-            JSON.stringify({
-              top: pane.scrollTop,
-              headingIndex: anchorIdx,
-              headingOffset,
-              width: pane.clientWidth,
-            })
-          );
-        } catch {
-          // ignore storage quota errors
-        }
-      }
+      pane.removeEventListener('wheel', cancelPendingRestore);
+      pane.removeEventListener('pointerdown', cancelPendingRestore);
+      pane.removeEventListener('touchstart', cancelPendingRestore);
+      const finalSnap = captureLiveSnapshot() || lastValidSnapshot;
+      persistSnapshot(finalSnap);
+      saveCurrentScrollNowRef.current = null;
     };
   }, [version.id, readingText, rawMode, renderedHtml, dedupLeadingH1, editingMeta, extLower, isEn, version.content_text, onOutlineChange]);
 
@@ -445,6 +548,8 @@ export function PreviewPane(props: PreviewPaneProps) {
   };
 
   const startInlineEdit = () => {
+    saveCurrentScrollNowRef.current?.();
+    setEditingTitle(false);
     setDraftText(version.content_text || '');
     setDraftModel('本地/手动');
     setDraftNote(`基于 ${version.version_label} 手动修订`);
@@ -515,6 +620,8 @@ export function PreviewPane(props: PreviewPaneProps) {
             onKeyDown={(e) => {
               if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
               if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
                 skipCommitOnBlurRef.current = true;
                 setTitleDraft(docTitle);
                 setEditingTitle(false);
@@ -641,11 +748,22 @@ export function PreviewPane(props: PreviewPaneProps) {
     <div className="preview-stage">
       <PreviewToolbar
         {...props}
+        onChangePreviewFormat={
+          props.onChangePreviewFormat
+            ? (fmt) => {
+                saveCurrentScrollNowRef.current?.();
+                props.onChangePreviewFormat?.(fmt);
+              }
+            : undefined
+        }
         renderedHtml={renderedHtml}
         rawMode={rawMode}
         editing={editingContent || editingMeta}
         onRenameDoc={onRenameDocTitle ? startRenameTitle : undefined}
-        onToggleRaw={() => setRawMode(!rawMode)}
+        onToggleRaw={() => {
+          saveCurrentScrollNowRef.current?.();
+          setRawMode(!rawMode);
+        }}
         onEditText={() => editAtTop(startInlineEdit)}
         onEditMeta={() => editAtTop(startEditMeta)}
         onTrack={() => setLiveTracking(true)}

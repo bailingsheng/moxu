@@ -448,7 +448,7 @@ export function PreviewToolbar({
                     {isEn ? 'Add New Version' : '添加新版本'}
                   </button>
                   {onRenameDoc && (
-                    <button className="popover-item" onClick={() => run(onRenameDoc)}>
+                    <button className="popover-item" disabled={editing} onClick={() => run(onRenameDoc)}>
                       <PencilLine size={14} />
                       {isEn ? 'Rename Document' : '重命名文档'}
                     </button>
