@@ -2,6 +2,7 @@ import type { WorkIndex, Task, WorkRequest } from './workflow.js';
 export type DocStatus = 'iterating' | 'final';
 export type AppLocale = 'zh-CN' | 'en';
 export type AppStylePreset = 'swiss' | 'craft';
+export type AppThemePreference = 'light' | 'dark' | 'system';
 
 export interface DocumentSummary {
   id: string;
@@ -165,6 +166,7 @@ export interface AppSettings {
   quickCaptureShortcut: string;
   locale: AppLocale;
   stylePreset: AppStylePreset;
+  themePreference?: AppThemePreference;
   showProjects?: boolean;
   showWorkflow?: boolean;
   sendNameTemplates?: SendNameTemplate[];

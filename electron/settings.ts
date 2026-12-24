@@ -12,6 +12,7 @@ const DEFAULT_SETTINGS: Omit<AppSettings, 'dataDir'> = {
   quickCaptureShortcut: 'CommandOrControl+Alt+S',
   locale: 'zh-CN',
   stylePreset: 'swiss',
+  themePreference: 'light',
   showProjects: true,
   showWorkflow: true,
   sendNameTemplates: DEFAULT_SEND_NAME_TEMPLATES.map((t) => ({ ...t })),
@@ -48,6 +49,10 @@ export class SettingsStore {
               : DEFAULT_SETTINGS.quickCaptureShortcut,
           locale: parsed.locale === 'en' ? 'en' : 'zh-CN',
           stylePreset: parsed.stylePreset === 'craft' ? 'craft' : 'swiss',
+          themePreference:
+            parsed.themePreference === 'dark' || parsed.themePreference === 'system'
+              ? parsed.themePreference
+              : 'light',
           showProjects: typeof parsed.showProjects === 'boolean' ? parsed.showProjects : true,
           showWorkflow: typeof parsed.showWorkflow === 'boolean' ? parsed.showWorkflow : true,
           sendNameTemplates:
@@ -95,6 +100,12 @@ export class SettingsStore {
           : patch.stylePreset === 'swiss'
             ? 'swiss'
             : this.cache.stylePreset,
+      themePreference:
+        patch.themePreference === 'light' ||
+        patch.themePreference === 'dark' ||
+        patch.themePreference === 'system'
+          ? patch.themePreference
+          : (this.cache.themePreference ?? 'light'),
       showProjects:
         patch.showProjects !== undefined ? Boolean(patch.showProjects) : (this.cache.showProjects ?? true),
       showWorkflow:

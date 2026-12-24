@@ -9,6 +9,7 @@ import {
 import type {
   AppLocale,
   AppStylePreset,
+  AppThemePreference,
   DocumentDetail,
   DocumentSummary,
   Facets,
@@ -33,15 +34,24 @@ import { DiffViewer } from './components/DiffViewer';
 import { GraphView } from './components/GraphView';
 import { CaptureModal, type CaptureContext } from './components/CaptureModal';
 import { BatchImportModal } from './components/BatchImportModal';
-import { WatcherModal } from './components/WatcherModal';
 import { SearchModal } from './components/SearchModal';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsCategory } from './components/SettingsModal';
+import { TrashModal } from './components/TrashModal';
 import { LoginScreen } from './components/LoginScreen';
 
 export function App() {
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    return (localStorage.getItem('folio_theme') as 'light' | 'dark') || 'light';
+  const [themePreference, setThemePreference] = useState<AppThemePreference>(() => {
+    const saved = localStorage.getItem('folio_theme');
+    if (saved === 'dark' || saved === 'system') return saved;
+    return 'light';
   });
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : false
+  );
+  const resolvedTheme: 'light' | 'dark' =
+    themePreference === 'system' ? (systemDark ? 'dark' : 'light') : themePreference;
   const [locale, setLocale] = useState<AppLocale>(() => {
     return (localStorage.getItem('folio_locale') as AppLocale) || 'zh-CN';
   });
@@ -93,8 +103,9 @@ export function App() {
   const [batchTarget, setBatchTarget] = useState<string>();
   const [batchFiles, setBatchFiles] = useState<File[]>([]);
   const [batchOpen, setBatchOpen] = useState(false);
-  const [watcherOpen, setWatcherOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsCategory>('appearance');
   const [searchOpen, setSearchOpen] = useState(false);
   const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -170,12 +181,21 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    setSystemDark(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', resolvedTheme);
     document.documentElement.setAttribute('data-style', stylePreset);
-    localStorage.setItem('folio_theme', theme);
+    localStorage.setItem('folio_theme', themePreference);
     localStorage.setItem('moxu_style', stylePreset);
-    api.setThemeColor(theme, stylePreset);
-  }, [theme, stylePreset]);
+    api.setThemeColor(resolvedTheme, stylePreset);
+  }, [resolvedTheme, themePreference, stylePreset]);
 
   useEffect(() => {
     localStorage.setItem('folio_locale', locale);
@@ -195,6 +215,7 @@ export function App() {
     api.getSettings().then((s) => {
       if (s?.locale) setLocale(s.locale);
       if (s?.stylePreset) setStylePreset(s.stylePreset);
+      if (s?.themePreference) setThemePreference(s.themePreference);
       if (typeof s?.showProjects === 'boolean') setShowProjects(s.showProjects);
       if (typeof s?.showWorkflow === 'boolean') setShowWorkflow(s.showWorkflow);
       if (s?.sendNameTemplates) {
@@ -600,6 +621,7 @@ export function App() {
       const docId = selectedDocIdRef.current;
       if (!docId || (data.documentId && data.documentId !== docId)) return;
       if (data.type === 'document_deleted') {
+        setDocuments((prev) => prev.filter((d) => d.id !== docId));
         setActiveDoc(null);
         setSelectedDocId(null);
         setSelectedVersionId(null);
@@ -801,13 +823,15 @@ export function App() {
     ) {
       return;
     }
-    await api.deleteDocument(activeDoc.id);
+    const deletedId = activeDoc.id;
+    await api.deleteDocument(deletedId);
+    setDocuments((prev) => prev.filter((d) => d.id !== deletedId));
     setActiveDoc(null);
     setSelectedDocId(null);
     setSelectedVersionId(null);
     setDiffMode(false);
     await refreshAll();
-    showToast('已移入回收站，可在「偏好设置 → 回收站」恢复');
+    showToast('已移入回收站，可在左下角「回收站」恢复');
   };
 
   const handleDeleteSelectedVersion = async () => {
@@ -820,6 +844,8 @@ export function App() {
 
     const res = await api.deleteVersion(activeVersion.id);
     if (res.documentDeleted) {
+      const deletedId = activeDoc.id;
+      setDocuments((prev) => prev.filter((d) => d.id !== deletedId));
       setActiveDoc(null);
       setSelectedDocId(null);
       setSelectedVersionId(null);
@@ -832,8 +858,8 @@ export function App() {
     }
     showToast(
       isLast
-        ? '文档已移入回收站，可在「偏好设置 → 回收站」恢复'
-        : '版本已移入回收站，可在「偏好设置 → 回收站」恢复'
+        ? '文档已移入回收站，可在左下角「回收站」恢复'
+        : '版本已移入回收站，可在左下角「回收站」恢复'
     );
   };
 
@@ -864,8 +890,8 @@ export function App() {
   if (!authState.authenticated) {
     return (
       <LoginScreen
-        theme={theme}
-        onToggleTheme={() => setTheme((cur) => (cur === 'light' ? 'dark' : 'light'))}
+        theme={resolvedTheme}
+        onToggleTheme={() => setThemePreference(resolvedTheme === 'light' ? 'dark' : 'light')}
         onAuthenticated={() => {
           setAuthState({ checked: true, enabled: true, authenticated: true });
         }}
@@ -894,16 +920,28 @@ export function App() {
         filterCategory={filterCategory}
         onFilterCategory={value => { if (project || working) navigate('all'); setFilterCategory(value); }}
         activeWatchersCount={activeWatchersCount}
-        theme={theme}
-        onToggleTheme={() => setTheme((cur) => (cur === 'light' ? 'dark' : 'light'))}
+        trashCount={facets?.stats.trash_count ?? 0}
+        theme={resolvedTheme}
+        onToggleTheme={() => {
+          const next: AppThemePreference = resolvedTheme === 'light' ? 'dark' : 'light';
+          setThemePreference(next);
+          if (isElectron) void api.updateSettings({ themePreference: next });
+        }}
         onOpenCapture={openCapture}
         onOpenNewTask={() => {
           const targetView: CollabView = isCollabView(view) && view !== 'templates' ? view : 'workflows';
           setWorkSeed({ preferFlow: targetView === 'workflows' || targetView === 'active' });
           navigate(targetView, 'new');
         }}
-        onOpenWatchers={() => setWatcherOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenTrash={() => setTrashOpen(true)}
+        onOpenWatchers={() => {
+          setSettingsInitialTab('watch');
+          setSettingsOpen(true);
+        }}
+        onOpenSettings={() => {
+          setSettingsInitialTab('appearance');
+          setSettingsOpen(true);
+        }}
       />
 
       {working ? <React.Suspense fallback={<div className="empty-state">{locale === 'en' ? 'Loading tasks…' : '正在加载任务…'}</div>}>
@@ -1369,21 +1407,41 @@ export function App() {
         }}
       />
 
-      <WatcherModal
-        open={watcherOpen}
-        watchers={watchers}
-        onClose={() => setWatcherOpen(false)}
-        onRefresh={async () => {
-          await refreshAll();
+      <TrashModal
+        open={trashOpen}
+        locale={locale}
+        onTrashChanged={async (restored) => {
+          await Promise.all([refreshAll(), refreshLibrary()]);
+          if (restored?.docId && !project) {
+            if (collection && !spaces.members.has(restored.docId)) return;
+            await loadDocument(restored.docId, spaces.members.get(restored.docId)?.fixed_version_id || restored.versionId);
+          }
         }}
+        onClose={() => setTrashOpen(false)}
         onToast={showToast}
       />
 
       <SettingsModal
         open={settingsOpen}
+        initialTab={settingsInitialTab}
         locale={locale}
+        themePreference={themePreference}
         stylePreset={stylePreset}
         sendTemplates={sendTemplates}
+        previewDocSample={
+          activeDoc && activeVersion
+            ? {
+                title: activeDoc.title,
+                versionLabel: activeVersion.version_label,
+                aiModel: activeVersion.ai_model,
+                fileExt: activeVersion.file_ext || '.md',
+              }
+            : undefined
+        }
+        watchers={watchers}
+        onRefreshWatchers={async () => {
+          await refreshAll();
+        }}
         onUpdateSendTemplates={handleUpdateSendTemplates}
         authEnabled={!isElectron && authState.enabled}
         onLogout={async () => {
@@ -1399,18 +1457,12 @@ export function App() {
           setAuthState({ checked: true, enabled: true, authenticated: false });
         }}
         onLocaleChange={setLocale}
+        onThemePreferenceChange={setThemePreference}
         onStylePresetChange={setStylePreset}
         showProjects={showProjects}
         showWorkflow={showWorkflow}
         onToggleShowProjects={setShowProjects}
         onToggleShowWorkflow={setShowWorkflow}
-        onTrashChanged={async (restored) => {
-          await Promise.all([refreshAll(),refreshLibrary()]);
-          if (restored?.docId && !project) {
-            if (collection && !spaces.members.has(restored.docId)) return;
-            await loadDocument(restored.docId, spaces.members.get(restored.docId)?.fixed_version_id || restored.versionId);
-          }
-        }}
         onBackupRestored={async () => {
           setActiveDoc(null);
           setSelectedDocId(null);
