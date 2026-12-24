@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Check,
   ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   Download,
@@ -42,7 +43,6 @@ export interface DocumentMenuActions {
   showWorkflow: boolean;
   hasActiveWorkflow: boolean;
   hasCollectionMembership: boolean;
-  onRenameDoc: () => void;
   onAddNewVersion: () => void;
   onTogglePin: () => void;
   onAssignCollections: () => void;
@@ -83,6 +83,7 @@ type ToolbarProps = Pick<
   renderedHtml: string;
   rawMode: boolean;
   editing: boolean;
+  onRenameDoc?: () => void;
   onToggleRaw: () => void;
   onEditText: () => void;
   onEditMeta: () => void;
@@ -117,6 +118,7 @@ export function PreviewToolbar({
   renderedHtml,
   rawMode,
   editing,
+  onRenameDoc,
   onToggleRaw,
   onEditText,
   onEditMeta,
@@ -159,6 +161,7 @@ export function PreviewToolbar({
             : '打开';
   const canEdit = !isImageExt(ext) && !nativePdf && !isDocxExt(ext) && !version.is_binary;
   const [menu, setMenu] = useState<Menu | null>(null);
+  const [organizeOpen, setOrganizeOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [generating, setGenerating] = useState(false);
   const tools = useRef<HTMLDivElement>(null);
@@ -174,8 +177,12 @@ export function PreviewToolbar({
   }, []);
   useEffect(() => {
     setMenu(null);
+    setOrganizeOpen(false);
     setCopied(false);
   }, [attached]);
+  useEffect(() => {
+    if (menu !== 'more') setOrganizeOpen(false);
+  }, [menu]);
   useEffect(() => {
     if (!menu) return;
     const outside = (e: Event) => {
@@ -440,52 +447,68 @@ export function PreviewToolbar({
                     <Plus size={14} />
                     {isEn ? 'Add New Version' : '添加新版本'}
                   </button>
-                  <button className="popover-item" onClick={() => run(docActions.onRenameDoc)}>
-                    <PencilLine size={14} />
-                    {isEn ? 'Rename Document' : '重命名文档'}
-                  </button>
-                  {docActions.canCompare && (
-                    <button className="popover-item" onClick={() => run(docActions.onCompare)}>
-                      <ArrowLeftRight size={14} />
-                      {isEn ? 'Compare Versions' : '版本对比'}
-                    </button>
-                  )}
-                  <button className="popover-item" onClick={() => run(docActions.onToggleGraph)}>
-                    <GitFork size={14} />
-                    {isEn ? 'Evolution Graph' : '演进脉络图'}
-                  </button>
-                  {docActions.showWorkflow && (
-                    <button className="popover-item" onClick={() => run(docActions.onOpenWorkflow)}>
-                      <GitFork size={14} />
-                      {docActions.hasActiveWorkflow
-                        ? isEn
-                          ? 'View Workflow'
-                          : '查看工作流'
-                        : isEn
-                          ? 'Start Workflow from Version'
-                          : '从此版创建工作流'}
-                    </button>
-                  )}
-                  {docActions.showProjects && (
-                    <button className="popover-item" onClick={() => run(docActions.onAssignCollections)}>
-                      <Layers size={14} />
-                      {isEn ? 'Add to Collection' : '添加到资料集'}
-                    </button>
-                  )}
-                  {docActions.hasCollectionMembership && (
-                    <button className="popover-item" onClick={() => run(docActions.onFixCollectionVersion)}>
-                      <Pin size={14} />
-                      {isEn ? 'Collection Pinned Version' : '资料集使用的版本'}
+                  {onRenameDoc && (
+                    <button className="popover-item" onClick={() => run(onRenameDoc)}>
+                      <PencilLine size={14} />
+                      {isEn ? 'Rename Document' : '重命名文档'}
                     </button>
                   )}
                   <button className="popover-item" onClick={() => run(docActions.onTogglePin)}>
                     <Pin size={14} />
                     {docActions.pinned ? (isEn ? 'Unpin Document' : '取消置顶') : isEn ? 'Pin Document' : '置顶此文档'}
                   </button>
-                  <button className="popover-item" onClick={() => run(docActions.onEditCategory)}>
-                    <Tag size={14} />
-                    {isEn ? `Tag: ${docActions.category}` : `标签：${docActions.category}`}
+                  <button
+                    type="button"
+                    className={`popover-item popover-group-toggle ${organizeOpen ? 'open' : ''}`}
+                    aria-expanded={organizeOpen}
+                    onClick={() => setOrganizeOpen((v) => !v)}
+                  >
+                    <Layers size={14} />
+                    <span style={{ flex: 1 }}>{isEn ? 'Organize & Collab' : '整理与协作'}</span>
+                    <ChevronRight size={13} className="popover-group-chevron" />
                   </button>
+                  {organizeOpen && (
+                    <div className="popover-submenu-body">
+                      {docActions.showProjects && (
+                        <button className="popover-item" onClick={() => run(docActions.onAssignCollections)}>
+                          <Layers size={13} />
+                          {isEn ? 'Add to Collection' : '添加到资料集'}
+                        </button>
+                      )}
+                      {docActions.hasCollectionMembership && (
+                        <button className="popover-item" onClick={() => run(docActions.onFixCollectionVersion)}>
+                          <Pin size={13} />
+                          {isEn ? 'Collection Pinned Version' : '资料集使用的版本'}
+                        </button>
+                      )}
+                      <button className="popover-item" onClick={() => run(docActions.onEditCategory)}>
+                        <Tag size={13} />
+                        {isEn ? `Tag: ${docActions.category}` : `标签：${docActions.category}`}
+                      </button>
+                      {docActions.showWorkflow && (
+                        <button className="popover-item" onClick={() => run(docActions.onOpenWorkflow)}>
+                          <GitFork size={13} />
+                          {docActions.hasActiveWorkflow
+                            ? isEn
+                              ? 'View Workflow'
+                              : '查看工作流'
+                            : isEn
+                              ? 'Start Workflow from Version'
+                              : '从此版创建工作流'}
+                        </button>
+                      )}
+                      {docActions.canCompare && (
+                        <button className="popover-item" onClick={() => run(docActions.onCompare)}>
+                          <ArrowLeftRight size={13} />
+                          {isEn ? 'Compare Versions' : '版本对比'}
+                        </button>
+                      )}
+                      <button className="popover-item" onClick={() => run(docActions.onToggleGraph)}>
+                        <GitFork size={13} />
+                        {isEn ? 'Evolution Graph' : '演进脉络图'}
+                      </button>
+                    </div>
+                  )}
                   <button className="popover-item danger" onClick={() => run(docActions.onDeleteDoc)}>
                     <Trash2 size={14} />
                     {isEn ? 'Delete Entire Document' : '删除整篇文档'}

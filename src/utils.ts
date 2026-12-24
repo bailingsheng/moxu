@@ -123,13 +123,12 @@ export function formatVersionTime(iso: string | null | undefined, locale: 'zh-CN
 }
 
 /**
- * Normalizes two titles to check whether an article's leading <h1> duplicates the document title.
+ * Checks whether an article's leading <h1> duplicates the document title.
+ * Only trims and collapses whitespace (case-insensitively) so semantic punctuation
+ * such as decimal points ("1.2" vs "12") or minus signs ("-5" vs "5") are preserved.
  */
 export function isDuplicateHeadingTitle(docTitle: string, headingText: string): boolean {
-  const norm = (s: string) =>
-    s
-      .replace(/[《》「」【】()（）\[\]·•\-—_:：,，.。!！?？\s]+/g, '')
-      .toLowerCase();
+  const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
   const a = norm(docTitle || '');
   const b = norm(headingText || '');
   return Boolean(a && b && a === b);

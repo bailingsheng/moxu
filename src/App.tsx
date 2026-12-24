@@ -680,7 +680,6 @@ export function App() {
     jumpTo: () => {},
   });
   const [stickyTitleVisible, setStickyTitleVisible] = useState(false);
-  const [renameSignal, setRenameSignal] = useState(0);
 
   const activeDocId = activeDoc?.id ?? null;
   const activeVersionCount = activeDoc?.versions.length ?? 0;
@@ -693,11 +692,13 @@ export function App() {
 
   useEffect(() => {
     setRailOverride(null);
-    if (!activeDocId) setFocusMode(false);
+    if (!activeDocId) {
+      setFocusMode(false);
+      setStickyTitleVisible(false);
+    }
   }, [activeDocId, narrow]);
 
   useEffect(() => {
-    setStickyTitleVisible(false);
     setRailTab(activeVersionCount > 1 ? 'versions' : 'outline');
   }, [activeDocId, activeVersionCount]);
 
@@ -1104,7 +1105,6 @@ export function App() {
                           await refreshAll();
                           showToast('已更新文档标题');
                         }}
-                        renameSignal={renameSignal}
                         parentVersion={parentVersion}
                         isCurrentVersion={activeDoc.current_version_id === activeVersion.id || !activeDoc.current_version_id}
                         isCollectionFixed={Boolean(fixedMember?.fixed_version_id === activeVersion.id)}
@@ -1130,7 +1130,6 @@ export function App() {
                           showWorkflow,
                           hasActiveWorkflow: work.tasks.some((wk) => wk.docId === activeDoc.id && !wk.finished),
                           hasCollectionMembership: Boolean(collection && spaces.members.has(activeDoc.id)),
-                          onRenameDoc: () => setRenameSignal((n) => n + 1),
                           onAddNewVersion: () => {
                             setCaptureContext({ targetDocId: activeDoc.id, parentVersion: null, initialFile: null });
                             setCaptureOpen(true);
@@ -1233,6 +1232,9 @@ export function App() {
                           versionLocked={Boolean(activeDoc.version_locked)}
                           diffMode={diffMode}
                           onCollapse={() => setRailOverride(false)}
+                          onAfterOutlineJump={() => {
+                            if (narrow || focused) setRailOverride(false);
+                          }}
                           onCompare={openDiffForVersion}
                           onOpenGraph={() => {
                             setDiffMode(false);

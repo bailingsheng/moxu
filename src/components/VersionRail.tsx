@@ -36,6 +36,7 @@ interface VersionRailProps {
   versionLocked: boolean;
   diffMode?: boolean;
   onCollapse: () => void;
+  onAfterOutlineJump?: () => void;
   onCompare: (version?: VersionItem) => void;
   onOpenGraph: () => void;
   selectedVersionId: string | null;
@@ -65,6 +66,7 @@ export const VersionRail: React.FC<VersionRailProps> = ({
   versionLocked,
   diffMode = false,
   onCollapse,
+  onAfterOutlineJump,
   onCompare,
   onOpenGraph,
   selectedVersionId,
@@ -219,7 +221,10 @@ export const VersionRail: React.FC<VersionRailProps> = ({
                     outline.activeIndex === h.index ? 'active' : ''
                   }`}
                   title={h.label}
-                  onClick={() => outline.jumpTo(h.index)}
+                  onClick={() => {
+                    outline.jumpTo(h.index);
+                    onAfterOutlineJump?.();
+                  }}
                 >
                   {h.label}
                 </button>

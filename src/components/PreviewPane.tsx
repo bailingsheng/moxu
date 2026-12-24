@@ -42,7 +42,6 @@ export interface PreviewPaneProps {
   docStatus: DocStatus;
   onChangeDocStatus?: (status: DocStatus) => Promise<void>;
   onRenameDocTitle?: (nextTitle: string) => Promise<void>;
-  renameSignal?: number;
   parentVersion: VersionItem | null;
   isCurrentVersion?: boolean;
   isCollectionFixed?: boolean;
@@ -78,7 +77,6 @@ export function PreviewPane(props: PreviewPaneProps) {
     docStatus,
     onChangeDocStatus,
     onRenameDocTitle,
-    renameSignal = 0,
     isCurrentVersion = true,
     onJumpToCurrentVersion,
     previewFormat,
@@ -103,6 +101,7 @@ export function PreviewPane(props: PreviewPaneProps) {
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(docTitle);
+  const skipCommitOnBlurRef = useRef(false);
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const statusWrapRef = useRef<HTMLDivElement>(null);
 
@@ -114,7 +113,6 @@ export function PreviewPane(props: PreviewPaneProps) {
   const [liveTracking, setLiveTracking] = useState(false);
   const [contextExpanded, setContextExpanded] = useState(false);
 
-  const [dedupLeadingH1, setDedupLeadingH1] = useState(false);
   const [countLabel, setCountLabel] = useState('');
 
   const extLower = (version.file_ext || '').toLowerCase();
@@ -125,7 +123,8 @@ export function PreviewPane(props: PreviewPaneProps) {
   const hasAttachedPdf = Boolean(version.pdf_blob_hash) && !isPdf;
   const viewingAttachedPdf = hasAttachedPdf && previewFormat === 'pdf';
   const readingPdf = viewingAttachedPdf || isPdf;
-  const readingText = !readingPdf && !isImg && !editingContent && Boolean(version.content_text || version.rendered_html);
+  const isMediaPreview = readingPdf || isImg;
+  const readingText = !isMediaPreview && !editingContent && Boolean(version.content_text || version.rendered_html);
 
   const renderedHtml = useMemo(() => {
     if (hasRichHtml && version.rendered_html) {
@@ -137,21 +136,34 @@ export function PreviewPane(props: PreviewPaneProps) {
     return '';
   }, [hasRichHtml, isMd, version.rendered_html, version.content_text]);
 
+  // Synchronously determine leading-H1 deduplication before first paint so scroll restoration
+  // never observes an intermediate layout with a subsequently hidden <h1>.
+  const dedupLeadingH1 = useMemo(() => {
+    if (isMediaPreview || editingContent || rawMode || !renderedHtml || extLower === '.xlsx' || extLower === '.pptx') {
+      return false;
+    }
+    if (typeof document === 'undefined') return false;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = renderedHtml.trim();
+    const firstEl = tpl.content.firstElementChild;
+    return Boolean(firstEl && firstEl.tagName === 'H1' && isDuplicateHeadingTitle(docTitle, firstEl.textContent || ''));
+  }, [isMediaPreview, editingContent, rawMode, renderedHtml, extLower, docTitle]);
+
   useEffect(() => {
     setTitleDraft(docTitle);
   }, [docTitle]);
 
-  useEffect(() => {
-    if (renameSignal > 0 && !readingPdf && !isImg) {
-      setTitleDraft(docTitle);
-      setEditingTitle(true);
-      requestAnimationFrame(() => {
-        viewport.current?.scrollTo({ top: 0 });
-        titleInputRef.current?.focus();
-        titleInputRef.current?.select();
-      });
-    }
-  }, [renameSignal, readingPdf, isImg, docTitle]);
+  const startRenameTitle = () => {
+    if (!onRenameDocTitle) return;
+    skipCommitOnBlurRef.current = false;
+    setTitleDraft(docTitle);
+    setEditingTitle(true);
+    requestAnimationFrame(() => {
+      if (!isMediaPreview) viewport.current?.scrollTo({ top: 0 });
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+    });
+  };
 
   useEffect(() => {
     if (!statusMenuOpen) return;
@@ -169,10 +181,15 @@ export function PreviewPane(props: PreviewPaneProps) {
     };
   }, [statusMenuOpen]);
 
-  // Observe inline document heading so top window bar fades in sticky doc title once heading scrolls out of view
+  // Observe inline document heading so top window bar fades in sticky doc title once heading scrolls out of view.
+  // Non-text media files render a persistent compact .doc-media-header below the toolbar, so top bar stays quiet.
   useEffect(() => {
-    if (readingPdf || isImg || editingContent) {
+    if (editingContent) {
       onStickyTitleChange?.(true);
+      return;
+    }
+    if (isMediaPreview) {
+      onStickyTitleChange?.(false);
       return;
     }
     const root = viewport.current;
@@ -181,6 +198,7 @@ export function PreviewPane(props: PreviewPaneProps) {
       onStickyTitleChange?.(false);
       return;
     }
+    onStickyTitleChange?.(false);
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
@@ -191,20 +209,10 @@ export function PreviewPane(props: PreviewPaneProps) {
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [readingPdf, isImg, editingContent, version.id, onStickyTitleChange]);
+  }, [isMediaPreview, editingContent, version.id, onStickyTitleChange]);
 
-  // Restore reading scroll position
-  useLayoutEffect(() => {
-    const pane = viewport.current;
-    if (!pane || !readingText || editingMeta) return;
-    const key = `moxu:reading:${version.id}:${rawMode ? 'raw' : 'rendered'}`;
-    pane.scrollTop = Number(sessionStorage.getItem(key)) || 0;
-    return () => {
-      sessionStorage.setItem(key, String(pane.scrollTop));
-    };
-  }, [version.id, readingText, rawMode, editingMeta]);
-
-  // Extract headings, dedup leading H1 (render-only), compute word/sheet/slide count, and report outline to shared right rail
+  // Unified layout effect: extract headings (after synchronous dedupLeadingH1 is already applied),
+  // restore saved reading scroll position + chapter anchor with zero drift, and sync scrollspy.
   const activeIndexRef = useRef(0);
   const manualJumpUntilRef = useRef(0);
   const headingsRef = useRef<OutlineHeading[]>([]);
@@ -213,7 +221,6 @@ export function PreviewPane(props: PreviewPaneProps) {
   useLayoutEffect(() => {
     const pane = viewport.current;
     if (!pane || !readingText) {
-      setDedupLeadingH1(false);
       setCountLabel('');
       headingsRef.current = [];
       onOutlineChange?.({
@@ -241,20 +248,10 @@ export function PreviewPane(props: PreviewPaneProps) {
           : '目录';
     outlineLabelRef.current = outlineLabel;
 
-    // Render-only deduplication when the very first element in rendered prose is an <h1> matching docTitle
-    let shouldDedup = false;
-    if (article && !rawMode && !sheets && !slides) {
-      const firstEl = article.firstElementChild;
-      if (firstEl && firstEl.tagName === 'H1' && isDuplicateHeadingTitle(docTitle, firstEl.textContent || '')) {
-        shouldDedup = true;
-      }
-    }
-    setDedupLeadingH1(shouldDedup);
-
     const selector = sheets ? '.moxu-sheet-title' : slides ? '.moxu-slide-card' : 'h1,h2,h3';
     const allNodes = Array.from(article?.querySelectorAll<HTMLElement>(selector) ?? []);
     const visibleNodes = allNodes.filter((node) => {
-      if (shouldDedup && node === article?.firstElementChild && node.tagName === 'H1') return false;
+      if (dedupLeadingH1 && node === article?.firstElementChild && node.tagName === 'H1') return false;
       return true;
     });
 
@@ -269,7 +266,6 @@ export function PreviewPane(props: PreviewPaneProps) {
       .filter((h) => h.label);
 
     headingsRef.current = extracted;
-    activeIndexRef.current = 0;
 
     if (sheets) {
       setCountLabel(isEn ? `${extracted.length} sheets` : `${extracted.length} 张工作表`);
@@ -280,6 +276,93 @@ export function PreviewPane(props: PreviewPaneProps) {
       const chars = Array.from(visible.replace(/\s/g, '')).length;
       setCountLabel(isEn ? `${chars.toLocaleString('en-US')} chars` : `${chars.toLocaleString('zh-CN')} 字`);
     }
+
+    // Pure layout top inside `pane` (immune to CSS transform animations such as `reader-enter`).
+    const getLayoutTopInPane = (el: HTMLElement): number => {
+      let top = 0;
+      let cur: HTMLElement | null = el;
+      while (cur && cur !== pane) {
+        top += cur.offsetTop;
+        cur = cur.offsetParent as HTMLElement | null;
+      }
+      return top;
+    };
+
+    const scrollKey = `moxu:reading:${version.id}:${rawMode ? 'raw' : 'rendered'}`;
+    let savedTop = 0;
+    let savedHeadingIndex = -1;
+    let savedHeadingOffset: number | null = null;
+    let savedWidth: number | null = null;
+    if (!editingMeta) {
+      try {
+        const rawSaved = sessionStorage.getItem(scrollKey);
+        if (rawSaved) {
+          if (rawSaved.startsWith('{')) {
+            const parsed = JSON.parse(rawSaved) as {
+              top?: number;
+              headingIndex?: number;
+              headingOffset?: number | null;
+              width?: number | null;
+            };
+            if (typeof parsed.top === 'number' && Number.isFinite(parsed.top)) savedTop = parsed.top;
+            if (typeof parsed.headingIndex === 'number' && Number.isInteger(parsed.headingIndex)) {
+              savedHeadingIndex = parsed.headingIndex;
+            }
+            if (typeof parsed.headingOffset === 'number' && Number.isFinite(parsed.headingOffset)) {
+              savedHeadingOffset = parsed.headingOffset;
+            }
+            if (typeof parsed.width === 'number' && Number.isFinite(parsed.width)) {
+              savedWidth = parsed.width;
+            }
+          } else {
+            const n = Number(rawSaved);
+            if (Number.isFinite(n)) savedTop = n;
+          }
+        }
+      } catch {
+        // ignore storage parse failures
+      }
+
+      if (
+        savedWidth !== null &&
+        Math.abs(savedWidth - pane.clientWidth) > 2 &&
+        savedHeadingOffset !== null &&
+        savedHeadingIndex >= 0 &&
+        savedHeadingIndex < visibleNodes.length
+      ) {
+        const layoutTop = getLayoutTopInPane(visibleNodes[savedHeadingIndex]);
+        pane.scrollTop = Math.max(0, layoutTop - savedHeadingOffset);
+      } else {
+        pane.scrollTop = savedTop;
+      }
+    }
+
+    const computeActiveIndex = () => {
+      if (visibleNodes.length === 0) return 0;
+      const threshold = pane.scrollTop + 48;
+      let current = 0;
+      for (let i = 0; i < visibleNodes.length; i++) {
+        if (getLayoutTopInPane(visibleNodes[i]) <= threshold) {
+          current = i;
+        } else {
+          break;
+        }
+      }
+      return current;
+    };
+
+    let initialActive = computeActiveIndex();
+    const nearBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 4;
+    if (
+      !editingMeta &&
+      nearBottom &&
+      savedHeadingIndex >= initialActive &&
+      savedHeadingIndex < visibleNodes.length
+    ) {
+      initialActive = savedHeadingIndex;
+      manualJumpUntilRef.current = Date.now() + 180;
+    }
+    activeIndexRef.current = initialActive;
 
     const jumpTo = (targetIdx: number) => {
       const targetNode = visibleNodes[targetIdx];
@@ -301,23 +384,13 @@ export function PreviewPane(props: PreviewPaneProps) {
     onOutlineChange?.({
       headings: extracted,
       label: outlineLabel,
-      activeIndex: 0,
+      activeIndex: initialActive,
       jumpTo,
     });
 
-    if (extracted.length === 0) return;
-
     const onScroll = () => {
-      if (Date.now() < manualJumpUntilRef.current) return;
-      const top = pane.getBoundingClientRect().top + 48;
-      let current = 0;
-      for (let i = 0; i < visibleNodes.length; i++) {
-        if (visibleNodes[i].getBoundingClientRect().top <= top) {
-          current = i;
-        } else {
-          break;
-        }
-      }
+      if (extracted.length === 0 || Date.now() < manualJumpUntilRef.current) return;
+      const current = computeActiveIndex();
       if (current !== activeIndexRef.current) {
         activeIndexRef.current = current;
         onOutlineChange?.({
@@ -329,10 +402,39 @@ export function PreviewPane(props: PreviewPaneProps) {
       }
     };
     pane.addEventListener('scroll', onScroll, { passive: true });
-    return () => pane.removeEventListener('scroll', onScroll);
-  }, [version.id, readingText, rawMode, renderedHtml, docTitle, extLower, isEn, version.content_text, onOutlineChange]);
+    return () => {
+      pane.removeEventListener('scroll', onScroll);
+      if (!editingMeta) {
+        try {
+          const anchorIdx =
+            visibleNodes.length > 0
+              ? Math.min(Math.max(0, activeIndexRef.current), visibleNodes.length - 1)
+              : -1;
+          const anchorNode = anchorIdx >= 0 ? visibleNodes[anchorIdx] : null;
+          const headingOffset = anchorNode
+            ? Math.round(getLayoutTopInPane(anchorNode) - pane.scrollTop)
+            : null;
+          sessionStorage.setItem(
+            scrollKey,
+            JSON.stringify({
+              top: pane.scrollTop,
+              headingIndex: anchorIdx,
+              headingOffset,
+              width: pane.clientWidth,
+            })
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+    };
+  }, [version.id, readingText, rawMode, renderedHtml, dedupLeadingH1, editingMeta, extLower, isEn, version.content_text, onOutlineChange]);
 
   const commitInlineTitle = async () => {
+    if (skipCommitOnBlurRef.current) {
+      skipCommitOnBlurRef.current = false;
+      return;
+    }
     setEditingTitle(false);
     const trimmed = titleDraft.trim();
     if (!trimmed || trimmed === docTitle) {
@@ -397,6 +499,144 @@ export function PreviewPane(props: PreviewPaneProps) {
 
   const hasContextDetails = Boolean(version.note || version.prompt);
 
+  const renderDocHeader = (compact: boolean) => (
+    <header
+      className={compact ? 'doc-media-header' : 'doc-reading-header'}
+      ref={compact ? undefined : headingRef}
+    >
+      <div className={compact ? 'doc-media-header-row' : undefined}>
+        {editingTitle ? (
+          <input
+            ref={titleInputRef}
+            className={`doc-reading-title-input ${compact ? 'is-compact' : ''}`}
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={() => void commitInlineTitle()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              if (e.key === 'Escape') {
+                skipCommitOnBlurRef.current = true;
+                setTitleDraft(docTitle);
+                setEditingTitle(false);
+              }
+            }}
+          />
+        ) : (
+          <h1
+            className={`doc-reading-title ${compact ? 'is-compact' : ''}`}
+            onClick={startRenameTitle}
+            title={isEn ? 'Click to rename document' : '点击可直接重命名文档'}
+          >
+            {docTitle}
+          </h1>
+        )}
+
+        <div className={`doc-byline ${compact ? 'is-compact' : ''}`}>
+          <span className="doc-byline-item">
+            <span className="model-dot" style={{ background: getModelColor(version.ai_model) }} />
+            <span>{version.ai_model}</span>
+          </span>
+          <span className="doc-byline-sep">·</span>
+          <time className="doc-byline-item" dateTime={version.created_at} title={formatDateTime(version.created_at)}>
+            {formatVersionTime(version.created_at, locale)}
+          </time>
+          {!compact && countLabel && (
+            <>
+              <span className="doc-byline-sep">·</span>
+              <span className="doc-byline-item">{countLabel}</span>
+            </>
+          )}
+
+          {onChangeDocStatus && (
+            <>
+              <span className="doc-byline-sep">·</span>
+              <div className="popover-wrap" ref={statusWrapRef}>
+                <button
+                  type="button"
+                  className={`doc-byline-btn ${statusMenuOpen ? 'active' : ''}`}
+                  onClick={() => setStatusMenuOpen((v) => !v)}
+                  title={isEn ? 'Change document status' : '切换文档状态'}
+                >
+                  <span className={docStatus === 'final' ? 'doc-byline-final' : ''}>{t(locale, docStatus)}</span>
+                  <ChevronDown size={11} />
+                </button>
+                {statusMenuOpen && (
+                  <div className={`popover-menu status-popover ${compact ? 'is-right' : ''}`}>
+                    {(['iterating', 'final'] as DocStatus[]).map((st) => {
+                      const isSelected = docStatus === st;
+                      return (
+                        <button
+                          key={st}
+                          type="button"
+                          className={`popover-item ${isSelected ? 'selected' : ''}`}
+                          onClick={async () => {
+                            setStatusMenuOpen(false);
+                            if (st === docStatus) return;
+                            await onChangeDocStatus(st);
+                          }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 1 }}>
+                            <span className="model-dot" style={{ background: STATUS_META[st].dot }} />
+                            <span>{t(locale, st)}</span>
+                          </span>
+                          {isSelected && <Check size={12} style={{ color: 'var(--text-muted)' }} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {hasContextDetails && !editingMeta && (
+            <>
+              <span className="doc-byline-sep">·</span>
+              <button
+                type="button"
+                className={`doc-byline-btn ${contextExpanded ? 'active' : ''}`}
+                onClick={() => setContextExpanded((v) => !v)}
+              >
+                <span>{isEn ? 'Note' : '说明'}</span>
+                {contextExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+              </button>
+            </>
+          )}
+
+          {!isCurrentVersion && onJumpToCurrentVersion && (
+            <>
+              <span className="doc-byline-sep">·</span>
+              <button
+                type="button"
+                className="doc-byline-link"
+                onClick={onJumpToCurrentVersion}
+              >
+                {isEn ? 'Switch to Current' : '切回当前版'}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {contextExpanded && hasContextDetails && !editingMeta && (
+        <div className="doc-byline-note">
+          {version.note && (
+            <div className="context-row">
+              <span className="context-label">{isEn ? 'Note' : '说明'}</span>
+              <span style={{ color: 'var(--text-primary)' }}>{version.note}</span>
+            </div>
+          )}
+          {version.prompt && (
+            <div className="context-row">
+              <span className="context-label">Prompt</span>
+              <span style={{ whiteSpace: 'pre-wrap' }}>{version.prompt}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </header>
+  );
+
   return (
     <div className="preview-stage">
       <PreviewToolbar
@@ -404,11 +644,14 @@ export function PreviewPane(props: PreviewPaneProps) {
         renderedHtml={renderedHtml}
         rawMode={rawMode}
         editing={editingContent || editingMeta}
+        onRenameDoc={onRenameDocTitle ? startRenameTitle : undefined}
         onToggleRaw={() => setRawMode(!rawMode)}
         onEditText={() => editAtTop(startInlineEdit)}
         onEditMeta={() => editAtTop(startEditMeta)}
         onTrack={() => setLiveTracking(true)}
       />
+
+      {isMediaPreview && !editingContent && renderDocHeader(true)}
 
       <div className={`preview-scroll ${readingPdf ? 'reading-pdf' : ''}`} ref={viewport}>
         <div className="preview-inner">
@@ -478,142 +721,7 @@ export function PreviewPane(props: PreviewPaneProps) {
           )}
 
           {/* Unified Editorial Document Heading + Single-Line Metadata Byline */}
-          {!readingPdf && !isImg && !editingContent && (
-            <header className="doc-reading-header" ref={headingRef}>
-              {editingTitle ? (
-                <input
-                  ref={titleInputRef}
-                  className="doc-reading-title-input"
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  onBlur={() => void commitInlineTitle()}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                    if (e.key === 'Escape') {
-                      setTitleDraft(docTitle);
-                      setEditingTitle(false);
-                    }
-                  }}
-                />
-              ) : (
-                <h1
-                  className="doc-reading-title"
-                  onClick={() => {
-                    if (!onRenameDocTitle) return;
-                    setTitleDraft(docTitle);
-                    setEditingTitle(true);
-                    requestAnimationFrame(() => titleInputRef.current?.focus());
-                  }}
-                  title={isEn ? 'Click to rename document' : '点击可直接重命名文档'}
-                >
-                  {docTitle}
-                </h1>
-              )}
-
-              <div className="doc-byline">
-                <span className="doc-byline-item">
-                  <span className="model-dot" style={{ background: getModelColor(version.ai_model) }} />
-                  <span>{version.ai_model}</span>
-                </span>
-                <span className="doc-byline-sep">·</span>
-                <time className="doc-byline-item" dateTime={version.created_at} title={formatDateTime(version.created_at)}>
-                  {formatVersionTime(version.created_at, locale)}
-                </time>
-                {countLabel && (
-                  <>
-                    <span className="doc-byline-sep">·</span>
-                    <span className="doc-byline-item">{countLabel}</span>
-                  </>
-                )}
-
-                {onChangeDocStatus && (
-                  <>
-                    <span className="doc-byline-sep">·</span>
-                    <div className="popover-wrap" ref={statusWrapRef}>
-                      <button
-                        type="button"
-                        className={`doc-byline-btn ${statusMenuOpen ? 'active' : ''}`}
-                        onClick={() => setStatusMenuOpen((v) => !v)}
-                        title={isEn ? 'Change document status' : '切换文档状态'}
-                      >
-                        <span className={docStatus === 'final' ? 'doc-byline-final' : ''}>{t(locale, docStatus)}</span>
-                        <ChevronDown size={11} />
-                      </button>
-                      {statusMenuOpen && (
-                        <div className="popover-menu status-popover">
-                          {(['iterating', 'final'] as DocStatus[]).map((st) => {
-                            const isSelected = docStatus === st;
-                            return (
-                              <button
-                                key={st}
-                                type="button"
-                                className={`popover-item ${isSelected ? 'selected' : ''}`}
-                                onClick={async () => {
-                                  setStatusMenuOpen(false);
-                                  if (st === docStatus) return;
-                                  await onChangeDocStatus(st);
-                                }}
-                              >
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 1 }}>
-                                  <span className="model-dot" style={{ background: STATUS_META[st].dot }} />
-                                  <span>{t(locale, st)}</span>
-                                </span>
-                                {isSelected && <Check size={12} style={{ color: 'var(--text-muted)' }} />}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </>
-                )}
-
-                {hasContextDetails && !editingMeta && (
-                  <>
-                    <span className="doc-byline-sep">·</span>
-                    <button
-                      type="button"
-                      className={`doc-byline-btn ${contextExpanded ? 'active' : ''}`}
-                      onClick={() => setContextExpanded((v) => !v)}
-                    >
-                      <span>{isEn ? 'Note' : '说明'}</span>
-                      {contextExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-                    </button>
-                  </>
-                )}
-
-                {!isCurrentVersion && onJumpToCurrentVersion && (
-                  <>
-                    <span className="doc-byline-sep">·</span>
-                    <button
-                      type="button"
-                      className="doc-byline-link"
-                      onClick={onJumpToCurrentVersion}
-                    >
-                      {isEn ? 'Switch to Current' : '切回当前版'}
-                    </button>
-                  </>
-                )}
-              </div>
-
-              {contextExpanded && hasContextDetails && !editingMeta && (
-                <div className="doc-byline-note">
-                  {version.note && (
-                    <div className="context-row">
-                      <span className="context-label">{isEn ? 'Note' : '说明'}</span>
-                      <span style={{ color: 'var(--text-primary)' }}>{version.note}</span>
-                    </div>
-                  )}
-                  {version.prompt && (
-                    <div className="context-row">
-                      <span className="context-label">Prompt</span>
-                      <span style={{ whiteSpace: 'pre-wrap' }}>{version.prompt}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </header>
-          )}
+          {!isMediaPreview && !editingContent && renderDocHeader(false)}
 
           {editingContent ? (
             <div className="inline-editor">
