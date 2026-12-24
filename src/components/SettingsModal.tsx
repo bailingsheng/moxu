@@ -68,8 +68,8 @@ interface SettingsModalProps {
   onStylePresetChange: (preset: AppStylePreset) => void;
   showProjects: boolean;
   showWorkflow: boolean;
-  onToggleShowProjects: (enabled: boolean) => void;
-  onToggleShowWorkflow: (enabled: boolean) => void;
+  onToggleShowProjects: (enabled: boolean) => boolean | void;
+  onToggleShowWorkflow: (enabled: boolean) => boolean | void;
   onBackupRestored?: () => Promise<void> | void;
   onClose: () => void;
   onToast: (msg: string) => void;
@@ -537,8 +537,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     aria-label={isEn ? 'Show Project Space' : '显示项目空间'}
                     checked={showProjects}
                     onChange={(e) => {
-                      onToggleShowProjects(e.target.checked);
-                      updatePatch({ showProjects: e.target.checked });
+                      const next = e.target.checked;
+                      if (onToggleShowProjects(next) === false) return;
+                      updatePatch({ showProjects: next });
                     }}
                   />
                 </div>
@@ -559,8 +560,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     aria-label={isEn ? 'Show AI Collaboration' : '显示 AI 协作'}
                     checked={showWorkflow}
                     onChange={(e) => {
-                      onToggleShowWorkflow(e.target.checked);
-                      updatePatch({ showWorkflow: e.target.checked });
+                      const next = e.target.checked;
+                      if (onToggleShowWorkflow(next) === false) return;
+                      updatePatch({ showWorkflow: next });
                     }}
                   />
                 </div>

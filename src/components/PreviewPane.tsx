@@ -155,6 +155,14 @@ export function PreviewPane(props: PreviewPaneProps) {
     setTitleDraft(docTitle);
   }, [docTitle]);
 
+  useEffect(() => {
+    if (viewingAttachedPdf) {
+      setEditingContent(false);
+      setEditingMeta(false);
+      setEditingTitle(false);
+    }
+  }, [viewingAttachedPdf]);
+
   const defaultDraftNote = `基于 ${version.version_label} 手动修订`;
   const hasUnsavedContent =
     editingContent &&

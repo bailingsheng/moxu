@@ -8,6 +8,7 @@ import { normalizeFileNameForGrouping } from '../shared/grouping.js';
 
 export const INITIAL_SCAN_BATCH_LIMIT = 200;
 const MAX_WATCH_FILE_BYTES = 35 * 1024 * 1024;
+const MAX_WATCH_DEPTH = 5;
 
 interface WatcherRow {
   id: string;
@@ -36,11 +37,17 @@ interface ActiveWatcherEntry {
   notifyRebound: boolean;
 }
 
+interface WatcherPendingSource {
+  watcherId: string;
+  watcherRow: WatcherRow;
+  token: number;
+  identity: string | null;
+}
+
 interface WatcherPendingJob {
   key: string;
   watcherId: string;
-  token: number;
-  identity: string | null;
+  sources: Map<string, WatcherPendingSource>;
 }
 
 interface WatcherIngestGuard {
@@ -235,14 +242,35 @@ export class FolderWatcherService {
     const key = path.resolve(filePath);
     const prev = this.debounceTimers.get(key);
     if (prev) clearTimeout(prev);
-    this.pendingWatcherJobs.set(key, { key, watcherId: watcherRow.id, token, identity });
+
+    const existingJob = this.pendingWatcherJobs.get(key);
+    const sources = existingJob ? existingJob.sources : new Map<string, WatcherPendingSource>();
+    sources.set(watcherRow.id, { watcherId: watcherRow.id, watcherRow, token, identity });
+    this.pendingWatcherJobs.set(key, { key, watcherId: watcherRow.id, sources });
+
     const timer = setTimeout(() => {
       this.debounceTimers.delete(key);
+      const job = this.pendingWatcherJobs.get(key);
       this.pendingWatcherJobs.delete(key);
-      void this.ingestFilePath(key, watcherRow, false, undefined, {
-        watcherId: watcherRow.id,
-        token,
-        identity,
+      if (!job || job.sources.size === 0) return;
+
+      // Prefer the deepest (most specific) still-valid watcher among overlapping roots
+      const candidates = Array.from(job.sources.values()).sort(
+        (a, b) => b.watcherRow.folder_path.length - a.watcherRow.folder_path.length
+      );
+      const chosen = candidates.find((src) =>
+        this.isWatcherTokenStillValid({
+          watcherId: src.watcherId,
+          token: src.token,
+          identity: src.identity,
+        })
+      );
+      if (!chosen) return;
+
+      void this.ingestFilePath(key, chosen.watcherRow, false, undefined, {
+        watcherId: chosen.watcherId,
+        token: chosen.token,
+        identity: chosen.identity,
       });
     }, 1100);
     this.debounceTimers.set(key, timer);
@@ -250,14 +278,21 @@ export class FolderWatcherService {
 
   private cancelPendingJobsForWatcher(watcherId: string, expectedToken?: number): void {
     for (const [key, job] of Array.from(this.pendingWatcherJobs.entries())) {
-      if (job.watcherId !== watcherId) continue;
-      if (expectedToken !== undefined && job.token !== expectedToken) continue;
-      const timer = this.debounceTimers.get(key);
-      if (timer) {
-        clearTimeout(timer);
-        this.debounceTimers.delete(key);
+      const src = job.sources.get(watcherId);
+      if (!src) continue;
+      if (expectedToken !== undefined && src.token !== expectedToken) continue;
+      job.sources.delete(watcherId);
+      if (job.sources.size === 0) {
+        const timer = this.debounceTimers.get(key);
+        if (timer) {
+          clearTimeout(timer);
+          this.debounceTimers.delete(key);
+        }
+        this.pendingWatcherJobs.delete(key);
+      } else {
+        const remaining = job.sources.values().next().value;
+        if (remaining) job.watcherId = remaining.watcherId;
       }
-      this.pendingWatcherJobs.delete(key);
     }
   }
 
@@ -292,7 +327,7 @@ export class FolderWatcherService {
       const watcher = chokidar.watch(row.folder_path, {
         ignoreInitial: true,
         persistent: true,
-        depth: 5,
+        depth: MAX_WATCH_DEPTH,
         awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 150 },
         ignored: (p: string) => {
           const base = path.basename(p);
@@ -663,11 +698,12 @@ export class FolderWatcherService {
     let walkFailed = 0;
 
     const walk = (dir: string, depth: number) => {
-      if (depth > 4) return;
+      if (depth > MAX_WATCH_DEPTH) return;
       let entries: fs.Dirent[] = [];
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
       } catch {
+        walkFailed++;
         return;
       }
       for (const entry of entries) {
@@ -733,7 +769,8 @@ export class FolderWatcherService {
       else if (res.action === 'failed') ingestFailed++;
     }
 
-    if (skipped === 0) {
+    const totalFailed = walkFailed + ingestFailed;
+    if (skipped === 0 && totalFailed === 0) {
       this.needsSyncWatchers.delete(id);
     }
 
@@ -744,7 +781,7 @@ export class FolderWatcherService {
       updated,
       unchanged,
       skipped,
-      failed: walkFailed + ingestFailed,
+      failed: totalFailed,
     };
   }
 

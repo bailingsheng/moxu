@@ -254,3 +254,67 @@ test('watcher detects same-path directory replacement, cancels stale pending deb
     fs.rmSync(rootDir, { recursive: true, force: true });
   }
 });
+
+test('watcher preserves overlapping parent/child pending jobs on single pause, scans 5 levels deep, and keeps needs_sync on scan failures', async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moxu-watcher-overlap-'));
+  const dataDir = path.join(rootDir, 'data');
+  const parentDir = path.join(rootDir, 'parent');
+  const childDir = path.join(parentDir, 'child');
+  const deepDir = path.join(rootDir, 'deep');
+  fs.mkdirSync(childDir, { recursive: true });
+  fs.mkdirSync(deepDir, { recursive: true });
+
+  const store = new WorkbenchDatabase(dataDir);
+  const watcher = new FolderWatcherService(store);
+
+  try {
+    const parentRow = watcher.addWatcher({ folderPath: parentDir });
+    const childRow = watcher.addWatcher({ folderPath: childDir });
+    const deepRow = watcher.addWatcher({ folderPath: deepDir });
+    await waitUntil(() => watcher.listWatchers().every((w) => w.active));
+
+    // Swap deepDir with a 5-level nested file and verify needs_sync survives a failed scan & clears on retry
+    fs.renameSync(deepDir, path.join(rootDir, 'deep-old'));
+    const level5 = path.join(deepDir, '1', '2', '3', '4', '5');
+    fs.mkdirSync(level5, { recursive: true });
+    const deepFile = path.join(level5, '第五层文件.md');
+    fs.writeFileSync(deepFile, '# 第五层文件\n\n深层内容', 'utf8');
+    watcher.reconcileWatchers(true);
+    await waitUntil(() => Boolean(watcher.listWatchers().find((w) => w.id === deepRow.id)?.active));
+
+    store.db.exec(
+      "CREATE TEMP TRIGGER fail_deep BEFORE INSERT ON documents WHEN NEW.title='第五层文件' BEGIN SELECT RAISE(ABORT,'simulated'); END;"
+    );
+    const failedScan = await watcher.scanWatcherFolder(deepRow.id);
+    assert.equal(failedScan.failed, 1);
+    assert.equal(watcher.listWatchers().find((w) => w.id === deepRow.id)?.needs_sync, true);
+
+    store.db.exec('DROP TRIGGER temp.fail_deep');
+    const retryScan = await watcher.scanWatcherFolder(deepRow.id);
+    assert.equal(retryScan.failed, 0);
+    assert.equal(retryScan.imported, 1);
+    assert.ok(store.findDocumentBySourcePath(path.resolve(deepFile)));
+    assert.equal(watcher.listWatchers().find((w) => w.id === deepRow.id)?.needs_sync, false);
+
+    // Overlapping parent + child watchers: pause whichever registered last; the other still captures the file
+    const overlapFile = path.join(childDir, '重叠测试.md');
+    fs.writeFileSync(overlapFile, '# 重叠测试\n\n父子重叠', 'utf8');
+    const jobs = (
+      watcher as unknown as {
+        pendingWatcherJobs: Map<string, { watcherId: string; sources: Map<string, unknown> }>;
+      }
+    ).pendingWatcherJobs;
+    await waitUntil(() => (jobs.get(path.resolve(overlapFile))?.sources.size ?? 0) === 2, 4000);
+
+    const lastOwner = jobs.get(path.resolve(overlapFile))!.watcherId;
+    watcher.toggleWatcher(lastOwner, false);
+    assert.equal(jobs.get(path.resolve(overlapFile))?.sources.size, 1);
+
+    await waitUntil(() => Boolean(store.findDocumentBySourcePath(path.resolve(overlapFile))), 4000);
+    assert.ok(store.findDocumentBySourcePath(path.resolve(overlapFile)));
+  } finally {
+    watcher.closeAll();
+    store.close();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});

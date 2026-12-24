@@ -325,13 +325,11 @@ export function App() {
 
   const confirmLeaveUnsaved = useCallback((): boolean => {
     if (!previewDirtyRef.current) return true;
-    const ok = window.confirm(
+    return window.confirm(
       localeRef.current === 'en'
         ? 'You have unsaved edits in the current document. Discard changes and continue?'
         : '当前文档存在未保存的编辑内容，确定放弃修改并切换吗？'
     );
-    if (ok) previewDirtyRef.current = false;
-    return ok;
   }, []);
 
   const navigate = useCallback(
@@ -403,12 +401,12 @@ export function App() {
         }
         setWorkspaceMode('collab');
         if (lastCollabStateRef.current.initialized) {
-          navigate(lastCollabStateRef.current.view, lastCollabStateRef.current.spaceId);
+          navigate(lastCollabStateRef.current.view, lastCollabStateRef.current.spaceId, undefined, undefined, { force: true });
         } else {
           const hasWaiting = work.tasks.some((t) => !t.finished && t.phase === '等待接力');
           const hasDrafts = work.tasks.some((t) => !t.docId && !t.finished);
           const initialCollab: CollabView = hasWaiting ? 'waiting' : hasDrafts ? 'drafts' : 'workflows';
-          navigate(initialCollab, '');
+          navigate(initialCollab, '', undefined, undefined, { force: true });
         }
       } else {
         if (isCollabView(view)) {
@@ -424,6 +422,7 @@ export function App() {
           !showProjects && (saved.view === 'project' || saved.view === 'collection') ? 'all' : saved.view;
         const targetSpace = targetView === 'all' ? '' : saved.spaceId;
         navigate(targetView, targetSpace, saved.docId || undefined, saved.versionId || undefined, {
+          force: true,
           preserveFilters: true,
           searchText: saved.searchText,
           filterModel: saved.filterModel,
@@ -591,11 +590,29 @@ export function App() {
   }, [view,project,collection,loadedKey,filterKey,authState.authenticated,selectedDocId,requestedDoc,spaces.members,
       visibleDocs,loadDocument,navigate]);
 
-  const openCaptureResult = async (id: string, version: string | null, target?: string) => {
+  const openCaptureResult = async (
+    id: string,
+    version: string | null,
+    target: string | undefined,
+    toastMessage: string
+  ) => {
     await refreshLibrary();
+    if (previewDirtyRef.current) {
+      await refreshAll();
+      showToast(toastMessage, {
+        label: localeRef.current === 'en' ? 'View' : '查看',
+        onClick: () => {
+          if (!confirmLeaveUnsaved()) return;
+          if (target) navigate('collection', target, id, version ?? undefined, { force: true });
+          else navigate('all', '', id, version ?? undefined, { force: true });
+        },
+      });
+      return;
+    }
     if (target) navigate('collection', target, id, version ?? undefined, { force: true });
     else navigate('all', '', id, version ?? undefined, { force: true });
     await refreshAll();
+    showToast(toastMessage);
   };
 
 
@@ -1450,23 +1467,19 @@ export function App() {
         }}
         onSubmitNewDocText={async (payload) => {
           const doc = await api.createDocumentText(payload);
-          await openCaptureResult(doc.id, doc.current_version_id, payload.collectionId);
-          showToast(`已收录新文档「${doc.title}」`);
+          await openCaptureResult(doc.id, doc.current_version_id, payload.collectionId, `已收录新文档「${doc.title}」`);
         }}
         onSubmitNewDocFile={async (payload) => {
           const doc = await api.createDocumentFile(payload);
-          await openCaptureResult(doc.id, doc.current_version_id, payload.collectionId);
-          showToast(`已导入文件「${doc.title}」`);
+          await openCaptureResult(doc.id, doc.current_version_id, payload.collectionId, `已导入文件「${doc.title}」`);
         }}
         onSubmitAddVersionText={async (docId, payload) => {
           const ver = await api.addVersionText(docId, payload);
-          await openCaptureResult(docId, ver.id, payload.collectionId);
-          showToast(`已追加新版本 ${ver.version_label}`);
+          await openCaptureResult(docId, ver.id, payload.collectionId, `已追加新版本 ${ver.version_label}`);
         }}
         onSubmitAddVersionFile={async (docId, payload) => {
           const ver = await api.addVersionFile(docId, payload);
-          await openCaptureResult(docId, ver.id, payload.collectionId);
-          showToast(`已导入为新版本 ${ver.version_label}`);
+          await openCaptureResult(docId, ver.id, payload.collectionId, `已导入为新版本 ${ver.version_label}`);
         }}
       />
 
@@ -1476,8 +1489,9 @@ export function App() {
         target={batchTarget ?? collection?.id}
         onClose={() => setBatchOpen(false)}
         onImported={async (firstDocId, summary, target) => {
-          if (firstDocId) await openCaptureResult(firstDocId,null,target);
-          showToast(`批量归并完成：导入 ${summary.docs} 篇文档，共 ${summary.versions} 个版本`);
+          const msg = `批量归并完成：导入 ${summary.docs} 篇文档，共 ${summary.versions} 个版本`;
+          if (firstDocId) await openCaptureResult(firstDocId, null, target, msg);
+          else showToast(msg);
         }}
       />
 
@@ -1574,8 +1588,20 @@ export function App() {
         onStylePresetChange={setStylePreset}
         showProjects={showProjects}
         showWorkflow={showWorkflow}
-        onToggleShowProjects={setShowProjects}
-        onToggleShowWorkflow={setShowWorkflow}
+        onToggleShowProjects={(enabled) => {
+          if (!enabled && (view === 'project' || view === 'collection') && !confirmLeaveUnsaved()) {
+            return false;
+          }
+          setShowProjects(enabled);
+          return true;
+        }}
+        onToggleShowWorkflow={(enabled) => {
+          if (!enabled && (workspaceMode === 'collab' || isCollabView(view)) && !confirmLeaveUnsaved()) {
+            return false;
+          }
+          setShowWorkflow(enabled);
+          return true;
+        }}
         onBackupRestored={async () => {
           setActiveDoc(null);
           setSelectedDocId(null);
