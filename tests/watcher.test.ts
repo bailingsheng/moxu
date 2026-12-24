@@ -113,20 +113,34 @@ test('incremental watcher scan handles 500 files across consecutive passes, skip
   }
 });
 
-test('watcher automatically reconnects an enabled folder when it returns online and stops stale watchers when offline', () => {
+async function waitUntil(fn: () => boolean, timeoutMs = 4000): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (fn()) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error('Timed out waiting for watcher readiness');
+}
+
+test('watcher automatically reconnects an enabled folder when it returns online and stops stale watchers when offline', async () => {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moxu-watcher-reconnect-'));
   const dataDir = path.join(rootDir, 'data');
   const watchDir = path.join(rootDir, 'removable');
   const offlineDir = path.join(rootDir, 'unmounted');
   fs.mkdirSync(watchDir, { recursive: true });
 
+  const events: Array<{ type: string; source?: string; title?: string }> = [];
   const store = new WorkbenchDatabase(dataDir);
-  const watcher = new FolderWatcherService(store);
+  const watcher = new FolderWatcherService(store, (e) =>
+    events.push({ type: e.type, source: e.source, title: e.title })
+  );
 
   try {
     const added = watcher.addWatcher({ folderPath: watchDir });
-    assert.equal(added.active, true);
     assert.equal(added.exists, true);
+    assert.equal(added.active, false);
+    assert.equal(added.starting, true);
+    await waitUntil(() => Boolean(watcher.listWatchers().find((w) => w.id === added.id)?.active));
 
     // Pause, move folder offline, then re-enable while offline
     watcher.toggleWatcher(added.id, false);
@@ -136,12 +150,22 @@ test('watcher automatically reconnects an enabled folder when it returns online 
     assert.equal(offlineState.exists, false);
     assert.equal(offlineState.active, false);
 
-    // Folder returns online -> listWatchers reconciles and automatically activates watcher
+    // Folder returns online -> listWatchers starts reconnecting (starting=true, active=false until ready)
+    events.length = 0;
     fs.renameSync(offlineDir, watchDir);
-    const reconnected = watcher.listWatchers().find((w) => w.id === added.id)!;
-    assert.equal(reconnected.enabled, 1);
-    assert.equal(reconnected.exists, true);
-    assert.equal(reconnected.active, true);
+    const reconnecting = watcher.listWatchers().find((w) => w.id === added.id)!;
+    assert.equal(reconnecting.enabled, 1);
+    assert.equal(reconnecting.exists, true);
+    assert.equal(reconnecting.active, false);
+    assert.equal(reconnecting.starting, true);
+    assert.equal(reconnecting.needs_sync, true);
+
+    await waitUntil(() => Boolean(watcher.listWatchers().find((w) => w.id === added.id)?.active));
+    assert.ok(events.some((e) => e.source === 'watcher-rebound' && e.title === 'removable'));
+
+    // Manual scan clears needs_sync once all files are synced
+    await watcher.scanWatcherFolder(added.id);
+    assert.equal(watcher.listWatchers().find((w) => w.id === added.id)?.needs_sync, false);
 
     // Folder goes offline again -> reconcile stops stale watcher
     fs.renameSync(watchDir, offlineDir);
@@ -156,43 +180,74 @@ test('watcher automatically reconnects an enabled folder when it returns online 
   }
 });
 
-test('watcher detects same-path directory replacement via filesystem identity and rebinds to capture new writes', async () => {
+test('watcher detects same-path directory replacement, cancels stale pending debounce jobs, and emits catch-up events for all rebound folders', async () => {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moxu-watcher-replace-'));
   const dataDir = path.join(rootDir, 'data');
-  const watchDir = path.join(rootDir, 'replaced');
-  const movedDir = path.join(rootDir, 'old-replaced');
-  fs.mkdirSync(watchDir, { recursive: true });
+  const watchDirA = path.join(rootDir, 'replacedA');
+  const watchDirB = path.join(rootDir, 'replacedB');
+  const pauseDir = path.join(rootDir, 'pausedDir');
+  fs.mkdirSync(watchDirA, { recursive: true });
+  fs.mkdirSync(watchDirB, { recursive: true });
+  fs.mkdirSync(pauseDir, { recursive: true });
 
-  const events: string[] = [];
+  const events: Array<{ type: string; source?: string; title?: string }> = [];
   const store = new WorkbenchDatabase(dataDir);
   const watcher = new FolderWatcherService(store, (evt) => {
-    events.push(`${evt.type}:${evt.source || ''}`);
+    events.push({ type: evt.type, source: evt.source, title: evt.title });
   });
 
   try {
-    const added = watcher.addWatcher({ folderPath: watchDir });
-    assert.equal(added.active, true);
-    const prevIno = fs.statSync(watchDir, { bigint: true }).ino;
+    const rowA = watcher.addWatcher({ folderPath: watchDirA });
+    const rowB = watcher.addWatcher({ folderPath: watchDirB });
+    const rowP = watcher.addWatcher({ folderPath: pauseDir });
+    await waitUntil(() => watcher.listWatchers().every((w) => w.active));
 
-    // Move original folder aside and immediately recreate a fresh directory at the same path
-    fs.renameSync(watchDir, movedDir);
-    fs.mkdirSync(watchDir);
-    const nextIno = fs.statSync(watchDir, { bigint: true }).ino;
-    assert.notEqual(prevIno, nextIno);
+    // Queue real pending debounce timers, then pause pauseDir and replace watchDirA+B before timer fires
+    const pauseFile = path.join(pauseDir, 'draft.md');
+    const fileA = path.join(watchDirA, 'draft.md');
+    fs.writeFileSync(pauseFile, '# 停用前\n\n旧内容', 'utf8');
+    fs.writeFileSync(fileA, '# 替换前\n\n旧内容', 'utf8');
+    await waitUntil(() => {
+      const timers = (watcher as unknown as { debounceTimers: Map<string, NodeJS.Timeout> }).debounceTimers;
+      return timers.has(path.resolve(pauseFile)) && timers.has(path.resolve(fileA));
+    });
 
-    // reconcileWatchers detects the changed (dev, ino), rebinds, and emits watcher_updated
+    // Pause pauseDir and overwrite with post-pause content -> must NOT ingest post-pause text
+    watcher.toggleWatcher(rowP.id, false);
+    fs.writeFileSync(pauseFile, '# 停用后\n\n暂停后绝不应被收录', 'utf8');
+
+    // Swap BOTH watchDirA and watchDirB in the same cycle; pre-seed watchDirA with an existing file
+    const prevInoA = fs.statSync(watchDirA, { bigint: true }).ino;
+    fs.renameSync(watchDirA, path.join(rootDir, 'oldA'));
+    fs.mkdirSync(watchDirA);
+    fs.writeFileSync(fileA, '# 新目录预存\n\n旧监听队列绝不能读取此内容', 'utf8');
+    assert.notEqual(prevInoA, fs.statSync(watchDirA, { bigint: true }).ino);
+
+    fs.renameSync(watchDirB, path.join(rootDir, 'oldB'));
+    fs.mkdirSync(watchDirB);
+
     events.length = 0;
     const rebound = watcher.reconcileWatchers(true);
     assert.equal(rebound, true);
-    assert.ok(events.some((e) => e.startsWith('watcher_updated:')));
+    await waitUntil(() => {
+      const list = watcher.listWatchers();
+      return Boolean(list.find((w) => w.id === rowA.id)?.active && list.find((w) => w.id === rowB.id)?.active);
+    });
 
-    // Give fresh chokidar watcher a moment to become ready, then write a file and verify live capture
-    await new Promise((r) => setTimeout(r, 400));
-    fs.writeFileSync(path.join(watchDir, '替换后新建.md'), '# 替换后新建\n\n重建目录后的新文件。', 'utf8');
-    await new Promise((r) => setTimeout(r, 2600));
+    // Both replaced folders emitted distinct watcher-rebound events
+    const reboundTitles = events.filter((e) => e.source === 'watcher-rebound').map((e) => e.title);
+    assert.ok(reboundTitles.includes('replacedA'));
+    assert.ok(reboundTitles.includes('replacedB'));
 
-    const titles = store.listDocuments().map((d) => d.title);
-    assert.ok(titles.includes('替换后新建'), `Expected live capture after directory replacement, got: ${titles.join(', ')}`);
+    // Wait past debounce window: neither paused post-stop content nor swapped pre-existing file may be ingested
+    await new Promise((r) => setTimeout(r, 1700));
+    assert.equal(store.findDocumentBySourcePath(path.resolve(pauseFile)), undefined);
+    assert.equal(store.findDocumentBySourcePath(path.resolve(fileA)), undefined);
+
+    // Fresh write after rebind IS captured live
+    fs.writeFileSync(path.join(watchDirA, '替换后新建.md'), '# 替换后新建\n\n重建目录后的新文件。', 'utf8');
+    await waitUntil(() => store.listDocuments().some((d) => d.title === '替换后新建'), 5000);
+    assert.ok(store.listDocuments().some((d) => d.title === '替换后新建'));
   } finally {
     watcher.closeAll();
     store.close();

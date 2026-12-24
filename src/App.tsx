@@ -117,6 +117,8 @@ export function App() {
   const dragCounterRef = useRef(0);
   const dragOutGuardUntilRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
+  const reboundTitlesRef = useRef<Set<string>>(new Set());
+  const reboundToastTimerRef = useRef<number | null>(null);
   const previewDirtyRef = useRef(false);
   const localeRef = useRef<AppLocale>(locale);
   localeRef.current = locale;
@@ -321,6 +323,17 @@ export function App() {
     format?: 'source' | 'pdf';
   } | null>(null);
 
+  const confirmLeaveUnsaved = useCallback((): boolean => {
+    if (!previewDirtyRef.current) return true;
+    const ok = window.confirm(
+      localeRef.current === 'en'
+        ? 'You have unsaved edits in the current document. Discard changes and continue?'
+        : '当前文档存在未保存的编辑内容，确定放弃修改并切换吗？'
+    );
+    if (ok) previewDirtyRef.current = false;
+    return ok;
+  }, []);
+
   const navigate = useCallback(
     (
       next: NavView,
@@ -328,6 +341,7 @@ export function App() {
       docId?: string,
       version?: string,
       options?: {
+        force?: boolean;
         preserveFilters?: boolean;
         searchText?: string;
         filterModel?: string;
@@ -336,6 +350,7 @@ export function App() {
         previewFormat?: 'source' | 'pdf';
       }
     ) => {
+      if (!options?.force && !confirmLeaveUnsaved()) return;
       loadSequence.current++;
       if (isCollabView(next)) {
         setWorkspaceMode('collab');
@@ -364,12 +379,13 @@ export function App() {
       setSelectedVersionId(null);
       setActiveDoc(null);
     },
-    []
+    [confirmLeaveUnsaved]
   );
 
   const switchWorkspaceMode = useCallback(
     (nextMode: WorkspaceMode) => {
       if (nextMode === workspaceMode) return;
+      if (!confirmLeaveUnsaved()) return;
       if (nextMode === 'collab') {
         if (!showWorkflow) return;
         if (!isCollabView(view)) {
@@ -432,6 +448,7 @@ export function App() {
       filterCategory,
       work.tasks,
       navigate,
+      confirmLeaveUnsaved,
     ]
   );
 
@@ -456,13 +473,13 @@ export function App() {
   useEffect(() => {
     if (!showWorkflow && (workspaceMode === 'collab' || isCollabView(view))) {
       setWorkspaceMode('docs');
-      if (isCollabView(view)) navigate('all');
+      if (isCollabView(view)) navigate('all', '', undefined, undefined, { force: true });
     }
   }, [showWorkflow, workspaceMode, view, navigate]);
 
   useEffect(() => {
     if (!showProjects && (view === 'project' || view === 'collection')) {
-      navigate('all');
+      navigate('all', '', undefined, undefined, { force: true });
     }
   }, [showProjects, view, navigate]);
 
@@ -554,7 +571,7 @@ export function App() {
 
   useEffect(() => {
     if ((view === 'project' && !project) || (view === 'collection' && !collection)) {
-      navigate('all');
+      navigate('all', '', undefined, undefined, { force: true });
       return;
     }
     if (working || project || loadedKey !== filterKey || !authState.authenticated) return;
@@ -576,8 +593,8 @@ export function App() {
 
   const openCaptureResult = async (id: string, version: string | null, target?: string) => {
     await refreshLibrary();
-    if (target) navigate('collection', target, id, version ?? undefined);
-    else navigate('all', '', id, version ?? undefined);
+    if (target) navigate('collection', target, id, version ?? undefined, { force: true });
+    else navigate('all', '', id, version ?? undefined, { force: true });
     await refreshAll();
   };
 
@@ -585,7 +602,7 @@ export function App() {
   // Subscribe to real-time desktop IPC or web SSE events
   useEffect(() => {
     if (!authState.checked || !authState.authenticated) return;
-    return api.subscribeEvents((data) => {
+    const unsubscribe = api.subscribeEvents((data) => {
       if (data.type === 'quick_capture_clipboard') {
         setCaptureContext({
           targetDocId: selectedDocIdRef.current,
@@ -604,11 +621,20 @@ export function App() {
       } else if (data.source === 'watcher' && data.title) {
         showToast(`自动捕获更新：${data.title} (${data.versionLabel || '新版'})`);
       } else if (data.source === 'watcher-rebound' && data.title) {
-        showToast(
-          localeRef.current === 'en'
-            ? `Folder "${data.title}" reconnected — click Sync to import files added while disconnected`
-            : `目录「${data.title}」已重新接入，如需补收断开期间的文件请点「同步已有」`
-        );
+        reboundTitlesRef.current.add(data.title);
+        if (reboundToastTimerRef.current) window.clearTimeout(reboundToastTimerRef.current);
+        reboundToastTimerRef.current = window.setTimeout(() => {
+          const titles = Array.from(reboundTitlesRef.current);
+          reboundTitlesRef.current.clear();
+          reboundToastTimerRef.current = null;
+          if (titles.length === 0) return;
+          const joined = localeRef.current === 'en' ? titles.join(', ') : titles.join('、');
+          showToast(
+            localeRef.current === 'en'
+              ? `${titles.length > 1 ? 'Folders' : 'Folder'} "${joined}" reconnected — click Sync to import files added while disconnected`
+              : `目录「${joined}」已重新接入，如需补收断开期间的文件请点「同步已有」`
+          );
+        }, 320);
       }
       if (data.type === 'backup_restored') {
         setActiveDoc(null);
@@ -617,7 +643,7 @@ export function App() {
         setDiffMode(false);
         setGraphMode(false);
         setSyncTick((n) => n + 1);
-        navigate('all');
+        navigate('all', '', undefined, undefined, { force: true });
         Promise.all([refreshAll(), refreshLibrary(), refreshWork()]).catch(() => {});
         return;
       }
@@ -661,6 +687,14 @@ export function App() {
         }).catch(() => {});
       }
     });
+    return () => {
+      unsubscribe();
+      if (reboundToastTimerRef.current) {
+        window.clearTimeout(reboundToastTimerRef.current);
+        reboundToastTimerRef.current = null;
+      }
+      reboundTitlesRef.current.clear();
+    };
   }, [refreshAll, refreshLibrary, showToast, authState.checked, authState.authenticated]);
 
   // Global file drag-and-drop (single file -> CaptureModal, 2+ files -> Smart BatchImportModal!)
@@ -804,6 +838,7 @@ export function App() {
       showToast('该文档至少需要 2 个版本才能对比');
       return;
     }
+    if (!diffMode && !confirmLeaveUnsaved()) return;
     const right = targetVer || activeVersion || activeDoc.versions[activeDoc.versions.length - 1];
     const parent = right.parent_version_id
       ? activeDoc.versions.find((v) => v.id === right.parent_version_id)
@@ -1028,6 +1063,8 @@ export function App() {
           showToast(`已清空 ${res.removed} 份示例文档`);
         }}
         onSelectDocument={(docId) => {
+          if (docId === selectedDocId && !diffMode && !graphMode) return;
+          if (!confirmLeaveUnsaved()) return;
           setDiffMode(false);
           loadDocument(docId, spaces.members.get(docId)?.fixed_version_id);
         }}
@@ -1172,6 +1209,7 @@ export function App() {
                         onJumpToCurrentVersion={
                           activeDoc.current_version_id && activeDoc.current_version_id !== activeVersion.id
                             ? () => {
+                                if (!confirmLeaveUnsaved()) return;
                                 setSelectedVersionId(activeDoc.current_version_id);
                                 setPreviewFormat('source');
                               }
@@ -1179,7 +1217,11 @@ export function App() {
                         }
                         locked={Boolean(activeDoc.version_locked && activeDoc.current_version_id === activeVersion.id)}
                         previewFormat={previewFormat}
-                        onChangePreviewFormat={setPreviewFormat}
+                        onChangePreviewFormat={(fmt) => {
+                          if (fmt === previewFormat) return;
+                          if (!confirmLeaveUnsaved()) return;
+                          setPreviewFormat(fmt);
+                        }}
                         onStickyTitleChange={setStickyTitleVisible}
                         onOutlineChange={setOutlineState}
                         onDirtyChange={(dirty) => {
@@ -1226,6 +1268,7 @@ export function App() {
                           onEditCategory: handleEditCategory,
                           onCompare: () => openDiffForVersion(),
                           onToggleGraph: () => {
+                            if (!graphMode && !confirmLeaveUnsaved()) return;
                             setDiffMode(false);
                             setGraphMode((v) => !v);
                           },
@@ -1301,6 +1344,7 @@ export function App() {
                           }}
                           onCompare={openDiffForVersion}
                           onOpenGraph={() => {
+                            if (!graphMode && !confirmLeaveUnsaved()) return;
                             setDiffMode(false);
                             setGraphMode(true);
                           }}
@@ -1308,12 +1352,16 @@ export function App() {
                           selectedVersionId={diffMode ? diffRightId : activeVersion.id}
                           previewFormat={previewFormat}
                           onSelectVersion={(verId) => {
+                            if (verId === activeVersion.id && previewFormat === 'source' && !diffMode) return;
+                            if (!confirmLeaveUnsaved()) return;
                             if (narrow || focused) setRailOverride(false);
                             setSelectedVersionId(verId);
                             setPreviewFormat('source');
                             if (diffMode) setDiffRightId(verId);
                           }}
                           onSelectVersionPdf={(verId) => {
+                            if (verId === activeVersion.id && previewFormat === 'pdf' && !diffMode && !graphMode) return;
+                            if (!confirmLeaveUnsaved()) return;
                             if (narrow || focused) setRailOverride(false);
                             setSelectedVersionId(verId);
                             setDiffMode(false);
@@ -1462,14 +1510,7 @@ export function App() {
           }
         }}
         onOpenRestored={(target) => {
-          if (previewDirtyRef.current) {
-            const ok = window.confirm(
-              locale === 'en'
-                ? 'You have unsaved edits in the current document. Switch to the restored item anyway?'
-                : '当前文档存在未保存的编辑内容，确定切换到已恢复的内容吗？'
-            );
-            if (!ok) return;
-          }
+          if (!confirmLeaveUnsaved()) return;
           setTrashOpen(false);
           setDiffMode(false);
           setGraphMode(false);
@@ -1480,7 +1521,7 @@ export function App() {
             (collection && !spaces.members.has(target.docId)) ||
             (target.versionId && fixedInCollection && fixedInCollection !== target.versionId)
           ) {
-            navigate('all', '', target.docId, target.versionId);
+            navigate('all', '', target.docId, target.versionId, { force: true });
           } else {
             void loadDocument(target.docId, target.versionId || fixedInCollection);
           }
@@ -1525,7 +1566,7 @@ export function App() {
           setDocuments([]);
           libraryRequest.current = null;
           setLibrary(emptyLibrary);
-          navigate('all');
+          navigate('all', '', undefined, undefined, { force: true });
           setAuthState({ checked: true, enabled: true, authenticated: false });
         }}
         onLocaleChange={setLocale}
@@ -1541,7 +1582,7 @@ export function App() {
           setSelectedVersionId(null);
           setDiffMode(false);
           setGraphMode(false);
-          navigate('all');
+          navigate('all', '', undefined, undefined, { force: true });
           await Promise.all([refreshAll(), refreshLibrary(), refreshWork()]);
         }}
         onClose={() => setSettingsOpen(false)}

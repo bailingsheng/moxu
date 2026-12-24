@@ -213,7 +213,9 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
           <div className="watcher-folder-list">
             {watchers.map((w) => {
               const isRunning = Boolean(w.enabled && w.active && w.exists);
-              const needsRestart = Boolean(w.enabled && w.exists && !w.active);
+              const isStarting = Boolean(w.enabled && w.exists && w.starting && !w.active);
+              const needsRestart = Boolean(w.enabled && w.exists && !w.active && !w.starting);
+              const needsCatchUp = Boolean(w.needs_sync && w.exists);
               const { parent, sep, leaf } = splitFolderPath(w.folder_path);
               const statusText = !w.exists
                 ? isEn
@@ -223,17 +225,21 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
                   ? isEn
                     ? 'Paused'
                     : '已暂停'
-                  : !w.active
+                  : isStarting
                     ? isEn
-                      ? 'Watcher inactive'
-                      : '监听未启动'
-                    : w.last_event_at
+                      ? 'Connecting...'
+                      : '连接中...'
+                    : !w.active
                       ? isEn
-                        ? `Watching · Last captured ${formatVersionTime(w.last_event_at, locale)}`
-                        : `运行中 · 最近捕获 ${formatVersionTime(w.last_event_at, locale)}`
-                      : isEn
-                        ? 'Watching · Waiting for changes'
-                        : '运行中 · 等待文件变动';
+                        ? 'Watcher inactive'
+                        : '监听未启动'
+                      : w.last_event_at
+                        ? isEn
+                          ? `Watching · Last captured ${formatVersionTime(w.last_event_at, locale)}`
+                          : `运行中 · 最近捕获 ${formatVersionTime(w.last_event_at, locale)}`
+                        : isEn
+                          ? 'Watching · Waiting for changes'
+                          : '运行中 · 等待文件变动';
 
               return (
                 <div key={w.id} className="watcher-folder-row">
@@ -244,8 +250,16 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
                       <span className="watcher-folder-leaf">{leaf}</span>
                     </div>
                     <div className="watcher-folder-meta">
-                      <span className={`pulse-dot ${isRunning ? 'on' : ''}`} />
+                      <span className={`pulse-dot ${isRunning ? 'on' : isStarting ? 'starting' : ''}`} />
                       <span>{statusText}</span>
+                      {needsCatchUp && (
+                        <>
+                          <span className="doc-byline-sep">·</span>
+                          <span className="watcher-catchup-hint">
+                            {isEn ? 'Sync recommended' : '重连后建议同步'}
+                          </span>
+                        </>
+                      )}
                       <span className="doc-byline-sep">·</span>
                       <span>{w.ai_model_default}</span>
                       <span className="doc-byline-sep">·</span>
@@ -256,10 +270,18 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
                   <div className="watcher-folder-actions">
                     <button
                       type="button"
-                      className="btn-ghost watcher-action-btn"
+                      className={`btn-ghost watcher-action-btn ${needsCatchUp ? 'is-recommended' : ''}`}
                       disabled={scanningId === w.id || !w.exists}
                       onClick={() => handleScan(w.id)}
-                      title={isEn ? 'Import existing files in this folder' : '立刻把该目录下已有文件同步入库'}
+                      title={
+                        needsCatchUp
+                          ? isEn
+                            ? 'Folder reconnected — sync files created while disconnected'
+                            : '目录已重新接入，点击补收断开期间的新增文件'
+                          : isEn
+                            ? 'Import existing files in this folder'
+                            : '立刻把该目录下已有文件同步入库'
+                      }
                     >
                       <RefreshCw size={12} className={scanningId === w.id ? 'generating' : ''} />
                       <span>{scanningId === w.id ? (isEn ? 'Scanning' : '扫描中') : isEn ? 'Sync' : '同步已有'}</span>

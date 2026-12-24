@@ -155,6 +155,12 @@ export function PreviewPane(props: PreviewPaneProps) {
     setTitleDraft(docTitle);
   }, [docTitle]);
 
+  const defaultDraftNote = `基于 ${version.version_label} 手动修订`;
+  const hasUnsavedContent =
+    editingContent &&
+    (draftText !== (version.content_text || '') ||
+      draftModel !== '本地/手动' ||
+      draftNote !== defaultDraftNote);
   const hasUnsavedMeta =
     editingMeta &&
     (metaModel !== (version.ai_model || '') ||
@@ -162,7 +168,7 @@ export function PreviewPane(props: PreviewPaneProps) {
       metaNote !== (version.note || '') ||
       metaPrompt !== (version.prompt || ''));
   const hasUnsavedTitle = editingTitle && titleDraft.trim() !== docTitle.trim();
-  const hasUnsavedEdits = editingContent || hasUnsavedMeta || hasUnsavedTitle;
+  const hasUnsavedEdits = hasUnsavedContent || hasUnsavedMeta || hasUnsavedTitle;
 
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;

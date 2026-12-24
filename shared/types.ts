@@ -128,6 +128,8 @@ export interface WatcherFolder {
   last_event_at: string | null;
   exists: boolean;
   active: boolean;
+  starting?: boolean;
+  needs_sync?: boolean;
 }
 
 export interface WatcherScanResult {

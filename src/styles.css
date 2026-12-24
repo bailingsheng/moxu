@@ -3697,6 +3697,20 @@ select {
   padding: 0 9px;
 }
 
+.watcher-action-btn.is-recommended {
+  color: var(--gold);
+}
+
+.watcher-catchup-hint {
+  color: var(--gold);
+  font-weight: 500;
+}
+
+.pulse-dot.starting {
+  background: var(--gold);
+  opacity: 0.7;
+}
+
 @media (max-width: 720px) {
   .modal-card.settings-dialog {
     grid-template-columns: 1fr;
