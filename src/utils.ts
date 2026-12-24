@@ -60,6 +60,81 @@ export function formatShortClock(iso: string): string {
   return `${hh}:${mm}`;
 }
 
+function getLocalDayDiff(iso: string): { diff: number; date: Date; sameYear: boolean } {
+  const date = new Date(iso);
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfItem = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  return {
+    diff: Math.round((startOfToday - startOfItem) / 86400000),
+    date,
+    sameYear: date.getFullYear() === now.getFullYear(),
+  };
+}
+
+/**
+ * Formats document timestamps for the document list using local calendar days.
+ * Inside grouped date headers (今天/昨天), shows HH:mm; for 2+ days ago shows M月D日 (cross-year YYYY-M-D).
+ * Inside ungrouped/mixed lists (置顶/最近使用/资料集), shows HH:mm for today, 昨天 for yesterday, else M月D日.
+ */
+export function formatListTime(
+  iso: string | null | undefined,
+  options?: { grouped?: boolean; locale?: 'zh-CN' | 'en' }
+): string {
+  if (!iso) return '';
+  const { diff, date, sameYear } = getLocalDayDiff(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const isEn = options?.locale === 'en';
+  if (diff <= 0) return formatShortClock(iso);
+  if (diff === 1) {
+    return options?.grouped ? formatShortClock(iso) : isEn ? 'Yesterday' : '昨天';
+  }
+  const m = date.getMonth() + 1;
+  const day = date.getDate();
+  if (!sameYear) {
+    return `${date.getFullYear()}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  if (isEn) {
+    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+  return `${m}月${day}日`;
+}
+
+/**
+ * Formats timestamps for the version timeline and document byline using local calendar days.
+ */
+export function formatVersionTime(iso: string | null | undefined, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+  if (!iso) return '';
+  const { diff, date, sameYear } = getLocalDayDiff(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const isEn = locale === 'en';
+  const clock = formatShortClock(iso);
+  if (diff <= 0) return isEn ? `Today ${clock}` : `今天 ${clock}`;
+  if (diff === 1) return isEn ? `Yesterday ${clock}` : `昨天 ${clock}`;
+  const m = date.getMonth() + 1;
+  const day = date.getDate();
+  if (!sameYear) {
+    return `${date.getFullYear()}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  if (isEn) {
+    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+  return `${m}月${day}日`;
+}
+
+/**
+ * Normalizes two titles to check whether an article's leading <h1> duplicates the document title.
+ */
+export function isDuplicateHeadingTitle(docTitle: string, headingText: string): boolean {
+  const norm = (s: string) =>
+    s
+      .replace(/[《》「」【】()（）\[\]·•\-—_:：,，.。!！?？\s]+/g, '')
+      .toLowerCase();
+  const a = norm(docTitle || '');
+  const b = norm(headingText || '');
+  return Boolean(a && b && a === b);
+}
+
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);

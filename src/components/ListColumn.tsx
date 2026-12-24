@@ -1,10 +1,23 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
-import { Search, X, FileText, ChevronsRight, Plus, MoreHorizontal, Pin, ArrowUpDown, CheckSquare } from 'lucide-react';
+import {
+  Search,
+  X,
+  FileText,
+  ChevronsRight,
+  Plus,
+  MoreHorizontal,
+  Pin,
+  ArrowUpDown,
+  CheckSquare,
+  ListFilter,
+  CheckCircle2,
+  Check,
+} from 'lucide-react';
 import { useLibrary } from '../library';
 import { startLibraryDrag } from '../libraryDrag';
 import type { AppLocale, CollectionSort, DocumentSummary } from '../types';
 import {
-  formatShortClock,
+  formatListTime,
   getDateGroupLabel,
   getModelColor,
   STATUS_META,
@@ -18,7 +31,9 @@ interface ListColumnProps {
   locale?: AppLocale;
   showProjects?: boolean;
   showStatusFilter?: boolean;
+  hideFinalBadge?: boolean;
   iteratingCount?: number;
+  finalCount?: number;
   recent: boolean;
   onExpandNav?: () => void;
   documents: DocumentSummary[];
@@ -48,7 +63,9 @@ export const ListColumn: React.FC<ListColumnProps> = ({
   locale = 'zh-CN',
   showProjects = true,
   showStatusFilter = false,
+  hideFinalBadge = false,
   iteratingCount = 0,
+  finalCount = 0,
   documents,
   recent,
   onExpandNav,
@@ -69,8 +86,48 @@ export const ListColumn: React.FC<ListColumnProps> = ({
   const { collection, data, members, go, setDialog, itemMenu, showMenu, docMenu, perform, capture } = useLibrary();
   const parent = data.projects.find(p => p.id === collection?.project_id);
   const [selected, setSelected] = useState<string[]>([]);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterWrapRef = useRef<HTMLDivElement>(null);
   const anchor = useRef<string | null>(null);
   const chosen = useMemo(() => selected.filter(id => documents.some(d => d.id === id)), [selected,documents]);
+
+  useEffect(() => {
+    if (!filterOpen) return;
+    const onOutside = (e: Event) => {
+      if (!filterWrapRef.current?.contains(e.target as Node)) setFilterOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFilterOpen(false);
+    };
+    document.addEventListener('pointerdown', onOutside);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onOutside);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [filterOpen]);
+
+  // Identify dominant single-AI source across current list (data-driven, no hardcoded brand bias):
+  // when >= 60% of docs share one single source, drop repetitive dots for that source while keeping dots for multi-AI or minority sources.
+  const dominantSingleModel = useMemo(() => {
+    if (documents.length < 3) return null;
+    const counts = new Map<string, number>();
+    for (const d of documents) {
+      const ms = getOrderedAiModels(d);
+      if (ms.length === 1) {
+        counts.set(ms[0], (counts.get(ms[0]) || 0) + 1);
+      }
+    }
+    let topModel: string | null = null;
+    let topCount = 0;
+    for (const [m, c] of counts) {
+      if (c > topCount) {
+        topModel = m;
+        topCount = c;
+      }
+    }
+    return topModel && topCount >= 3 && topCount / documents.length >= 0.6 ? topModel : null;
+  }, [documents]);
   const add = (e: React.MouseEvent) => {
     if (collection) showMenu(e, [
       { label: '从已有文档添加', run: () => setDialog({ type: 'pick', collection }) },
@@ -140,7 +197,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
       onSelectDocument(id);
     }
   }
-  const renderDocCard = (doc: DocumentSummary) => {
+  const renderDocCard = (doc: DocumentSummary, isDateGrouped: boolean) => {
     const member = members.get(doc.id);
     const ids = chosen.includes(doc.id) ? chosen : [doc.id];
     const canSort = collection?.sort_mode === 'manual' && !hasFilters && !searchText;
@@ -149,7 +206,9 @@ export const ListColumn: React.FC<ListColumnProps> = ({
     const ts = doc.latest_created_at || doc.updated_at;
     const models = getOrderedAiModels(doc);
     const displayModel = member?.ai_model || models[models.length - 1];
+    const showDots = models.length > 1 || (dominantSingleModel !== null ? displayModel !== dominantSingleModel : true);
     const fileExt = (member?.file_ext || doc.current_file_ext || doc.latest_file_ext || '').replace(/^\./, '').toUpperCase();
+    const isFinal = doc.status === 'final' && !hideFinalBadge;
     const aiTooltip = member
       ? `${member.fixed_label ? '固定版 ' + member.fixed_label : '当前版'}来源：${displayModel} · 参与 AI：${models.join('、')}`
       : models.length > 1
@@ -169,30 +228,42 @@ export const ListColumn: React.FC<ListColumnProps> = ({
       >
         <div className="list-card-top">
           <span className="list-card-title" title={doc.title}>{doc.title}</span>
-          <span className="list-card-time">{chosen.includes(doc.id) ? <CheckSquare size={14}/> : formatShortClock(ts)}</span>
+          <span className="list-card-time">
+            {chosen.includes(doc.id) ? <CheckSquare size={14}/> : formatListTime(ts, { grouped: isDateGrouped, locale })}
+          </span>
         </div>
 
         <div className="list-card-meta">
           <span className="meta-pill" title={aiTooltip}>
-            <span className="ai-dot-stack">
-              {models.map((m) => (
-                <span
-                  key={m}
-                  className="model-dot"
-                  style={{ background: getModelColor(m) }}
-                />
-              ))}
-            </span>
+            {showDots && (
+              <span className="ai-dot-stack">
+                {models.map((m) => (
+                  <span
+                    key={m}
+                    className="model-dot"
+                    style={{ background: getModelColor(m) }}
+                  />
+                ))}
+              </span>
+            )}
             <span>{displayModel}</span>
           </span>
 
           <span className="list-file-type">
-            {fileExt}{(member?.has_pdf ?? doc.current_has_pdf) && fileExt !== 'PDF' ? ' · PDF' : ''}
+            · {fileExt}{(member?.has_pdf ?? doc.current_has_pdf) && fileExt !== 'PDF' ? ' · PDF' : ''}
           </span>
+
           {member?.fixed_version_id && <span className="fixed-tag" title={member.fixed_label
             ? '此资料集使用固定版本' : '固定版已在回收站，暂时使用当前版'}>
             <Pin size={11}/>{member.fixed_label || '已移除'}
           </span>}
+
+          {isFinal && (
+            <span className="list-final-badge" title={isEn ? 'Finalized' : '已定稿'}>
+              <CheckCircle2 size={11.5} />
+              <span>{isEn ? 'Final' : '已定稿'}</span>
+            </span>
+          )}
         </div>
       </button>
       {showProjects && (
@@ -219,8 +290,8 @@ export const ListColumn: React.FC<ListColumnProps> = ({
           </div>
         </>}
         <div className="list-search-row">
-          {onExpandNav && <button className="btn-icon" title="展开导航栏" onClick={onExpandNav}><ChevronsRight size={16} /></button>}
-          <div className="inline-search-wrap">
+          {onExpandNav && <button className="btn-icon" title={isEn ? 'Expand sidebar' : '展开导航栏'} onClick={onExpandNav}><ChevronsRight size={16} /></button>}
+          <div className="inline-search-wrap" ref={filterWrapRef}>
             <Search size={13} className="inline-search-icon" />
             <input
               className="inline-search"
@@ -230,6 +301,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
             />
             {searchText ? (
               <button
+                type="button"
                 className="inline-search-clear"
                 onClick={() => onSearchTextChange('')}
                 aria-label="清除搜索"
@@ -246,6 +318,59 @@ export const ListColumn: React.FC<ListColumnProps> = ({
                 Ctrl K
               </button>
             )}
+            {showStatusFilter && onFilterStatusChange && (
+              <div className="popover-wrap inline-filter-wrap">
+                <button
+                  type="button"
+                  className={`inline-filter-btn ${filterStatus ? 'active' : ''}`}
+                  aria-label={isEn ? 'Filter status' : '按状态筛选'}
+                  aria-expanded={filterOpen}
+                  title={isEn ? 'Filter by status' : '筛选状态（全部 / 迭代中 / 已定稿）'}
+                  onClick={() => setFilterOpen((v) => !v)}
+                >
+                  <ListFilter size={13} />
+                </button>
+                {filterOpen && (
+                  <div className="popover-menu list-filter-popover">
+                    <button
+                      type="button"
+                      className={`popover-item ${!filterStatus ? 'selected' : ''}`}
+                      onClick={() => {
+                        onFilterStatusChange('');
+                        setFilterOpen(false);
+                      }}
+                    >
+                      <span style={{ flex: 1 }}>{isEn ? 'All documents' : '全部文档'}</span>
+                      {!filterStatus && <Check size={12} />}
+                    </button>
+                    <button
+                      type="button"
+                      className={`popover-item ${filterStatus === 'iterating' ? 'selected' : ''}`}
+                      onClick={() => {
+                        onFilterStatusChange(filterStatus === 'iterating' ? '' : 'iterating');
+                        setFilterOpen(false);
+                      }}
+                    >
+                      <span style={{ flex: 1 }}>{isEn ? 'Iterating' : '迭代中'}</span>
+                      {iteratingCount > 0 && <span className="popover-count">{iteratingCount}</span>}
+                      {filterStatus === 'iterating' && <Check size={12} />}
+                    </button>
+                    <button
+                      type="button"
+                      className={`popover-item ${filterStatus === 'final' ? 'selected' : ''}`}
+                      onClick={() => {
+                        onFilterStatusChange(filterStatus === 'final' ? '' : 'final');
+                        setFilterOpen(false);
+                      }}
+                    >
+                      <span style={{ flex: 1 }}>{isEn ? 'Finalized' : '已定稿'}</span>
+                      {finalCount > 0 && <span className="popover-count">{finalCount}</span>}
+                      {filterStatus === 'final' && <Check size={12} />}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
         {chosen.length ? <div className="collection-actions">
@@ -260,25 +385,6 @@ export const ListColumn: React.FC<ListColumnProps> = ({
             <ArrowUpDown size={13}/>{sortNames[collection.sort_mode]}
           </button>
         </div>}
-        {showStatusFilter && onFilterStatusChange && (iteratingCount > 0 || filterStatus === 'iterating') && (
-          <div className="list-status-strip" role="group" aria-label={isEn ? 'Status filter' : '状态筛选'}>
-            <button
-              type="button"
-              className={`list-status-pill ${!filterStatus ? 'active' : ''}`}
-              onClick={() => onFilterStatusChange('')}
-            >
-              {isEn ? 'All' : '全部'}
-            </button>
-            <button
-              type="button"
-              className={`list-status-pill ${filterStatus === 'iterating' ? 'active' : ''}`}
-              onClick={() => onFilterStatusChange(filterStatus === 'iterating' ? '' : 'iterating')}
-            >
-              {isEn ? 'Iterating' : '迭代中'}
-              {iteratingCount > 0 && <span className="list-status-count">{iteratingCount}</span>}
-            </button>
-          </div>
-        )}
         {hasFilters && (
           <div className="active-filter-row">
             {filterModel && (
@@ -331,12 +437,20 @@ export const ListColumn: React.FC<ListColumnProps> = ({
             </div>
           </div>
         ) : (
-          groupedDocs.map((group) => (
-            <div key={group.label}>
-              {group.label && <div className="date-group-header">{group.label}</div>}
-              {group.items.map((doc) => renderDocCard(doc))}
-            </div>
-          ))
+          groupedDocs.map((group) => {
+            const isDateGrouped =
+              !collection &&
+              !recent &&
+              group.label !== '' &&
+              group.label !== '置顶' &&
+              group.label !== 'Pinned';
+            return (
+              <div key={group.label}>
+                {group.label && <div className="date-group-header">{group.label}</div>}
+                {group.items.map((doc) => renderDocCard(doc, isDateGrouped))}
+              </div>
+            );
+          })
         )}
       </div>
     </section>

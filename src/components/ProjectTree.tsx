@@ -34,7 +34,7 @@ export function ProjectTree({ locale = 'zh-CN' }: { locale?: 'zh-CN' | 'en' }) {
             onPointerDown={e => startLibraryDrag(e, { kind, id: item.id, parent }, item.name, perform)}>
             <Icon size={15} style={{color: selected ? undefined : item.color || undefined}}/>
             <span className="nav-item-label">{item.name}</span>
-            <span className="nav-count">{count}</span>
+            {count > 0 && <span className="nav-count">{count}</span>}
           </button>
           <button className="space-more" title={item.name + '的操作'} onClick={e => itemMenu(e,kind,item)}>
             <MoreHorizontal size={15}/>
@@ -52,7 +52,5 @@ export function ProjectTree({ locale = 'zh-CN' }: { locale?: 'zh-CN' | 'en' }) {
     </div>
     {data.projects.map(p => row('project',p))}
     {data.collections.filter(c => !c.project_id).map(c => row('collection',c))}
-    {!data.projects.length && !data.collections.length &&
-      <button className="space-empty" onClick={create}>{isEn ? '+ New project or collection' : '＋ 创建项目或资料集'}</button>}
   </div>;
 }

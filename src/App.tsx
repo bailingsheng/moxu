@@ -2,22 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Plus,
   ArrowLeftRight,
-  Pin,
-  PanelRight,
-  MoreHorizontal,
-  Trash2,
-  Tag,
   Upload,
   Layers,
-  ChevronDown,
-  Check,
-  LockKeyhole,
   GitFork,
 } from 'lucide-react';
 import type {
   AppLocale,
   AppStylePreset,
-  DocStatus,
   DocumentDetail,
   DocumentSummary,
   Facets,
@@ -28,7 +19,6 @@ import type {
 import { api, isElectronApp, setUnauthorizedHandler } from './api';
 import { DEFAULT_SEND_NAME_TEMPLATES, normalizeSendNameTemplates } from '../shared/sendName';
 import { t } from './i18n';
-import { STATUS_META } from './utils';
 import { emptyLibrary, LibraryContext, useLibraryController, collectionList } from './library';
 import { LibraryOverlays } from './components/LibraryDialog';
 import { ProjectOverview } from './components/ProjectOverview';
@@ -38,7 +28,7 @@ const WorkArea = React.lazy(() => import('./work/WorkArea'));
 import { Sidebar, isCollabView, type CollabView, type NavView, type WorkspaceMode } from './components/Sidebar';
 import { ListColumn } from './components/ListColumn';
 import { VersionRail } from './components/VersionRail';
-import { PreviewPane } from './components/PreviewPane';
+import { PreviewPane, type OutlineState } from './components/PreviewPane';
 import { DiffViewer } from './components/DiffViewer';
 import { GraphView } from './components/GraphView';
 import { CaptureModal, type CaptureContext } from './components/CaptureModal';
@@ -87,7 +77,6 @@ export function App() {
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [activeDoc, setActiveDoc] = useState<DocumentDetail | null>(null);
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
-  const [titleDraft, setTitleDraft] = useState('');
 
   const [railOverride, setRailOverride] = useState<boolean | null>(null);
   const [sidebarHidden, setSidebarHidden] = useState(false);
@@ -107,8 +96,6 @@ export function App() {
   const [watcherOpen, setWatcherOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -224,9 +211,6 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((v) => !v);
-      } else if (e.key === 'Escape') {
-        setMenuOpen(false);
-        setStatusMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -335,8 +319,6 @@ export function App() {
         setFilterCategory('');
         setFilterStatus('');
       }
-      setMenuOpen(false);
-      setStatusMenuOpen(false);
       setDiffMode(false);
       setGraphMode(false);
       setFocusMode(false);
@@ -503,7 +485,6 @@ export function App() {
           try { localStorage.setItem('moxu_recent_docs',JSON.stringify(ids)); } catch { /* optional local history */ }
           return ids;
         });
-        setTitleDraft(detail.title);
         const targetVer =
           (preferredVersionId && detail.versions.find((v) => v.id === preferredVersionId)?.id) ||
           (detail.current_version_id && detail.versions.find((v) => v.id === detail.current_version_id)?.id) ||
@@ -691,7 +672,18 @@ export function App() {
     };
   }, []);
 
+  const [railTab, setRailTab] = useState<'versions' | 'outline'>('versions');
+  const [outlineState, setOutlineState] = useState<OutlineState>({
+    headings: [],
+    label: '目录',
+    activeIndex: 0,
+    jumpTo: () => {},
+  });
+  const [stickyTitleVisible, setStickyTitleVisible] = useState(false);
+  const [renameSignal, setRenameSignal] = useState(0);
+
   const activeDocId = activeDoc?.id ?? null;
+  const activeVersionCount = activeDoc?.versions.length ?? 0;
   useEffect(() => {
     const query = window.matchMedia('(max-width: 1150px)');
     const resize = () => setNarrow(query.matches);
@@ -704,15 +696,29 @@ export function App() {
     if (!activeDocId) setFocusMode(false);
   }, [activeDocId, narrow]);
 
+  useEffect(() => {
+    setStickyTitleVisible(false);
+    setRailTab(activeVersionCount > 1 ? 'versions' : 'outline');
+  }, [activeDocId, activeVersionCount]);
+
   const focused = focusMode && !graphMode && !diffMode && !!activeDoc;
-  const showVersionRail = !focused && !graphMode &&
-    (railOverride ?? (!narrow && (activeDoc?.versions.length ?? 0) > 1));
+  const hasOutline = outlineState.headings.length > 0;
+  const showVersionRail =
+    !graphMode &&
+    (focused
+      ? railOverride === true
+      : railOverride ?? (!narrow && (activeVersionCount > 1 || hasOutline)));
   useEffect(() => {
     const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented ||
-          document.querySelector('.modal-backdrop, .popover-menu, .rename-send-popover, .reading-outline')) return;
-      if (focused) setFocusMode(false);
-      else if (narrow && showVersionRail) setRailOverride(false);
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        document.querySelector('.modal-backdrop, .popover-menu, .rename-send-popover, .reading-outline')
+      ) {
+        return;
+      }
+      if ((narrow || focused) && showVersionRail) setRailOverride(false);
+      else if (focused) setFocusMode(false);
     };
     window.addEventListener('keydown', dismiss);
     return () => window.removeEventListener('keydown', dismiss);
@@ -785,22 +791,8 @@ export function App() {
     }
   };
 
-  const handleRenameCommit = async () => {
-    if (!activeDoc) return;
-    const trimmed = titleDraft.trim();
-    if (!trimmed || trimmed === activeDoc.title) {
-      setTitleDraft(activeDoc.title);
-      return;
-    }
-    const updated = await api.updateDocument(activeDoc.id, { title: trimmed });
-    if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
-    await refreshAll();
-    showToast('已更新文档标题');
-  };
-
   const handleDeleteCurrentDocument = async () => {
     if (!activeDoc) return;
-    setMenuOpen(false);
     if (
       !window.confirm(
         `确定将文档「${activeDoc.title}」（共 ${activeDoc.versions.length} 个版本）移入回收站？`
@@ -846,7 +838,6 @@ export function App() {
 
   const handleEditCategory = async () => {
     if (!activeDoc) return;
-    setMenuOpen(false);
     const next = window.prompt('修改轻量标签：', activeDoc.category);
     if (next === null) return;
     const updated = await api.updateDocument(activeDoc.id, { category: next.trim() || '默认' });
@@ -883,13 +874,7 @@ export function App() {
 
   return (
     <LibraryContext.Provider value={spaces}>
-    <div
-      className={shellClasses}
-      onClick={() => {
-        if (menuOpen) setMenuOpen(false);
-        if (statusMenuOpen) setStatusMenuOpen(false);
-      }}
-    >
+    <div className={shellClasses}>
       <Sidebar
         onCollapse={() => setSidebarHidden(true)}
         locale={locale}
@@ -945,7 +930,9 @@ export function App() {
         locale={locale}
         showProjects={showProjects}
         showStatusFilter={view === 'all'}
+        hideFinalBadge={view === 'final'}
         iteratingCount={facets ? Math.max(0, facets.stats.total_documents - facets.stats.final_documents) : 0}
+        finalCount={facets?.stats.final_documents ?? 0}
         recent={view === 'recent'}
         onExpandNav={sidebarHidden ? () => setSidebarHidden(false) : undefined}
         documents={loadedKey === filterKey || searchText ? visibleDocs : []}
@@ -987,320 +974,319 @@ export function App() {
       <main className="workspace-column">
         {activeDoc && activeVersion ? (
           <>
-            <header className="workspace-header app-drag">
-              <div className="workspace-title-area">
-                <input
-                  className="doc-title-input app-no-drag"
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  onBlur={handleRenameCommit}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                  }}
-                  title="点击可直接重命名文档主题"
-                />
+            {(() => {
+              const docCollection =
+                collection ||
+                spaces.data.collections.find((c) =>
+                  spaces.data.members.some((m) => m.collection_id === c.id && m.document_id === activeDoc.id)
+                ) ||
+                null;
+              const docProject = docCollection?.project_id
+                ? spaces.data.projects.find((p) => p.id === docCollection.project_id) || null
+                : spaces.data.projects.find((p) =>
+                    spaces.data.projectMembers.some((pm) => pm.project_id === p.id && pm.document_id === activeDoc.id)
+                  ) || null;
+              const fixedMember = collection ? spaces.members.get(activeDoc.id) : undefined;
+              const showStickyNow = stickyTitleVisible || diffMode || graphMode;
 
-                <div className="popover-wrap app-no-drag" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    className={`status-trigger ${statusMenuOpen ? 'open' : ''}`}
-                    onClick={() => {
-                      setStatusMenuOpen((v) => !v);
-                      setMenuOpen(false);
-                    }}
-                    title="切换文档状态"
-                  >
-                    <span className="model-dot" style={{ background: STATUS_META[activeDoc.status].dot }} />
-                    <span>{t(locale, activeDoc.status)}</span>
-                    <ChevronDown size={11} style={{ opacity: 0.55 }} />
-                  </button>
-
-                  {statusMenuOpen && (
-                    <div className="popover-menu status-popover">
-                      {(['iterating', 'final'] as DocStatus[]).map((st) => {
-                        const isSelected = activeDoc.status === st;
-                        return (
-                          <button
-                            key={st}
-                            type="button"
-                            className={`popover-item ${isSelected ? 'selected' : ''}`}
-                            onClick={async () => {
-                              setStatusMenuOpen(false);
-                              if (st === activeDoc.status) return;
-                              const updated = await api.updateDocument(activeDoc.id, { status: st });
-                              if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
-                              await refreshAll();
-                            }}
-                          >
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 1 }}>
-                              <span className="model-dot" style={{ background: STATUS_META[st].dot }} />
-                              <span>{t(locale, st)}</span>
-                            </span>
-                            {isSelected && <Check size={12} style={{ color: 'var(--text-muted)' }} />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="workspace-actions app-no-drag">
-                <button
-                  className={`btn-outline ${diffMode ? 'active' : ''}`}
-                  disabled={activeDoc.versions.length < 2}
-                  onClick={() => (diffMode ? setDiffMode(false) : openDiffForVersion())}
-                  title={activeDoc.versions.length < 2 ? '至少需要 2 个版本才可对比' : '对比任意两个版本差异'}
-                >
-                  <ArrowLeftRight size={13} />
-                  <span>{diffMode ? t(locale, 'exitDiff') : t(locale, 'compareDiff')}</span>
-                </button>
-
-                <button
-                  className={`btn-outline ${graphMode ? 'active' : ''}`}
-                  onClick={() => {
-                    setDiffMode(false);
-                    setGraphMode((v) => !v);
-                  }}
-                  title="查看单文档演进脉络图（横向版本 × 纵向 AI 泳道）"
-                >
-                  <GitFork size={13} />
-                  <span>{graphMode ? t(locale, 'exitDiff') : locale === 'en' ? 'Graph' : '脉络图'}</span>
-                </button>
-
-                {!showVersionRail && !graphMode && !focused && (
-                  <button className="btn-icon" title="展开版本演进栏" onClick={() => setRailOverride(true)}>
-                    <PanelRight size={16} />
-                  </button>
-                )}
-                <div className="popover-wrap" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    className={`btn-icon ${menuOpen ? 'active' : ''}`}
-                    onClick={() => setMenuOpen((v) => !v)}
-                    title="更多操作"
-                  >
-                    <MoreHorizontal size={15} />
-                  </button>
-                  {menuOpen && (
-                    <div className="popover-menu">
-                      <button
-                        className="popover-item"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          setCaptureContext({ targetDocId: activeDoc.id, parentVersion: null, initialFile: null });
-                          setCaptureOpen(true);
-                        }}
+              return (
+                <>
+                  <header className="workspace-header workspace-window-bar app-drag">
+                    <div className="workspace-crumb-bar">
+                      {showProjects && (docProject || docCollection) && (
+                        <nav className="workspace-breadcrumb app-no-drag" aria-label={locale === 'en' ? 'Path' : '归属路径'}>
+                          {docProject && (
+                            <button
+                              type="button"
+                              className="crumb-link"
+                              onClick={() => navigate('project', docProject.id)}
+                            >
+                              {docProject.name}
+                            </button>
+                          )}
+                          {docProject && docCollection && <span className="crumb-sep">›</span>}
+                          {docCollection && (
+                            <button
+                              type="button"
+                              className="crumb-link"
+                              onClick={() => navigate('collection', docCollection.id)}
+                            >
+                              {docCollection.name}
+                            </button>
+                          )}
+                        </nav>
+                      )}
+                      <span
+                        className={`workspace-sticky-title ${showStickyNow ? 'visible' : ''}`}
+                        title={activeDoc.title}
                       >
-                        <Plus size={13} />
-                        {t(locale, 'newVersion')}
-                      </button>
-                      {showWorkflow && (
-                        <button className="popover-item" onClick={() => {
-                          setMenuOpen(false);
-                          const task = work.tasks.find(t => t.docId === activeDoc.id && !t.finished);
-                          if (task) navigate('workflows',task.id);
-                          else {
-                            setWorkSeed({docId: activeDoc.id, versionId: activeVersion.id, title:activeDoc.title,
-                              model:activeVersion.ai_model, collectionId:collection?.id, preferFlow: true});
-                            navigate('workflows','new');
-                          }
-                        }}><GitFork size={13}/>{work.tasks.some(t => t.docId === activeDoc.id && !t.finished) ? '查看工作流' : '从此版创建工作流'}</button>
-                      )}
-                      {showProjects && (
-                        <button className="popover-item" onClick={() => {
-                          setMenuOpen(false);
-                          spaces.setDialog({ type:'assign', ids:[activeDoc.id] });
-                        }}><Layers size={13}/>添加到资料集</button>
-                      )}
-                      {collection && spaces.members.has(activeDoc.id) && (
-                        <button className="popover-item" onClick={() => {
-                          setMenuOpen(false);
-                          spaces.setDialog({ type:'fix', member:spaces.members.get(activeDoc.id)! });
-                        }}><Pin size={13}/>资料集使用的版本</button>
-                      )}
-                      <button
-                        className="popover-item"
-                        onClick={async () => {
-                          setMenuOpen(false);
-                          const updated = await api.updateDocument(activeDoc.id, { pinned: !activeDoc.pinned });
+                        {activeDoc.title}
+                      </span>
+                    </div>
+
+                    {(diffMode || graphMode) && (
+                      <div className="workspace-actions app-no-drag">
+                        {diffMode && (
+                          <button className="btn-outline active" onClick={() => setDiffMode(false)}>
+                            <ArrowLeftRight size={13} />
+                            <span>{t(locale, 'exitDiff')}</span>
+                          </button>
+                        )}
+                        {graphMode && (
+                          <button className="btn-outline active" onClick={() => setGraphMode(false)}>
+                            <GitFork size={13} />
+                            <span>{t(locale, 'exitDiff')}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </header>
+
+                  <div className="workspace-body">
+                    {graphMode ? (
+                      <GraphView
+                        versions={activeDoc.versions}
+                        currentVersionId={activeDoc.current_version_id}
+                        selectedVersionId={activeVersion.id}
+                        onOpenVersion={(verId) => {
+                          setSelectedVersionId(verId);
+                          setPreviewFormat('source');
+                          setGraphMode(false);
+                          setDiffMode(false);
+                        }}
+                        versionLocked={Boolean(activeDoc.version_locked)}
+                        onSetCurrentVersion={toggleVersionLock}
+                        onComparePair={(leftId, rightId) => {
+                          setDiffLeftId(leftId);
+                          setDiffRightId(rightId);
+                          setGraphMode(false);
+                          setDiffMode(true);
+                        }}
+                        onDragOutVersion={handleStartDragOut}
+                        onClose={() => setGraphMode(false)}
+                      />
+                    ) : diffMode && activeDoc.versions.length >= 2 ? (
+                      <DiffViewer
+                        versions={activeDoc.versions}
+                        leftVersionId={diffLeftId}
+                        rightVersionId={diffRightId}
+                        onChangeLeft={setDiffLeftId}
+                        onChangeRight={setDiffRightId}
+                        onClose={() => setDiffMode(false)}
+                      />
+                    ) : (
+                      <PreviewPane
+                        key={activeVersion.id}
+                        locale={locale}
+                        focused={focused}
+                        onToggleFocus={() => {
+                          setRailOverride(null);
+                          setFocusMode((prev) => !prev);
+                        }}
+                        showRightRail={showVersionRail}
+                        onOpenRightRail={() => {
+                          if (railTab === 'outline' && !hasOutline) setRailTab('versions');
+                          setRailOverride(true);
+                        }}
+                        version={activeVersion}
+                        docTitle={activeDoc.title}
+                        docStatus={activeDoc.status}
+                        onChangeDocStatus={async (st) => {
+                          const updated = await api.updateDocument(activeDoc.id, { status: st });
                           if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
                           await refreshAll();
-                          showToast(updated.pinned ? '已置顶文档' : '已取消置顶');
                         }}
-                      >
-                        <Pin size={13} />
-                        {activeDoc.pinned ? '取消置顶' : '置顶此文档'}
-                      </button>
-                      <button className="popover-item" onClick={() => {
-                        setMenuOpen(false);
-                        void toggleVersionLock(activeVersion.id);
-                      }}>
-                        <LockKeyhole size={13} />
-                        {activeDoc.version_locked && activeDoc.current_version_id === activeVersion.id
-                          ? '解除版本锁定' : '锁定此版为正式版'}
-                      </button>
-                      <div className="popover-divider" />
-                      <button className="popover-item" onClick={handleEditCategory}>
-                        <Tag size={13} />
-                        标签：{activeDoc.category}
-                      </button>
-                      <button className="popover-item danger" onClick={handleDeleteCurrentDocument}>
-                        <Trash2 size={13} />
-                        删除整篇文档
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </header>
-
-            <div className="workspace-body">
-              {graphMode ? (
-                <GraphView
-                  versions={activeDoc.versions}
-                  currentVersionId={activeDoc.current_version_id}
-                  selectedVersionId={activeVersion.id}
-                  onOpenVersion={(verId) => {
-                    setSelectedVersionId(verId);
-                    setPreviewFormat('source');
-                    setGraphMode(false);
-                    setDiffMode(false);
-                  }}
-                  versionLocked={Boolean(activeDoc.version_locked)}
-                  onSetCurrentVersion={toggleVersionLock}
-                  onComparePair={(leftId, rightId) => {
-                    setDiffLeftId(leftId);
-                    setDiffRightId(rightId);
-                    setGraphMode(false);
-                    setDiffMode(true);
-                  }}
-                  onDragOutVersion={handleStartDragOut}
-                  onClose={() => setGraphMode(false)}
-                />
-              ) : diffMode && activeDoc.versions.length >= 2 ? (
-                <DiffViewer
-                  versions={activeDoc.versions}
-                  leftVersionId={diffLeftId}
-                  rightVersionId={diffRightId}
-                  onChangeLeft={setDiffLeftId}
-                  onChangeRight={setDiffRightId}
-                  onClose={() => setDiffMode(false)}
-                />
-              ) : (
-                <PreviewPane
-                  key={activeVersion.id}
-                  locale={locale}
-                  focused={focused}
-                  onToggleFocus={() => setFocusMode((prev) => !prev)}
-                  version={activeVersion}
-                  docTitle={activeDoc.title}
-                  parentVersion={parentVersion}
-                  showVersionLabel={!showVersionRail && activeDoc.versions.length > 1}
-                  locked={Boolean(activeDoc.version_locked && activeDoc.current_version_id === activeVersion.id)}
-                  previewFormat={previewFormat}
-                  onChangePreviewFormat={setPreviewFormat}
-                  sendTemplates={sendTemplates}
-                  onUpdateSendTemplates={handleUpdateSendTemplates}
-                  onBranchFrom={() => {
-                    setCaptureContext({
-                      targetDocId: activeDoc.id,
-                      parentVersion: activeVersion,
-                      initialFile: null,
-                    });
-                    setCaptureOpen(true);
-                  }}
-                  onDragOutVersion={handleStartDragOut}
-                  onDragOutVersionPdf={handleStartDragOutPdf}
-                  onVersionPdfChanged={(updatedVer) => {
-                    setActiveDoc((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            versions: prev.versions.map((v) => (v.id === updatedVer.id ? updatedVer : v)),
+                        onRenameDocTitle={async (nextTitle) => {
+                          const updated = await api.updateDocument(activeDoc.id, { title: nextTitle });
+                          if (selectedDocIdRef.current === updated.id) {
+                            setActiveDoc(updated);
                           }
-                        : prev
-                    );
-                  }}
-                  onSaveNewVersionFromEdit={async ({ contentText, aiModel, note, setAsCurrent }) => {
-                    const created = await api.addVersionText(activeDoc.id, {
-                      parentVersionId: activeVersion.id,
-                      aiModel,
-                      note,
-                      contentText,
-                      fileExt: activeVersion.file_ext || '.md',
-                      setAsCurrent: setAsCurrent && !activeDoc.version_locked,
-                    });
-                    await loadDocument(activeDoc.id, created.id);
-                    await refreshAll();
-                    showToast(`已保存为新版本 ${created.version_label}`);
-                  }}
-                  onUpdateMeta={async (patch) => {
-                    await api.updateVersion(activeVersion.id, patch);
-                    await loadDocument(activeDoc.id, activeVersion.id);
-                    await refreshAll();
-                    showToast('已更新版本信息');
-                  }}
-                  onDeleteVersion={handleDeleteSelectedVersion}
-                  onToast={showToast}
-                />
-              )}
-              {narrow && showVersionRail && (
-                <button className="rail-backdrop" aria-label="关闭版本演进栏" onClick={() => setRailOverride(false)} />
-              )}
-              {!graphMode && (
-                <div className="rail-slot" inert={!showVersionRail} data-open={showVersionRail}>
-                  <VersionRail
-                    locale={locale}
-                    versions={activeDoc.versions}
-                    versionLocked={Boolean(activeDoc.version_locked)}
-                    onCollapse={() => setRailOverride(false)}
-                    onCompare={openDiffForVersion}
-                    currentVersionId={activeDoc.current_version_id}
-                    selectedVersionId={diffMode ? diffRightId : activeVersion.id}
-                    previewFormat={previewFormat}
-                    onSelectVersion={(verId) => {
-                      if (narrow) setRailOverride(false);
-                      setSelectedVersionId(verId);
-                      setPreviewFormat('source');
-                      if (diffMode) setDiffRightId(verId);
-                    }}
-                    onSelectVersionPdf={(verId) => {
-                      if (narrow) setRailOverride(false);
-                      setSelectedVersionId(verId);
-                      setDiffMode(false);
-                      setGraphMode(false);
-                      setPreviewFormat('pdf');
-                    }}
-                    onOpenVersionExternally={async (ver) => {
-                      try {
-                        await api.openVersionExternally(ver.id, true);
-                        showToast(`已直接打开 ${ver.version_label}，保存 (Ctrl+S) 后自动生成新版`);
-                      } catch (err: unknown) {
-                        showToast(err instanceof Error ? err.message : '打开失败');
-                      }
-                    }}
-                    onOpenVersionPdfExternally={async (verId) => {
-                      try {
-                        await api.openVersionPdfExternally(verId);
-                      } catch (err: unknown) {
-                        showToast(err instanceof Error ? err.message : '打开 PDF 失败');
-                      }
-                    }}
-                    onCopyVersionPdf={async (verId) => {
-                      try {
-                        await api.copyVersionPdfToClipboard(verId);
-                        showToast('已复制 PDF 文件，切到微信按 Ctrl+V 即可直接发送');
-                      } catch (err: unknown) {
-                        showToast(err instanceof Error ? err.message : '复制 PDF 失败');
-                      }
-                    }}
-                    onDragOutVersion={handleStartDragOut}
-                    onDragOutVersionPdf={handleStartDragOutPdf}
-                    onSetCurrentVersion={toggleVersionLock}
-                  />
-                </div>
-              )}
-            </div>
+                          await refreshAll();
+                          showToast('已更新文档标题');
+                        }}
+                        renameSignal={renameSignal}
+                        parentVersion={parentVersion}
+                        isCurrentVersion={activeDoc.current_version_id === activeVersion.id || !activeDoc.current_version_id}
+                        isCollectionFixed={Boolean(fixedMember?.fixed_version_id === activeVersion.id)}
+                        onJumpToCurrentVersion={
+                          activeDoc.current_version_id && activeDoc.current_version_id !== activeVersion.id
+                            ? () => {
+                                setSelectedVersionId(activeDoc.current_version_id);
+                                setPreviewFormat('source');
+                              }
+                            : undefined
+                        }
+                        locked={Boolean(activeDoc.version_locked && activeDoc.current_version_id === activeVersion.id)}
+                        previewFormat={previewFormat}
+                        onChangePreviewFormat={setPreviewFormat}
+                        onStickyTitleChange={setStickyTitleVisible}
+                        onOutlineChange={setOutlineState}
+                        docActions={{
+                          pinned: Boolean(activeDoc.pinned),
+                          category: activeDoc.category,
+                          versionCount: activeDoc.versions.length,
+                          canCompare: activeDoc.versions.length >= 2,
+                          showProjects,
+                          showWorkflow,
+                          hasActiveWorkflow: work.tasks.some((wk) => wk.docId === activeDoc.id && !wk.finished),
+                          hasCollectionMembership: Boolean(collection && spaces.members.has(activeDoc.id)),
+                          onRenameDoc: () => setRenameSignal((n) => n + 1),
+                          onAddNewVersion: () => {
+                            setCaptureContext({ targetDocId: activeDoc.id, parentVersion: null, initialFile: null });
+                            setCaptureOpen(true);
+                          },
+                          onTogglePin: async () => {
+                            const updated = await api.updateDocument(activeDoc.id, { pinned: !activeDoc.pinned });
+                            if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
+                            await refreshAll();
+                            showToast(updated.pinned ? '已置顶文档' : '已取消置顶');
+                          },
+                          onAssignCollections: () => spaces.setDialog({ type: 'assign', ids: [activeDoc.id] }),
+                          onFixCollectionVersion: () => {
+                            if (fixedMember) spaces.setDialog({ type: 'fix', member: fixedMember });
+                          },
+                          onOpenWorkflow: () => {
+                            const task = work.tasks.find((wk) => wk.docId === activeDoc.id && !wk.finished);
+                            if (task) navigate('workflows', task.id);
+                            else {
+                              setWorkSeed({
+                                docId: activeDoc.id,
+                                versionId: activeVersion.id,
+                                title: activeDoc.title,
+                                model: activeVersion.ai_model,
+                                collectionId: collection?.id,
+                                preferFlow: true,
+                              });
+                              navigate('workflows', 'new');
+                            }
+                          },
+                          onEditCategory: handleEditCategory,
+                          onCompare: () => openDiffForVersion(),
+                          onToggleGraph: () => {
+                            setDiffMode(false);
+                            setGraphMode((v) => !v);
+                          },
+                          onToggleVersionLock: () => void toggleVersionLock(activeVersion.id),
+                          onDeleteDoc: handleDeleteCurrentDocument,
+                        }}
+                        sendTemplates={sendTemplates}
+                        onUpdateSendTemplates={handleUpdateSendTemplates}
+                        onBranchFrom={() => {
+                          setCaptureContext({
+                            targetDocId: activeDoc.id,
+                            parentVersion: activeVersion,
+                            initialFile: null,
+                          });
+                          setCaptureOpen(true);
+                        }}
+                        onDragOutVersion={handleStartDragOut}
+                        onDragOutVersionPdf={handleStartDragOutPdf}
+                        onVersionPdfChanged={(updatedVer) => {
+                          setActiveDoc((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  versions: prev.versions.map((v) => (v.id === updatedVer.id ? updatedVer : v)),
+                                }
+                              : prev
+                          );
+                        }}
+                        onSaveNewVersionFromEdit={async ({ contentText, aiModel, note, setAsCurrent }) => {
+                          const created = await api.addVersionText(activeDoc.id, {
+                            parentVersionId: activeVersion.id,
+                            aiModel,
+                            note,
+                            contentText,
+                            fileExt: activeVersion.file_ext || '.md',
+                            setAsCurrent: setAsCurrent && !activeDoc.version_locked,
+                          });
+                          await loadDocument(activeDoc.id, created.id);
+                          await refreshAll();
+                          showToast(`已保存为新版本 ${created.version_label}`);
+                        }}
+                        onUpdateMeta={async (patch) => {
+                          await api.updateVersion(activeVersion.id, patch);
+                          await loadDocument(activeDoc.id, activeVersion.id);
+                          await refreshAll();
+                          showToast('已更新版本信息');
+                        }}
+                        onDeleteVersion={handleDeleteSelectedVersion}
+                        onToast={showToast}
+                      />
+                    )}
+                    {(narrow || focused) && showVersionRail && (
+                      <button
+                        className="rail-backdrop"
+                        aria-label="关闭右栏"
+                        onClick={() => setRailOverride(false)}
+                      />
+                    )}
+                    {!graphMode && (
+                      <div className="rail-slot" inert={!showVersionRail} data-open={showVersionRail}>
+                        <VersionRail
+                          locale={locale}
+                          activeTab={railTab}
+                          onTabChange={setRailTab}
+                          outline={outlineState}
+                          versions={activeDoc.versions}
+                          collectionFixedVersionId={fixedMember?.fixed_version_id || null}
+                          versionLocked={Boolean(activeDoc.version_locked)}
+                          diffMode={diffMode}
+                          onCollapse={() => setRailOverride(false)}
+                          onCompare={openDiffForVersion}
+                          onOpenGraph={() => {
+                            setDiffMode(false);
+                            setGraphMode(true);
+                          }}
+                          currentVersionId={activeDoc.current_version_id}
+                          selectedVersionId={diffMode ? diffRightId : activeVersion.id}
+                          previewFormat={previewFormat}
+                          onSelectVersion={(verId) => {
+                            if (narrow || focused) setRailOverride(false);
+                            setSelectedVersionId(verId);
+                            setPreviewFormat('source');
+                            if (diffMode) setDiffRightId(verId);
+                          }}
+                          onSelectVersionPdf={(verId) => {
+                            if (narrow || focused) setRailOverride(false);
+                            setSelectedVersionId(verId);
+                            setDiffMode(false);
+                            setGraphMode(false);
+                            setPreviewFormat('pdf');
+                          }}
+                          onOpenVersionExternally={async (ver) => {
+                            try {
+                              await api.openVersionExternally(ver.id, true);
+                              showToast(`已直接打开 ${ver.version_label}，保存 (Ctrl+S) 后自动生成新版`);
+                            } catch (err: unknown) {
+                              showToast(err instanceof Error ? err.message : '打开失败');
+                            }
+                          }}
+                          onOpenVersionPdfExternally={async (verId) => {
+                            try {
+                              await api.openVersionPdfExternally(verId);
+                            } catch (err: unknown) {
+                              showToast(err instanceof Error ? err.message : '打开 PDF 失败');
+                            }
+                          }}
+                          onCopyVersionPdf={async (verId) => {
+                            try {
+                              await api.copyVersionPdfToClipboard(verId);
+                              showToast('已复制 PDF 文件，切到微信按 Ctrl+V 即可直接发送');
+                            } catch (err: unknown) {
+                              showToast(err instanceof Error ? err.message : '复制 PDF 失败');
+                            }
+                          }}
+                          onDragOutVersion={handleStartDragOut}
+                          onDragOutVersionPdf={handleStartDragOutPdf}
+                          onSetCurrentVersion={toggleVersionLock}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
           </>
         ) : collection ? (
           <div className="empty-state app-drag">

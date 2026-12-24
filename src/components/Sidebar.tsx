@@ -231,7 +231,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {item.icon}
                 <span className="nav-item-label">{item.label}</span>
               </span>
-              {item.count !== undefined && <span className="nav-count">{item.count}</span>}
+              {item.count !== undefined && item.count > 0 && <span className="nav-count">{item.count}</span>}
             </button>
           ))}
         </div>
@@ -247,7 +247,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <Workflow size={15} />
                 <span className="nav-item-label">{isEn ? 'All Workflows' : '全部工作流'}</span>
               </span>
-              <span className="nav-count">{work.tasks.length}</span>
+              {work.tasks.length > 0 && <span className="nav-count">{work.tasks.length}</span>}
             </button>
             <button
               className={`nav-item ${view === 'templates' ? 'active' : ''}`}
@@ -257,7 +257,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <LayoutTemplate size={14} />
                 <span className="nav-item-label">{isEn ? 'My Templates' : '我的模板'}</span>
               </span>
-              <span className="nav-count">{work.templates.length}</span>
+              {work.templates.length > 0 && <span className="nav-count">{work.templates.length}</span>}
             </button>
           </div>
         )}
@@ -330,9 +330,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <ChevronRight size={11} className="nav-section-chevron" />
                 <span>{t(locale, 'tags')}</span>
-                {!showTags && (
-                  <span style={{ opacity: 0.78, marginLeft: 2 }}>{facets.categories.length}</span>
-                )}
               </button>
               {filterCategory && (
                 <button

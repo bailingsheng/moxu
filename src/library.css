@@ -1,6 +1,7 @@
 /* Project tree */
-.sidebar-scroll .nav-section { margin-bottom: 13px; }
-.sidebar-scroll .nav-section + .nav-section { padding-top: 12px; }
+.sidebar-scroll .nav-section { margin-bottom: 12px; }
+.sidebar-scroll .nav-section + .nav-section { padding-top: 4px; }
+.sidebar-scroll .nav-primary + .nav-section { padding-top: 12px; }
 .nav-section-title .nav-section-toggle {
   display: inline-flex;
   align-items: center;
@@ -85,17 +86,6 @@
   opacity: 0;
   pointer-events: none;
 }
-.space-tree .space-empty {
-  display: block;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-sm);
-  width: 100%;
-  color: var(--text-secondary);
-  text-align: center;
-  font-size: 12px;
-  padding: 9px 2px;
-}
-.space-tree .space-empty:hover { color: var(--gold); border-color: var(--gold); }
 
 /* Collection reader and drag feedback */
 .collection-crumb, .collection-title, .collection-actions, .collection-empty-actions {
@@ -126,13 +116,12 @@
 .collection-actions { justify-content: space-between; gap: 1px; }
 .collection-actions .btn-ghost { padding-inline: 4px; color: var(--text-primary); }
 .list-header:has(.collection-title) { padding-bottom: 5px; border-bottom: 1px solid var(--border-subtle); }
-.list-header:has(.collection-title) .inline-search { padding-right: 24px; }
 .list-column:has(.collection-title) .list-scroll { padding-top: 9px; }
 .doc-row { position: relative; }
 .doc-row-more.btn-icon { position: absolute; right: 6px; top: 5px; width: 28px; height: 27px; }
 .doc-row .list-card, .space-link { user-select: none; }
 .doc-row .list-card-top { width: 100%; }
-.doc-row .list-card-meta { gap: 9px; max-width: 100%; }
+.doc-row .list-card-meta { gap: 6px; max-width: 100%; }
 .doc-row .ai-dot-stack { flex: none; max-width: 45px; overflow: hidden; }
 .fixed-tag {
   display: flex;
