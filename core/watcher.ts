@@ -28,12 +28,20 @@ interface LiveEditSession {
   fileName: string;
 }
 
+interface ActiveWatcherEntry {
+  watcher: FSWatcher;
+  token: number;
+  identity: string | null;
+  ready: boolean;
+}
+
 export class FolderWatcherService {
   private readonly store: WorkbenchDatabase;
   private readonly broadcast: (evt: WorkbenchEvent) => void;
-  private readonly activeWatchers = new Map<string, FSWatcher>();
+  private readonly activeWatchers = new Map<string, ActiveWatcherEntry>();
   private readonly debounceTimers = new Map<string, NodeJS.Timeout>();
   private readonly liveEdits = new Map<string, LiveEditSession>(); // documentId -> session
+  private nextWatcherToken = 1;
   private syncWatcher: FSWatcher | null = null;
   private inboxWatcher: FSWatcher | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
@@ -195,17 +203,28 @@ export class FolderWatcherService {
     this.debounceTimers.set(key, timer);
   }
 
-  private isExistingDirectory(folderPath: string): boolean {
+  private getDirectoryIdentity(folderPath: string): { exists: boolean; identity: string | null } {
     try {
-      return fs.existsSync(folderPath) && fs.statSync(folderPath).isDirectory();
+      const stat = fs.statSync(folderPath, { bigint: true });
+      if (!stat.isDirectory()) return { exists: false, identity: null };
+      const identity = stat.ino !== 0n ? `${stat.dev}:${stat.ino}` : `${stat.dev}:b${stat.birthtimeNs}`;
+      return { exists: true, identity };
     } catch {
-      return false;
+      return { exists: false, identity: null };
     }
   }
 
-  private startWatcherForRow(row: WatcherRow) {
+  private startWatcherForRow(row: WatcherRow, prefetchedIdentity?: string | null) {
     this.stopWatcherById(row.id);
-    if (!row.enabled || !this.isExistingDirectory(row.folder_path)) return;
+    if (!row.enabled) return;
+    const dirInfo =
+      prefetchedIdentity !== undefined
+        ? { exists: true, identity: prefetchedIdentity }
+        : this.getDirectoryIdentity(row.folder_path);
+    if (!dirInfo.exists) return;
+
+    const token = this.nextWatcherToken++;
+    const normalizedRoot = path.resolve(row.folder_path).toLowerCase();
 
     try {
       const watcher = chokidar.watch(row.folder_path, {
@@ -219,22 +238,73 @@ export class FolderWatcherService {
         },
       });
 
-      watcher.on('add', (p) => this.scheduleIngest(p, row));
-      watcher.on('change', (p) => this.scheduleIngest(p, row));
-      watcher.on('error', (err) => console.error('[Watcher] error:', err));
+      const entry: ActiveWatcherEntry = {
+        watcher,
+        token,
+        identity: dirInfo.identity,
+        ready: false,
+      };
+      this.activeWatchers.set(row.id, entry);
 
-      this.activeWatchers.set(row.id, watcher);
+      const isCurrent = () => this.activeWatchers.get(row.id)?.token === token;
+
+      watcher.on('ready', () => {
+        if (!isCurrent()) return;
+        entry.ready = true;
+        // Guard against a directory swap that occurred while chokidar was still initializing
+        const latest = this.getDirectoryIdentity(row.folder_path);
+        if (!latest.exists) {
+          this.stopWatcherById(row.id, token);
+          this.broadcast({ type: 'watcher_updated' });
+        } else if (latest.identity !== null && entry.identity !== null && latest.identity !== entry.identity) {
+          this.reconcileWatchers(true);
+        }
+      });
+
+      watcher.on('add', (p) => {
+        if (!isCurrent()) return;
+        this.scheduleIngest(p, row);
+      });
+      watcher.on('change', (p) => {
+        if (!isCurrent()) return;
+        this.scheduleIngest(p, row);
+      });
+      watcher.on('unlinkDir', (p) => {
+        if (!isCurrent()) return;
+        if (path.resolve(p).toLowerCase() === normalizedRoot) {
+          this.stopWatcherById(row.id, token);
+          this.broadcast({ type: 'watcher_updated' });
+        }
+      });
+      watcher.on('error', (err) => {
+        console.error('[Watcher] error:', row.folder_path, err);
+        if (!isCurrent()) return;
+        const code = (err as NodeJS.ErrnoException)?.code;
+        const latest = this.getDirectoryIdentity(row.folder_path);
+        if (
+          !latest.exists ||
+          (latest.identity !== null && entry.identity !== null && latest.identity !== entry.identity) ||
+          code === 'ENOENT' ||
+          code === 'EACCES' ||
+          code === 'EPERM' ||
+          code === 'EBADF' ||
+          code === 'ENOTDIR'
+        ) {
+          this.stopWatcherById(row.id, token);
+          this.broadcast({ type: 'watcher_updated' });
+        }
+      });
     } catch (err) {
       console.error('[Watcher] start error:', row.folder_path, err);
     }
   }
 
-  private stopWatcherById(id: string) {
+  private stopWatcherById(id: string, expectedToken?: number) {
     const existing = this.activeWatchers.get(id);
-    if (existing) {
-      existing.close().catch(() => {});
-      this.activeWatchers.delete(id);
-    }
+    if (!existing) return;
+    if (expectedToken !== undefined && existing.token !== expectedToken) return;
+    this.activeWatchers.delete(id);
+    existing.watcher.close().catch(() => {});
   }
 
   reconcileWatchers(broadcastOnChange = false): boolean {
@@ -243,19 +313,36 @@ export class FolderWatcherService {
       .prepare('SELECT * FROM watched_folders')
       .all() as unknown as WatcherRow[];
     let changed = false;
+    let reboundTitle: string | undefined;
     for (const row of rows) {
-      const exists = this.isExistingDirectory(row.folder_path);
-      const isActive = this.activeWatchers.has(row.id);
-      if (row.enabled && exists && !isActive) {
-        this.startWatcherForRow(row);
-        if (this.activeWatchers.has(row.id)) changed = true;
-      } else if ((!row.enabled || !exists) && isActive) {
+      const { exists, identity } = this.getDirectoryIdentity(row.folder_path);
+      const current = this.activeWatchers.get(row.id);
+      if (row.enabled && exists) {
+        const identityChanged =
+          Boolean(current) &&
+          identity !== null &&
+          current!.identity !== null &&
+          current!.identity !== identity;
+        if (!current || identityChanged) {
+          this.startWatcherForRow(row, identity);
+          if (this.activeWatchers.has(row.id)) {
+            changed = true;
+            if (identityChanged) reboundTitle = path.basename(row.folder_path);
+          } else if (current) {
+            // Rebind failed -> previous watcher was stopped so state changed
+            changed = true;
+          }
+        }
+      } else if ((!row.enabled || !exists) && current) {
         this.stopWatcherById(row.id);
         changed = true;
       }
     }
     if (changed && broadcastOnChange) {
-      this.broadcast({ type: 'watcher_updated' });
+      this.broadcast({
+        type: 'watcher_updated',
+        ...(reboundTitle ? { source: 'watcher-rebound', title: reboundTitle } : {}),
+      });
     }
     return changed;
   }
@@ -409,7 +496,7 @@ export class FolderWatcherService {
       .all() as unknown as WatcherRow[];
     return rows.map((r) => ({
       ...r,
-      exists: this.isExistingDirectory(r.folder_path),
+      exists: this.getDirectoryIdentity(r.folder_path).exists,
       active: this.activeWatchers.has(r.id),
     }));
   }
@@ -462,7 +549,7 @@ export class FolderWatcherService {
       this.stopWatcherById(id);
     }
     this.broadcast({ type: 'watcher_updated' });
-    return { ...updated, exists: this.isExistingDirectory(updated.folder_path), active: this.activeWatchers.has(id) };
+    return { ...updated, exists: this.getDirectoryIdentity(updated.folder_path).exists, active: this.activeWatchers.has(id) };
   }
 
   removeWatcher(id: string): boolean {

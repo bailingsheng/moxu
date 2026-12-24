@@ -155,3 +155,47 @@ test('watcher automatically reconnects an enabled folder when it returns online 
     fs.rmSync(rootDir, { recursive: true, force: true });
   }
 });
+
+test('watcher detects same-path directory replacement via filesystem identity and rebinds to capture new writes', async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moxu-watcher-replace-'));
+  const dataDir = path.join(rootDir, 'data');
+  const watchDir = path.join(rootDir, 'replaced');
+  const movedDir = path.join(rootDir, 'old-replaced');
+  fs.mkdirSync(watchDir, { recursive: true });
+
+  const events: string[] = [];
+  const store = new WorkbenchDatabase(dataDir);
+  const watcher = new FolderWatcherService(store, (evt) => {
+    events.push(`${evt.type}:${evt.source || ''}`);
+  });
+
+  try {
+    const added = watcher.addWatcher({ folderPath: watchDir });
+    assert.equal(added.active, true);
+    const prevIno = fs.statSync(watchDir, { bigint: true }).ino;
+
+    // Move original folder aside and immediately recreate a fresh directory at the same path
+    fs.renameSync(watchDir, movedDir);
+    fs.mkdirSync(watchDir);
+    const nextIno = fs.statSync(watchDir, { bigint: true }).ino;
+    assert.notEqual(prevIno, nextIno);
+
+    // reconcileWatchers detects the changed (dev, ino), rebinds, and emits watcher_updated
+    events.length = 0;
+    const rebound = watcher.reconcileWatchers(true);
+    assert.equal(rebound, true);
+    assert.ok(events.some((e) => e.startsWith('watcher_updated:')));
+
+    // Give fresh chokidar watcher a moment to become ready, then write a file and verify live capture
+    await new Promise((r) => setTimeout(r, 400));
+    fs.writeFileSync(path.join(watchDir, '替换后新建.md'), '# 替换后新建\n\n重建目录后的新文件。', 'utf8');
+    await new Promise((r) => setTimeout(r, 2600));
+
+    const titles = store.listDocuments().map((d) => d.title);
+    assert.ok(titles.includes('替换后新建'), `Expected live capture after directory replacement, got: ${titles.join(', ')}`);
+  } finally {
+    watcher.closeAll();
+    store.close();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});

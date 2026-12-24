@@ -117,6 +117,9 @@ export function App() {
   const dragCounterRef = useRef(0);
   const dragOutGuardUntilRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
+  const previewDirtyRef = useRef(false);
+  const localeRef = useRef<AppLocale>(locale);
+  localeRef.current = locale;
   const selectedDocIdRef = useRef<string | null>(null);
   selectedDocIdRef.current = selectedDocId;
 
@@ -600,6 +603,12 @@ export function App() {
         showToast(`直出目录自动归档：${data.title} (${data.versionLabel || '新版'})`);
       } else if (data.source === 'watcher' && data.title) {
         showToast(`自动捕获更新：${data.title} (${data.versionLabel || '新版'})`);
+      } else if (data.source === 'watcher-rebound' && data.title) {
+        showToast(
+          localeRef.current === 'en'
+            ? `Folder "${data.title}" reconnected — click Sync to import files added while disconnected`
+            : `目录「${data.title}」已重新接入，如需补收断开期间的文件请点「同步已有」`
+        );
       }
       if (data.type === 'backup_restored') {
         setActiveDoc(null);
@@ -1173,6 +1182,9 @@ export function App() {
                         onChangePreviewFormat={setPreviewFormat}
                         onStickyTitleChange={setStickyTitleVisible}
                         onOutlineChange={setOutlineState}
+                        onDirtyChange={(dirty) => {
+                          previewDirtyRef.current = dirty;
+                        }}
                         docActions={{
                           pinned: Boolean(activeDoc.pinned),
                           category: activeDoc.category,
@@ -1450,23 +1462,27 @@ export function App() {
           }
         }}
         onOpenRestored={(target) => {
-          const editingEl = document.querySelector('.inline-editor textarea');
-          if (editingEl) {
+          if (previewDirtyRef.current) {
             const ok = window.confirm(
               locale === 'en'
-                ? 'You have unsaved edits in the current editor. Switch to the restored document anyway?'
-                : '当前文档存在未保存的编辑内容，确定切换到已恢复的文档吗？'
+                ? 'You have unsaved edits in the current document. Switch to the restored item anyway?'
+                : '当前文档存在未保存的编辑内容，确定切换到已恢复的内容吗？'
             );
             if (!ok) return;
           }
           setTrashOpen(false);
-          if (project || working || (collection && !spaces.members.has(target.docId))) {
+          setDiffMode(false);
+          setGraphMode(false);
+          const fixedInCollection = collection ? spaces.members.get(target.docId)?.fixed_version_id : null;
+          if (
+            project ||
+            working ||
+            (collection && !spaces.members.has(target.docId)) ||
+            (target.versionId && fixedInCollection && fixedInCollection !== target.versionId)
+          ) {
             navigate('all', '', target.docId, target.versionId);
           } else {
-            void loadDocument(
-              target.docId,
-              spaces.members.get(target.docId)?.fixed_version_id || target.versionId
-            );
+            void loadDocument(target.docId, target.versionId || fixedInCollection);
           }
         }}
         onClose={() => setTrashOpen(false)}

@@ -52,6 +52,7 @@ export interface PreviewPaneProps {
   docActions?: DocumentMenuActions;
   onStickyTitleChange?: (visible: boolean) => void;
   onOutlineChange?: (state: OutlineState) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   sendTemplates?: SendNameTemplate[];
   onUpdateSendTemplates?: (next: SendNameTemplate[]) => Promise<void> | void;
   onBranchFrom: () => void;
@@ -82,6 +83,7 @@ export function PreviewPane(props: PreviewPaneProps) {
     previewFormat,
     onStickyTitleChange,
     onOutlineChange,
+    onDirtyChange,
     onSaveNewVersionFromEdit,
     onUpdateMeta,
     onToast,
@@ -152,6 +154,24 @@ export function PreviewPane(props: PreviewPaneProps) {
   useEffect(() => {
     setTitleDraft(docTitle);
   }, [docTitle]);
+
+  const hasUnsavedMeta =
+    editingMeta &&
+    (metaModel !== (version.ai_model || '') ||
+      metaLabel !== (version.version_label || '') ||
+      metaNote !== (version.note || '') ||
+      metaPrompt !== (version.prompt || ''));
+  const hasUnsavedTitle = editingTitle && titleDraft.trim() !== docTitle.trim();
+  const hasUnsavedEdits = editingContent || hasUnsavedMeta || hasUnsavedTitle;
+
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+
+  useEffect(() => {
+    onDirtyChangeRef.current?.(hasUnsavedEdits);
+  }, [hasUnsavedEdits]);
+
+  useEffect(() => () => onDirtyChangeRef.current?.(false), []);
 
   const startRenameTitle = () => {
     if (!onRenameDocTitle || editingContent) return;

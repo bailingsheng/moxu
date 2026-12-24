@@ -206,8 +206,8 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
         {watchers.length === 0 ? (
           <div className="watcher-empty-hint">
             {isEn
-              ? 'No folders watched yet. Add a folder above to capture revisions automatically.'
-              : '暂未配置监听目录。添加后，文件每次保存都会自动进入时间轴。'}
+              ? 'No folders watched yet. Once added, Moxu automatically records content changes to your timeline.'
+              : '暂未配置监听目录。添加目录后，墨序会自动记录文件内容的变化。'}
           </div>
         ) : (
           <div className="watcher-folder-list">
