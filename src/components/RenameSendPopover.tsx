@@ -126,19 +126,21 @@ export const RenameSendPopover: React.FC<RenameSendPopoverProps> = ({
 
   const insertToken = (token: string) => {
     const el = patternInputRef.current;
-    if (!el) {
-      setNewTplPattern((p) => `${p}${token}`);
+    const start = el?.selectionStart ?? newTplPattern.length;
+    const end = el?.selectionEnd ?? newTplPattern.length;
+    const next = `${newTplPattern.slice(0, start)}${token}${newTplPattern.slice(end)}`;
+    if (next.length > 120) {
+      onToast('文件名模板最多 120 个字符');
       return;
     }
-    const start = el.selectionStart ?? newTplPattern.length;
-    const end = el.selectionEnd ?? newTplPattern.length;
-    const next = `${newTplPattern.slice(0, start)}${token}${newTplPattern.slice(end)}`;
     setNewTplPattern(next);
-    window.requestAnimationFrame(() => {
-      el.focus();
-      const pos = start + token.length;
-      el.setSelectionRange(pos, pos);
-    });
+    if (el) {
+      window.requestAnimationFrame(() => {
+        el.focus();
+        const pos = start + token.length;
+        el.setSelectionRange(pos, pos);
+      });
+    }
   };
 
   const handlePrimarySend = async () => {
@@ -183,8 +185,9 @@ export const RenameSendPopover: React.FC<RenameSendPopoverProps> = ({
     }
   };
 
-  const newTplPreview = newTplPattern.trim()
-    ? finalizeExportFileName(applySendNameTemplate(newTplPattern, ctx), lockedExt, ctx.title)
+  const effectiveNewPattern = newTplPattern.trim().slice(0, 120);
+  const newTplPreview = effectiveNewPattern
+    ? finalizeExportFileName(applySendNameTemplate(effectiveNewPattern, ctx), lockedExt, ctx.title)
     : '';
 
   return (
@@ -308,16 +311,18 @@ export const RenameSendPopover: React.FC<RenameSendPopoverProps> = ({
             <div className="rename-tpl-creator-row">
               <input
                 className="input rename-tpl-name-input"
+                maxLength={24}
                 placeholder="如：交作业"
                 value={newTplLabel}
-                onChange={(e) => setNewTplLabel(e.target.value)}
+                onChange={(e) => setNewTplLabel(e.target.value.slice(0, 24))}
               />
               <input
                 ref={patternInputRef}
                 className="input rename-tpl-pattern-input"
+                maxLength={120}
                 placeholder="如：学号_姓名_{标题}"
                 value={newTplPattern}
-                onChange={(e) => setNewTplPattern(e.target.value)}
+                onChange={(e) => setNewTplPattern(e.target.value.slice(0, 120))}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();

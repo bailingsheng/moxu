@@ -108,7 +108,11 @@ export function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsCategory>('appearance');
   const [searchOpen, setSearchOpen] = useState(false);
   const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastState, setToastState] = useState<{
+    id: number;
+    msg: string;
+    action?: { label: string; onClick: () => void };
+  } | null>(null);
 
   const dragCounterRef = useRef(0);
   const dragOutGuardUntilRef = useRef(0);
@@ -174,11 +178,14 @@ export function App() {
     return () => setUnauthorizedHandler(null);
   }, [isElectron]);
 
-  const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2800);
-  }, []);
+  const showToast = useCallback(
+    (msg: string, action?: { label: string; onClick: () => void }) => {
+      setToastState({ id: Date.now() + Math.random(), msg, action });
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => setToastState(null), action ? 4500 : 2800);
+    },
+    []
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -209,13 +216,20 @@ export function App() {
     localStorage.setItem('moxu_show_workflow', showWorkflow ? '1' : '0');
   }, [showWorkflow]);
 
-  // Sync saved desktop settings (locale, stylePreset, module toggles & sendNameTemplates) on launch
+  // Sync saved desktop settings (locale, stylePreset, themePreference, module toggles & sendNameTemplates) on launch
   useEffect(() => {
     if (!isElectron) return;
     api.getSettings().then((s) => {
       if (s?.locale) setLocale(s.locale);
       if (s?.stylePreset) setStylePreset(s.stylePreset);
-      if (s?.themePreference) setThemePreference(s.themePreference);
+      if (s?.themePreference === 'light' || s?.themePreference === 'dark' || s?.themePreference === 'system') {
+        setThemePreference(s.themePreference);
+      } else {
+        const localTheme = localStorage.getItem('folio_theme');
+        if (localTheme === 'light' || localTheme === 'dark' || localTheme === 'system') {
+          void api.updateSettings({ themePreference: localTheme });
+        }
+      }
       if (typeof s?.showProjects === 'boolean') setShowProjects(s.showProjects);
       if (typeof s?.showWorkflow === 'boolean') setShowWorkflow(s.showWorkflow);
       if (s?.sendNameTemplates) {
@@ -1412,9 +1426,47 @@ export function App() {
         locale={locale}
         onTrashChanged={async (restored) => {
           await Promise.all([refreshAll(), refreshLibrary()]);
-          if (restored?.docId && !project) {
+          if (!restored?.docId) return;
+          const currentId = selectedDocIdRef.current;
+          if (!currentId && !project) {
             if (collection && !spaces.members.has(restored.docId)) return;
-            await loadDocument(restored.docId, spaces.members.get(restored.docId)?.fixed_version_id || restored.versionId);
+            await loadDocument(
+              restored.docId,
+              spaces.members.get(restored.docId)?.fixed_version_id || restored.versionId
+            );
+          } else if (currentId === restored.docId) {
+            // Refresh timeline in place without interrupting an open inline editor
+            const sequence = loadSequence.current;
+            api
+              .getDocument(currentId)
+              .then((detail) => {
+                if (sequence !== loadSequence.current || selectedDocIdRef.current !== currentId) return;
+                setActiveDoc(detail);
+                setSelectedVersionId((id) =>
+                  detail.versions.some((v) => v.id === id) ? id : detail.current_version_id
+                );
+              })
+              .catch(() => {});
+          }
+        }}
+        onOpenRestored={(target) => {
+          const editingEl = document.querySelector('.inline-editor textarea');
+          if (editingEl) {
+            const ok = window.confirm(
+              locale === 'en'
+                ? 'You have unsaved edits in the current editor. Switch to the restored document anyway?'
+                : '当前文档存在未保存的编辑内容，确定切换到已恢复的文档吗？'
+            );
+            if (!ok) return;
+          }
+          setTrashOpen(false);
+          if (project || working || (collection && !spaces.members.has(target.docId))) {
+            navigate('all', '', target.docId, target.versionId);
+          } else {
+            void loadDocument(
+              target.docId,
+              spaces.members.get(target.docId)?.fixed_version_id || target.versionId
+            );
           }
         }}
         onClose={() => setTrashOpen(false)}
@@ -1432,9 +1484,13 @@ export function App() {
           activeDoc && activeVersion
             ? {
                 title: activeDoc.title,
+                fileName: activeVersion.file_name,
                 versionLabel: activeVersion.version_label,
                 aiModel: activeVersion.ai_model,
-                fileExt: activeVersion.file_ext || '.md',
+                fileExt:
+                  previewFormat === 'pdf' && Boolean(activeVersion.pdf_blob_hash)
+                    ? '.pdf'
+                    : activeVersion.file_ext || '.md',
               }
             : undefined
         }
@@ -1494,7 +1550,28 @@ export function App() {
         </div>
       )}
 
-      {toastMsg && <div key={toastMsg} className="toast" role="status">{toastMsg}</div>}
+      {toastState && (
+        <div
+          key={toastState.id}
+          className={`toast ${toastState.action ? 'has-action' : ''}`}
+          role="status"
+        >
+          <span>{toastState.msg}</span>
+          {toastState.action && (
+            <button
+              type="button"
+              className="toast-action-btn"
+              onClick={() => {
+                const act = toastState.action;
+                setToastState(null);
+                act?.onClick();
+              }}
+            >
+              {toastState.action.label}
+            </button>
+          )}
+        </div>
+      )}
       <LibraryOverlays />
     </div>
     </LibraryContext.Provider>

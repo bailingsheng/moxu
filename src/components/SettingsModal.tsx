@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   FolderOpen,
@@ -51,7 +51,13 @@ interface SettingsModalProps {
   themePreference: AppThemePreference;
   stylePreset: AppStylePreset;
   sendTemplates?: SendNameTemplate[];
-  previewDocSample?: { title: string; versionLabel: string; aiModel: string; fileExt: string };
+  previewDocSample?: {
+    title: string;
+    fileName?: string | null;
+    versionLabel: string;
+    aiModel: string;
+    fileExt: string;
+  };
   watchers: WatcherFolder[];
   onRefreshWatchers: () => Promise<void>;
   onUpdateSendTemplates?: (next: SendNameTemplate[]) => Promise<void> | void;
@@ -111,6 +117,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [tplLabel, setTplLabel] = useState('');
   const [tplPattern, setTplPattern] = useState('{标题}_{日期}');
   const patternInputRef = useRef<HTMLInputElement>(null);
+  const settingsScrollRef = useRef<HTMLDivElement>(null);
   const desktop = isElectronApp();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -119,6 +126,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!open) return;
     setActiveTab(initialTab);
   }, [open, initialTab]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (settingsScrollRef.current) {
+      settingsScrollRef.current.scrollTop = 0;
+    }
+  }, [activeTab, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -162,11 +176,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const livePreviewName = useMemo(() => {
     const sampleTitle = previewDocSample?.title || '传热学期末复习笔记';
+    const sampleFileName = previewDocSample?.fileName ?? null;
     const sampleVer = previewDocSample?.versionLabel || 'v4';
     const sampleAi = previewDocSample?.aiModel || 'Antigravity';
     const sampleExt = previewDocSample?.fileExt || '.md';
-    const stem = applySendNameTemplate(tplPattern.trim() || '{标题}', {
+    const effectivePattern = tplPattern.trim().slice(0, 120) || '{标题}';
+    const stem = applySendNameTemplate(effectivePattern, {
       title: sampleTitle,
+      fileName: sampleFileName,
       versionLabel: sampleVer,
       aiModel: sampleAi,
     });
@@ -220,19 +237,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const insertTokenAtCursor = (token: string) => {
     const input = patternInputRef.current;
-    if (!input) {
-      setTplPattern((cur) => `${cur}${token}`);
+    const start = input?.selectionStart ?? tplPattern.length;
+    const end = input?.selectionEnd ?? tplPattern.length;
+    const next = `${tplPattern.slice(0, start)}${token}${tplPattern.slice(end)}`;
+    if (next.length > 120) {
+      onToast(isEn ? 'Pattern limit is 120 characters' : '文件名模板最多 120 个字符');
       return;
     }
-    const start = input.selectionStart ?? tplPattern.length;
-    const end = input.selectionEnd ?? tplPattern.length;
-    const next = `${tplPattern.slice(0, start)}${token}${tplPattern.slice(end)}`;
     setTplPattern(next);
-    requestAnimationFrame(() => {
-      input.focus();
-      const caret = start + token.length;
-      input.setSelectionRange(caret, caret);
-    });
+    if (input) {
+      requestAnimationFrame(() => {
+        input.focus();
+        const caret = start + token.length;
+        input.setSelectionRange(caret, caret);
+      });
+    }
   };
 
   const handleSaveTemplate = async () => {
@@ -331,7 +350,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <X size={16} />
           </button>
 
-          <div className="settings-scroll">
+          <div className="settings-scroll" ref={settingsScrollRef}>
             {activeTab === 'appearance' && (
               <div className="settings-pane-content">
                 <div className="settings-pane-head">
@@ -724,19 +743,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <label className="field-label">{isEn ? 'Template Name' : '模板名称'}</label>
                     <input
                       className="input"
+                      maxLength={24}
                       value={tplLabel}
-                      onChange={(e) => setTplLabel(e.target.value)}
+                      onChange={(e) => setTplLabel(e.target.value.slice(0, 24))}
                       placeholder={isEn ? 'e.g. Homework' : '例如：交作业'}
                     />
                   </div>
                   <div className="field">
-                    <label className="field-label">{isEn ? 'Filename Pattern' : '文件名模板'}</label>
+                    <label className="field-label tpl-pattern-label-row">
+                      <span>{isEn ? 'Filename Pattern' : '文件名模板'}</span>
+                      {tplPattern.length >= 90 && (
+                        <span className={`tpl-char-count ${tplPattern.length >= 120 ? 'at-limit' : ''}`}>
+                          {tplPattern.length}/120
+                        </span>
+                      )}
+                    </label>
                     <input
                       ref={patternInputRef}
                       className="input"
+                      maxLength={120}
                       style={{ fontFamily: 'var(--font-mono)' }}
                       value={tplPattern}
-                      onChange={(e) => setTplPattern(e.target.value)}
+                      onChange={(e) => setTplPattern(e.target.value.slice(0, 120))}
                       placeholder={isEn ? '{title}_{date}' : '{标题}_{日期}'}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {

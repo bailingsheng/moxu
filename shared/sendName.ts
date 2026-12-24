@@ -8,6 +8,7 @@ export const DEFAULT_SEND_NAME_TEMPLATES: SendNameTemplate[] = [
 
 export const SEND_TEMPLATE_PLACEHOLDERS = [
   { token: '{标题}', hint: '文档标题' },
+  { token: '{原名}', hint: '原文件名（不含扩展名）' },
   { token: '{版本}', hint: '版本号 (如 v3)' },
   { token: '{日期}', hint: '当天日期 (YYYYMMDD)' },
   { token: '{模型}', hint: 'AI 模型名' },

@@ -36,6 +36,8 @@ export class FolderWatcherService {
   private readonly liveEdits = new Map<string, LiveEditSession>(); // documentId -> session
   private syncWatcher: FSWatcher | null = null;
   private inboxWatcher: FSWatcher | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private closed = false;
   public readonly inboxDir: string;
 
   constructor(store: WorkbenchDatabase, broadcast: (evt: WorkbenchEvent) => void = () => {}) {
@@ -193,26 +195,38 @@ export class FolderWatcherService {
     this.debounceTimers.set(key, timer);
   }
 
+  private isExistingDirectory(folderPath: string): boolean {
+    try {
+      return fs.existsSync(folderPath) && fs.statSync(folderPath).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+
   private startWatcherForRow(row: WatcherRow) {
     this.stopWatcherById(row.id);
-    if (!row.enabled || !fs.existsSync(row.folder_path)) return;
+    if (!row.enabled || !this.isExistingDirectory(row.folder_path)) return;
 
-    const watcher = chokidar.watch(row.folder_path, {
-      ignoreInitial: true,
-      persistent: true,
-      depth: 5,
-      awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 150 },
-      ignored: (p: string) => {
-        const base = path.basename(p);
-        return base === 'node_modules' || base === '.git' || base.startsWith('~$') || base.startsWith('.');
-      },
-    });
+    try {
+      const watcher = chokidar.watch(row.folder_path, {
+        ignoreInitial: true,
+        persistent: true,
+        depth: 5,
+        awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 150 },
+        ignored: (p: string) => {
+          const base = path.basename(p);
+          return base === 'node_modules' || base === '.git' || base.startsWith('~$') || base.startsWith('.');
+        },
+      });
 
-    watcher.on('add', (p) => this.scheduleIngest(p, row));
-    watcher.on('change', (p) => this.scheduleIngest(p, row));
-    watcher.on('error', (err) => console.error('[Watcher] error:', err));
+      watcher.on('add', (p) => this.scheduleIngest(p, row));
+      watcher.on('change', (p) => this.scheduleIngest(p, row));
+      watcher.on('error', (err) => console.error('[Watcher] error:', err));
 
-    this.activeWatchers.set(row.id, watcher);
+      this.activeWatchers.set(row.id, watcher);
+    } catch (err) {
+      console.error('[Watcher] start error:', row.folder_path, err);
+    }
   }
 
   private stopWatcherById(id: string) {
@@ -223,13 +237,47 @@ export class FolderWatcherService {
     }
   }
 
+  reconcileWatchers(broadcastOnChange = false): boolean {
+    if (this.closed) return false;
+    const rows = this.store.db
+      .prepare('SELECT * FROM watched_folders')
+      .all() as unknown as WatcherRow[];
+    let changed = false;
+    for (const row of rows) {
+      const exists = this.isExistingDirectory(row.folder_path);
+      const isActive = this.activeWatchers.has(row.id);
+      if (row.enabled && exists && !isActive) {
+        this.startWatcherForRow(row);
+        if (this.activeWatchers.has(row.id)) changed = true;
+      } else if ((!row.enabled || !exists) && isActive) {
+        this.stopWatcherById(row.id);
+        changed = true;
+      }
+    }
+    if (changed && broadcastOnChange) {
+      this.broadcast({ type: 'watcher_updated' });
+    }
+    return changed;
+  }
+
   initAll(): void {
+    this.closed = false;
     const rows = this.store.db.prepare('SELECT * FROM watched_folders WHERE enabled = 1').all() as unknown as WatcherRow[];
     for (const row of rows) {
       this.startWatcherForRow(row);
     }
     this.initSyncSignalWatcher();
     this.initDefaultOutputInbox();
+    if (!this.reconnectTimer) {
+      this.reconnectTimer = setInterval(() => {
+        try {
+          this.reconcileWatchers(true);
+        } catch {
+          // ignore transient filesystem errors
+        }
+      }, 5000);
+      this.reconnectTimer.unref();
+    }
   }
 
   private initSyncSignalWatcher(): void {
@@ -355,17 +403,19 @@ export class FolderWatcherService {
   }
 
   listWatchers(): WatcherFolder[] {
+    this.reconcileWatchers(false);
     const rows = this.store.db
       .prepare('SELECT * FROM watched_folders ORDER BY created_at DESC')
       .all() as unknown as WatcherRow[];
     return rows.map((r) => ({
       ...r,
-      exists: fs.existsSync(r.folder_path),
+      exists: this.isExistingDirectory(r.folder_path),
       active: this.activeWatchers.has(r.id),
     }));
   }
 
   addWatcher(input: { folderPath: string; aiModelDefault?: string; categoryDefault?: string }): WatcherFolder {
+    this.closed = false;
     const resolved = path.resolve(String(input.folderPath || '').trim());
     if (!resolved || !fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
       throw new Error('请输入有效的本地文件夹路径');
@@ -399,6 +449,7 @@ export class FolderWatcherService {
   }
 
   toggleWatcher(id: string, enabled: boolean): WatcherFolder | null {
+    this.closed = false;
     const row = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow | undefined;
     if (!row) return null;
     this.store.withTransaction(() => {
@@ -411,7 +462,7 @@ export class FolderWatcherService {
       this.stopWatcherById(id);
     }
     this.broadcast({ type: 'watcher_updated' });
-    return { ...updated, exists: fs.existsSync(updated.folder_path), active: this.activeWatchers.has(id) };
+    return { ...updated, exists: this.isExistingDirectory(updated.folder_path), active: this.activeWatchers.has(id) };
   }
 
   removeWatcher(id: string): boolean {
@@ -621,6 +672,11 @@ export class FolderWatcherService {
   }
 
   closeAll(): void {
+    this.closed = true;
+    if (this.reconnectTimer) {
+      clearInterval(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     for (const timer of this.debounceTimers.values()) clearTimeout(timer);
     this.debounceTimers.clear();
     for (const id of Array.from(this.activeWatchers.keys())) {

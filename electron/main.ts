@@ -12,6 +12,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   protocol,
   shell,
   Tray,
@@ -190,8 +191,15 @@ function getTitleBarColors(theme: 'light' | 'dark', stylePreset: 'swiss' | 'craf
 
 function createWindow(): void {
   const iconPath = getIconPath();
-  const initialStyle = settingsStore.get().stylePreset || 'swiss';
-  const initialColors = getTitleBarColors('light', initialStyle);
+  const initialCfg = settingsStore.get();
+  const initialStyle = initialCfg.stylePreset || 'swiss';
+  const initialTheme: 'light' | 'dark' =
+    initialCfg.themePreference === 'dark'
+      ? 'dark'
+      : initialCfg.themePreference === 'system' && nativeTheme.shouldUseDarkColors
+        ? 'dark'
+        : 'light';
+  const initialColors = getTitleBarColors(initialTheme, initialStyle);
 
   mainWindow = new BrowserWindow({
     width: 1380,

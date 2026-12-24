@@ -112,3 +112,46 @@ test('incremental watcher scan handles 500 files across consecutive passes, skip
     fs.rmSync(rootDir, { recursive: true, force: true });
   }
 });
+
+test('watcher automatically reconnects an enabled folder when it returns online and stops stale watchers when offline', () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moxu-watcher-reconnect-'));
+  const dataDir = path.join(rootDir, 'data');
+  const watchDir = path.join(rootDir, 'removable');
+  const offlineDir = path.join(rootDir, 'unmounted');
+  fs.mkdirSync(watchDir, { recursive: true });
+
+  const store = new WorkbenchDatabase(dataDir);
+  const watcher = new FolderWatcherService(store);
+
+  try {
+    const added = watcher.addWatcher({ folderPath: watchDir });
+    assert.equal(added.active, true);
+    assert.equal(added.exists, true);
+
+    // Pause, move folder offline, then re-enable while offline
+    watcher.toggleWatcher(added.id, false);
+    fs.renameSync(watchDir, offlineDir);
+    const offlineState = watcher.toggleWatcher(added.id, true)!;
+    assert.equal(offlineState.enabled, 1);
+    assert.equal(offlineState.exists, false);
+    assert.equal(offlineState.active, false);
+
+    // Folder returns online -> listWatchers reconciles and automatically activates watcher
+    fs.renameSync(offlineDir, watchDir);
+    const reconnected = watcher.listWatchers().find((w) => w.id === added.id)!;
+    assert.equal(reconnected.enabled, 1);
+    assert.equal(reconnected.exists, true);
+    assert.equal(reconnected.active, true);
+
+    // Folder goes offline again -> reconcile stops stale watcher
+    fs.renameSync(watchDir, offlineDir);
+    const goneAgain = watcher.listWatchers().find((w) => w.id === added.id)!;
+    assert.equal(goneAgain.enabled, 1);
+    assert.equal(goneAgain.exists, false);
+    assert.equal(goneAgain.active, false);
+  } finally {
+    watcher.closeAll();
+    store.close();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});

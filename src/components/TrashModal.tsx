@@ -8,14 +8,16 @@ interface TrashModalProps {
   open: boolean;
   locale: AppLocale;
   onTrashChanged?: (restored?: { docId?: string; versionId?: string }) => Promise<void> | void;
+  onOpenRestored?: (target: { docId: string; versionId?: string }) => void;
   onClose: () => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, action?: { label: string; onClick: () => void }) => void;
 }
 
 export const TrashModal: React.FC<TrashModalProps> = ({
   open,
   locale,
   onTrashChanged,
+  onOpenRestored,
   onClose,
   onToast,
 }) => {
@@ -65,7 +67,12 @@ export const TrashModal: React.FC<TrashModalProps> = ({
         await api.restoreDocument(item.id);
         await loadTrash();
         await onTrashChanged?.({ docId: item.id });
-        onToast(isEn ? `Restored "${item.title}"` : `已恢复文档「${item.title}」`);
+        onToast(
+          isEn ? `Restored "${item.title}"` : `已恢复文档「${item.title}」`,
+          onOpenRestored
+            ? { label: isEn ? 'View' : '查看', onClick: () => onOpenRestored({ docId: item.id }) }
+            : undefined
+        );
       } else {
         await api.restoreVersion(item.id);
         await loadTrash();
@@ -73,7 +80,13 @@ export const TrashModal: React.FC<TrashModalProps> = ({
         onToast(
           isEn
             ? `Restored ${item.version_label || 'version'}`
-            : `已恢复版本 ${item.version_label || ''}`
+            : `已恢复版本 ${item.version_label || ''}`,
+          onOpenRestored
+            ? {
+                label: isEn ? 'View' : '查看',
+                onClick: () => onOpenRestored({ docId: item.document_id, versionId: item.id }),
+              }
+            : undefined
         );
       }
     } finally {

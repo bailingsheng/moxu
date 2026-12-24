@@ -11,6 +11,17 @@ interface WatcherPanelProps {
   onToast: (msg: string) => void;
 }
 
+function splitFolderPath(raw: string): { parent: string; sep: string; leaf: string } {
+  const trimmed = raw.replace(/[\\/]+$/, '');
+  const idx = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+  if (idx <= 0 || idx === trimmed.length - 1) return { parent: '', sep: '', leaf: raw };
+  return {
+    parent: trimmed.slice(0, idx),
+    sep: trimmed[idx],
+    leaf: trimmed.slice(idx + 1),
+  };
+}
+
 export const WatcherPanel: React.FC<WatcherPanelProps> = ({
   locale,
   watchers,
@@ -58,19 +69,35 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
     try {
       const res = await api.scanWatcher(id);
       await onRefresh();
-      const parts = [`发现 ${res.scanned} 个`];
-      if (res.processed > 0) {
-        parts.push(`本次处理 ${res.processed} 个（新收录 ${res.imported} 篇，更新 ${res.updated} 版）`);
-      } else if (res.unchanged > 0) {
-        parts.push('全部已是最新');
+      if (isEn) {
+        const parts = [`${res.scanned} found`];
+        if (res.processed > 0) {
+          parts.push(`processed ${res.processed} (${res.imported} imported, ${res.updated} updated)`);
+        } else if (res.unchanged > 0) {
+          parts.push('all up to date');
+        }
+        if (res.failed > 0) {
+          parts.push(`${res.failed} failed`);
+        }
+        if (res.skipped > 0) {
+          parts.push(`${res.skipped} remaining — click Sync again to continue`);
+        }
+        onToast(`Scan complete: ${parts.join(', ')}`);
+      } else {
+        const parts = [`发现 ${res.scanned} 个`];
+        if (res.processed > 0) {
+          parts.push(`本次处理 ${res.processed} 个（新收录 ${res.imported} 篇，更新 ${res.updated} 版）`);
+        } else if (res.unchanged > 0) {
+          parts.push('全部已是最新');
+        }
+        if (res.failed > 0) {
+          parts.push(`失败 ${res.failed} 个`);
+        }
+        if (res.skipped > 0) {
+          parts.push(`剩余 ${res.skipped} 个待同步，可再次点击「同步已有」继续`);
+        }
+        onToast(`扫描完成：${parts.join('，')}`);
       }
-      if (res.failed > 0) {
-        parts.push(`失败 ${res.failed} 个`);
-      }
-      if (res.skipped > 0) {
-        parts.push(`剩余 ${res.skipped} 个待同步，可再次点击「同步已有」继续`);
-      }
-      onToast(`扫描完成：${parts.join('，')}`);
     } catch (err: unknown) {
       onToast(err instanceof Error ? err.message : isEn ? 'Scan failed' : '扫描失败');
     } finally {
@@ -84,8 +111,8 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
         <h3>{isEn ? 'Folder Watcher' : '目录监听'}</h3>
         <p className="settings-pane-subtitle">
           {isEn
-            ? 'Keep old versions even when files are overwritten — every save inside a watched folder creates a new snapshot.'
-            : '覆盖保存也不丢旧版本。这个文件夹里的文件每次保存，墨序都会留一个版本。'}
+            ? 'Keep old versions even when files are overwritten — once content changes settle after saving, Moxu keeps a new version (rapid consecutive saves may be merged).'
+            : '覆盖保存也不丢旧版本。内容变化并保存稳定后，墨序会自动保留新版本，连续快速保存可能合并。'}
         </p>
       </div>
 
@@ -186,6 +213,8 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
           <div className="watcher-folder-list">
             {watchers.map((w) => {
               const isRunning = Boolean(w.enabled && w.active && w.exists);
+              const needsRestart = Boolean(w.enabled && w.exists && !w.active);
+              const { parent, sep, leaf } = splitFolderPath(w.folder_path);
               const statusText = !w.exists
                 ? isEn
                   ? 'Path missing'
@@ -194,19 +223,25 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
                   ? isEn
                     ? 'Paused'
                     : '已暂停'
-                  : w.last_event_at
+                  : !w.active
                     ? isEn
-                      ? `Watching · Last captured ${formatVersionTime(w.last_event_at, locale)}`
-                      : `运行中 · 最近捕获 ${formatVersionTime(w.last_event_at, locale)}`
-                    : isEn
-                      ? 'Watching · Waiting for changes'
-                      : '运行中 · 等待文件变动';
+                      ? 'Watcher inactive'
+                      : '监听未启动'
+                    : w.last_event_at
+                      ? isEn
+                        ? `Watching · Last captured ${formatVersionTime(w.last_event_at, locale)}`
+                        : `运行中 · 最近捕获 ${formatVersionTime(w.last_event_at, locale)}`
+                      : isEn
+                        ? 'Watching · Waiting for changes'
+                        : '运行中 · 等待文件变动';
 
               return (
                 <div key={w.id} className="watcher-folder-row">
                   <div className="watcher-folder-info">
                     <div className="watcher-folder-path" title={w.folder_path}>
-                      {w.folder_path}
+                      {parent && <span className="watcher-folder-parent">{parent}</span>}
+                      {sep && <span className="watcher-folder-sep">{sep}</span>}
+                      <span className="watcher-folder-leaf">{leaf}</span>
                     </div>
                     <div className="watcher-folder-meta">
                       <span className={`pulse-dot ${isRunning ? 'on' : ''}`} />
@@ -229,6 +264,19 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
                       <RefreshCw size={12} className={scanningId === w.id ? 'generating' : ''} />
                       <span>{scanningId === w.id ? (isEn ? 'Scanning' : '扫描中') : isEn ? 'Sync' : '同步已有'}</span>
                     </button>
+
+                    {needsRestart && (
+                      <button
+                        type="button"
+                        className="btn-ghost watcher-action-btn watcher-retry-btn"
+                        onClick={async () => {
+                          await api.toggleWatcher(w.id, true);
+                          await onRefresh();
+                        }}
+                      >
+                        {isEn ? 'Retry' : '重试'}
+                      </button>
+                    )}
 
                     <button
                       type="button"
