@@ -16,7 +16,7 @@ const dict = {
     watchersOn: '自动监听中',
     watchersOff: '目录监听',
     trash: '回收站',
-    settings: '偏好设置',
+    settings: '设置',
     batchImport: '批量归并导入',
     draft: '草稿',
     iterating: '迭代中',

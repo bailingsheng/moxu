@@ -36,7 +36,6 @@ import { CaptureModal, type CaptureContext } from './components/CaptureModal';
 import { BatchImportModal } from './components/BatchImportModal';
 import { SearchModal } from './components/SearchModal';
 import { SettingsModal, type SettingsCategory } from './components/SettingsModal';
-import { TrashModal } from './components/TrashModal';
 import { LoginScreen } from './components/LoginScreen';
 
 export function App() {
@@ -103,7 +102,6 @@ export function App() {
   const [batchTarget, setBatchTarget] = useState<string>();
   const [batchFiles, setBatchFiles] = useState<File[]>([]);
   const [batchOpen, setBatchOpen] = useState(false);
-  const [trashOpen, setTrashOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsCategory>('appearance');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -995,7 +993,6 @@ export function App() {
         filterCategory={filterCategory}
         onFilterCategory={value => { if (project || working) navigate('all'); setFilterCategory(value); }}
         activeWatchersCount={activeWatchersCount}
-        trashCount={facets?.stats.trash_count ?? 0}
         theme={resolvedTheme}
         onToggleTheme={() => {
           const next: AppThemePreference = resolvedTheme === 'light' ? 'dark' : 'light';
@@ -1007,11 +1004,6 @@ export function App() {
           const targetView: CollabView = isCollabView(view) && view !== 'templates' ? view : 'workflows';
           setWorkSeed({ preferFlow: targetView === 'workflows' || targetView === 'active' });
           navigate(targetView, 'new');
-        }}
-        onOpenTrash={() => setTrashOpen(true)}
-        onOpenWatchers={() => {
-          setSettingsInitialTab('watch');
-          setSettingsOpen(true);
         }}
         onOpenSettings={() => {
           setSettingsInitialTab('appearance');
@@ -1495,9 +1487,32 @@ export function App() {
         }}
       />
 
-      <TrashModal
-        open={trashOpen}
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsInitialTab}
         locale={locale}
+        themePreference={themePreference}
+        stylePreset={stylePreset}
+        sendTemplates={sendTemplates}
+        previewDocSample={
+          activeDoc && activeVersion
+            ? {
+                title: activeDoc.title,
+                fileName: activeVersion.file_name,
+                versionLabel: activeVersion.version_label,
+                aiModel: activeVersion.ai_model,
+                fileExt:
+                  previewFormat === 'pdf' && Boolean(activeVersion.pdf_blob_hash)
+                    ? '.pdf'
+                    : activeVersion.file_ext || '.md',
+              }
+            : undefined
+        }
+        watchers={watchers}
+        trashCount={facets?.stats.trash_count ?? 0}
+        onRefreshWatchers={async () => {
+          await refreshAll();
+        }}
         onTrashChanged={async (restored) => {
           await Promise.all([refreshAll(), refreshLibrary()]);
           if (!restored?.docId) return;
@@ -1525,7 +1540,7 @@ export function App() {
         }}
         onOpenRestored={(target) => {
           if (!confirmLeaveUnsaved()) return;
-          setTrashOpen(false);
+          setSettingsOpen(false);
           setDiffMode(false);
           setGraphMode(false);
           const fixedInCollection = collection ? spaces.members.get(target.docId)?.fixed_version_id : null;
@@ -1539,35 +1554,6 @@ export function App() {
           } else {
             void loadDocument(target.docId, target.versionId || fixedInCollection);
           }
-        }}
-        onClose={() => setTrashOpen(false)}
-        onToast={showToast}
-      />
-
-      <SettingsModal
-        open={settingsOpen}
-        initialTab={settingsInitialTab}
-        locale={locale}
-        themePreference={themePreference}
-        stylePreset={stylePreset}
-        sendTemplates={sendTemplates}
-        previewDocSample={
-          activeDoc && activeVersion
-            ? {
-                title: activeDoc.title,
-                fileName: activeVersion.file_name,
-                versionLabel: activeVersion.version_label,
-                aiModel: activeVersion.ai_model,
-                fileExt:
-                  previewFormat === 'pdf' && Boolean(activeVersion.pdf_blob_hash)
-                    ? '.pdf'
-                    : activeVersion.file_ext || '.md',
-              }
-            : undefined
-        }
-        watchers={watchers}
-        onRefreshWatchers={async () => {
-          await refreshAll();
         }}
         onUpdateSendTemplates={handleUpdateSendTemplates}
         authEnabled={!isElectron && authState.enabled}

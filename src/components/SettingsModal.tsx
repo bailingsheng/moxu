@@ -20,6 +20,7 @@ import {
   Monitor,
   PanelsTopLeft,
   FolderSync,
+  Trash2,
   Database,
   RotateCcw,
 } from 'lucide-react';
@@ -41,8 +42,9 @@ import {
   SEND_TEMPLATE_PLACEHOLDERS,
 } from '../../shared/sendName';
 import { WatcherPanel } from './WatcherPanel';
+import { TrashPanel } from './TrashModal';
 
-export type SettingsCategory = 'appearance' | 'workspace' | 'templates' | 'watch' | 'data';
+export type SettingsCategory = 'appearance' | 'workspace' | 'templates' | 'watch' | 'trash' | 'data';
 
 interface SettingsModalProps {
   open: boolean;
@@ -59,7 +61,10 @@ interface SettingsModalProps {
     fileExt: string;
   };
   watchers: WatcherFolder[];
+  trashCount?: number;
   onRefreshWatchers: () => Promise<void>;
+  onTrashChanged?: (restored?: { docId?: string; versionId?: string }) => Promise<void> | void;
+  onOpenRestored?: (target: { docId: string; versionId?: string }) => void;
   onUpdateSendTemplates?: (next: SendNameTemplate[]) => Promise<void> | void;
   authEnabled?: boolean;
   onLogout?: () => Promise<void> | void;
@@ -72,7 +77,7 @@ interface SettingsModalProps {
   onToggleShowWorkflow: (enabled: boolean) => boolean | void;
   onBackupRestored?: () => Promise<void> | void;
   onClose: () => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, action?: { label: string; onClick: () => void }) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -84,7 +89,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   sendTemplates = [],
   previewDocSample,
   watchers,
+  trashCount = 0,
   onRefreshWatchers,
+  onTrashChanged,
+  onOpenRestored,
   onUpdateSendTemplates,
   authEnabled = false,
   onLogout,
@@ -304,6 +312,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'workspace', icon: <PanelsTopLeft size={15} />, label: isEn ? 'Workspace' : '工作区' },
     { id: 'templates', icon: <Send size={15} />, label: isEn ? 'Templates' : '发送模板' },
     { id: 'watch', icon: <FolderSync size={15} />, label: isEn ? 'Folder Watcher' : '目录监听' },
+    { id: 'trash', icon: <Trash2 size={15} />, label: isEn ? 'Trash' : '回收站' },
     { id: 'data', icon: <Database size={15} />, label: isEn ? 'Data & Backup' : '数据与备份' },
   ];
 
@@ -315,11 +324,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         className="modal-card settings-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label={isEn ? 'Preferences' : '偏好设置'}
+        aria-label={isEn ? 'Settings' : '设置'}
         onClick={(e) => e.stopPropagation()}
       >
-        <aside className="settings-nav" role="tablist" aria-label={isEn ? 'Preferences' : '偏好设置'}>
-          <div className="settings-nav-title">{isEn ? 'Preferences' : '偏好设置'}</div>
+        <aside className="settings-nav" role="tablist" aria-label={isEn ? 'Settings' : '设置'}>
+          <div className="settings-nav-title">{isEn ? 'Settings' : '设置'}</div>
           <div className="settings-nav-list">
             {categories.map((cat) => (
               <button
@@ -332,8 +341,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 {cat.icon}
                 <span className="settings-nav-label">{cat.label}</span>
-                {cat.id === 'watch' && activeWatchersCount > 0 && (
-                  <span className="pulse-dot on" style={{ marginLeft: 'auto' }} />
+                {cat.id === 'watch' && (
+                  <span
+                    className={`pulse-dot ${activeWatchersCount > 0 ? 'on' : ''}`}
+                    style={{ marginLeft: 'auto' }}
+                  />
+                )}
+                {cat.id === 'trash' && trashCount > 0 && (
+                  <span className="settings-inline-count" style={{ marginLeft: 'auto' }}>
+                    {trashCount}
+                  </span>
                 )}
               </button>
             ))}
@@ -838,6 +855,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 locale={locale}
                 watchers={watchers}
                 onRefresh={onRefreshWatchers}
+                onToast={onToast}
+              />
+            )}
+
+            {activeTab === 'trash' && (
+              <TrashPanel
+                active={open && activeTab === 'trash'}
+                embedded
+                locale={locale}
+                onTrashChanged={onTrashChanged}
+                onOpenRestored={onOpenRestored}
                 onToast={onToast}
               />
             )}

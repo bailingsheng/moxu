@@ -80,7 +80,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </button>
 
         <div className="auth-footnote">
-          会话通过 HttpOnly 签名 Cookie 保持 30 天，可在偏好设置中随时退出。
+          会话通过 HttpOnly 签名 Cookie 保持 30 天，可在设置中随时退出。
         </div>
       </form>
     </div>

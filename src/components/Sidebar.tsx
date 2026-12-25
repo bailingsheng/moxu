@@ -9,12 +9,10 @@ import {
   CheckCircle2,
   Star,
   Plus,
-  FolderSync,
   Sun,
   Moon,
   Tag,
   Settings,
-  Trash2,
   Pause,
   CircleDot,
   LayoutTemplate,
@@ -61,13 +59,10 @@ interface SidebarProps {
   filterCategory: string;
   onFilterCategory: (c: string) => void;
   activeWatchersCount: number;
-  trashCount?: number;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onOpenCapture: () => void;
   onOpenNewTask: () => void;
-  onOpenTrash: () => void;
-  onOpenWatchers: () => void;
   onOpenSettings: () => void;
 }
 
@@ -87,13 +82,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   filterCategory,
   onFilterCategory,
   activeWatchersCount,
-  trashCount = 0,
   theme,
   onToggleTheme,
   onOpenCapture,
   onOpenNewTask,
-  onOpenTrash,
-  onOpenWatchers,
   onOpenSettings,
 }) => {
   const isEn = locale === 'en';
@@ -368,38 +360,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       <div className="sidebar-footer">
-        <button
-          type="button"
-          className="sidebar-foot-item"
-          onClick={onOpenTrash}
-          title={isEn ? 'View deleted documents & versions' : '查看已删除的文档与历史版本'}
-        >
-          <Trash2 size={14} />
-          <span className="sidebar-foot-label">{t(locale, 'trash')}</span>
-          {trashCount > 0 && <span className="nav-count">{trashCount}</span>}
-        </button>
-
-        <button
-          type="button"
-          className="sidebar-foot-item watcher-pill"
-          onClick={onOpenWatchers}
-          title={isEn ? 'Configure local folder auto-watch' : '配置本地目录自动监听防覆盖'}
-        >
-          <FolderSync size={14} />
-          <span className="sidebar-foot-label">
-            {activeWatchersCount > 0
-              ? `${t(locale, 'watchersOn')} (${activeWatchersCount})`
-              : t(locale, 'watchersOff')}
-          </span>
-          {activeWatchersCount > 0 && <span className="pulse-dot on" />}
-        </button>
-
         <div className="sidebar-bottom-row">
-          <button className="btn-ghost sidebar-settings-btn" onClick={onOpenSettings} title={t(locale, 'settings')}>
+          <button
+            type="button"
+            className="btn-ghost sidebar-settings-btn"
+            onClick={onOpenSettings}
+            title={
+              activeWatchersCount > 0
+                ? isEn
+                  ? `Settings · Watching ${activeWatchersCount} folder(s)`
+                  : `设置 · 目录监听运行中 (${activeWatchersCount})`
+                : isEn
+                  ? 'Settings · Folder watcher idle'
+                  : '设置 · 目录监听未开启'
+            }
+          >
+            <span
+              className={`pulse-dot ${activeWatchersCount > 0 ? 'on' : ''}`}
+              aria-hidden="true"
+            />
             <Settings size={14} />
             <span>{t(locale, 'settings')}</span>
           </button>
           <button
+            type="button"
             className="btn-icon app-no-drag"
             onClick={onToggleTheme}
             title={
