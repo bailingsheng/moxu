@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.5] - 2026-12-25
+
+### Major Features
+- **Dual-Mode Workspace (`文档 ⇄ AI 协作`) & Module Toggles**: introduced parallel Documents and AI Collaboration perspectives with sliding state retention (preserving last active document, version, PDF view, task, and reading position) and independent **Show Project Space** / **Show AI Collaboration** toggles inside Preferences.
+- **Project Knowledge Spaces & Cross-Mode Overview (`项目空间 & 资料集`)**: organize documents across projects and multi-collection memberships with per-collection **fixed version pins**, uncategorized project document bridging (`project_documents` + v9 historical backfill), and a **Project Overview** screen featuring a "Continue Last Work" handoff card, collection grid, active tasks, and recent updates.
+- **Multi-AI Handoff Workflows (`AI 协作`)**: structured task lifecycle (Waiting for Handoff, Drafts, In Progress, Completed, Workflows, Templates) with blob-deduplicated workflow source attachments, parallel branches, merge gating, formula-check prompts, and closed-step race guards on ZIP handoff exports.
+- **Full Snapshot Backup & Rollback-Safe Restore (`.moxu-backup.zip`)**: packages SQLite, deduplicated blobs, attached PDFs, projects, collections, workflow tasks/sources, and desktop settings into a single verifiable archive; restore uses a cross-process maintenance lock, live-handle exclusivity checks, pre-restore safety snapshot, and atomic same-volume rollback on reopen/ENOSPC failures. Readable folder export (`exportAllToFolderDetailed`) now also includes PDFs, projects, collections, tasks, and workflow sources.
+
+### Editorial Reading & UI Redesign
+- **Editorial Reading Pane & Shared `版本 | 目录` Right Rail**: refined reading measure (`40em`), serif headings, single-line metadata byline, synchronous leading-H1 deduplication (preserving unit-prefix case and semantic punctuation), compact media headers for PDFs/images, unified toolbar `···` menu, and `ResizeObserver`-stabilized scroll restoration across short/long docs and raw/PDF toggles.
+- **Left-Nav Preferences Dialog & Follow-System Theme**: reorganized Preferences into 5 clean categories (`外观 / 工作区 / 发送模板 / 目录监听 / 数据与备份`) with automatic scroll reset on tab change, custom toggle switches, **Light / Dark / Follow System** (`AppThemePreference`) with seamless legacy desktop dark-theme migration, and high-contrast Craft Dark polish.
+- **Dedicated Sidebar Trash & Non-Disruptive Restore**: moved Trash to a dedicated sidebar entry with live count badge; restoring documents or versions refreshes lists without interrupting active edits and provides an interactive toast **View** action (exiting Diff mode and preserving collection fixed pins when needed).
+- **Live Send-Template Preview & Two-Step Folder Watcher**: live filename preview in Preferences matches Rename & Send byte-for-byte (`{标题}`, `{原名}`, `{版本}`, `{日期}`, `{模型}`, attached `.pdf` awareness, and unified 24/120-char limits); streamlined Folder Watcher with collapsed advanced options, tail-preserving narrow path truncation, and full ZH/EN scan notifications.
+
+### Reliability & Hardening
+- **Resilient Folder Watcher Lifecycle**: tracks directory filesystem identity (`dev:ino`) and watcher generation tokens to auto-reconnect offline/removable folders and rebind fast same-path directory replacements; distinguishes `Connecting / Watching / Watcher inactive` via true chokidar `ready` state; cancels stale pending debounce jobs cleanly on pause/remove/rebind (including pre-read & pre-write guards) while preserving overlapping parent/child sources; aligns manual scan recursion to 5 levels and retains `needs_sync` until scans finish with zero skipped or failed items.
+- **Universal Unsaved-Edit Navigation Guard**: `PreviewPane` tracks actual unsaved diffs across inline body edits, version metadata (model/label/note/prompt), and inline title edits, protecting switches via document list, version rail, attached PDF toggle, capture/batch import, workspace/module toggles, search, and Trash View.
+
 ## [0.6.0] - 2026-12-22
 
 ### Architecture & Reliability

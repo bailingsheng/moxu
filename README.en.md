@@ -5,8 +5,8 @@
 <h1 align="center">Moxu · 墨序</h1>
 
 <p align="center">
-  <strong>Ink in Order — A local-first, minimalist desktop workbench for AI drafts, document versions, and diffs.</strong><br/>
-  Stop drowning in <code>report_v2_final_claude_FINAL3.docx</code>.
+  <strong>Ink in Order — A local-first workbench for AI document versions, project knowledge spaces, and multi-AI handoff workflows.</strong><br/>
+  Stop drowning in <code>report_v2_final_claude_FINAL3.docx</code>. Stay effortless for daily reading, and deep when complex projects demand it.
 </p>
 
 <p align="center">
@@ -20,18 +20,18 @@
 
 ## Why Moxu?
 
-Working across ChatGPT, Claude, Gemini, and DeepSeek produces dozens of fast-moving drafts every day. Regular folders turn into flat filename chaos, while Git is too heavy for `.docx`, `.pdf`, and everyday writing workflows.
+Working across ChatGPT, Claude, Gemini, and DeepSeek produces dozens of fast-moving drafts, notes, and revisions every week. Regular folders devolve into filename chaos, while Git is too heavy for `.docx`, `.pdf`, `.xlsx`, and everyday writing workflows.
 
-**Moxu** keeps raw file storage quietly in the background and gives you a serene, fast desktop stage organized by **chronological timeline**, **version lineage**, **AI model source**, **prompts**, and **instant side-by-side Diff**.
+**Moxu** keeps raw storage quietly behind a resilient local engine and gives you two cohesive perspectives on one calm desktop stage: **Documents** for effortless version reading, diffing, and delivery, and **AI Collaboration** for multi-step handoffs, drafts, and project-wide knowledge organization.
 
 ## Highlights
 
-- **Unified Core Architecture (`core/`)**: Desktop (Electron), self-hosted Web (`dist-server/`), built-in MCP Server, and CLI all run on one pure-Node TypeScript core with SQLite transactions, atomic blob writes, and idle startup GC.
-- **Clean Organization & Lineage**: Deduplicated chronological list with multi-AI color stacks, dedicated **All / Finalized / Pinned** views, collapsible Version Rail (`v1 → v2 → ↳ v2.1 → v3 ★`), and interactive **Evolution Canvas**.
-- **Multi-Format Preview, Offline Math & Zero-Clutter Delivery**: Offline **KaTeX** renders **Word (`.docx`) OMML equations** and **Markdown LaTeX**, alongside `.xlsx` tables, `.pptx` slides, PDF viewer, version-attached silent PDFs, native **Drag-Out**, `Ctrl+V` file copy, and **Rename & Send** with reusable filename templates (never renaming local files).
-- **CJK-Aware Diff & Highlighted Search**: Word-level, side-by-side, and unified diffs across Markdown, code, and Office docs, plus `Ctrl+K` full-text history search with centered highlighted excerpts.
-- **Built-in MCP Server, Recycle Bin & Smart Folder Watcher**: Connect Antigravity, Claude Code, Cursor, or Codex via zero-dependency stdio MCP; recover deleted items inside **Settings → Trash**; incrementally scan large directories with `mtime + size` fast-path filtering.
-- **Desktop & Self-Hosted Ready**: Dual built-in themes (**Swiss Editorial** & **Tactile Craft**), global shortcut conflict warnings, standalone static product site (`website/`), and Docker + Nginx + optional access-token authentication ([deploy/DEPLOY.md](./deploy/DEPLOY.md)).
+- **Dual-Mode Workspace & Project Spaces (`Documents ⇄ AI Collab`)**: Switch smoothly between reading/versioning and multi-AI collaboration (Waiting for Handoff, Drafts, In Progress, Completed, Workflows & Templates), bridged by **Projects & Collections** with per-collection pinned versions, Resume Cards, and optional sidebar module toggles.
+- **Editorial Reading Canvas & Shared Right Rail**: Optimal `40em` reading measure, deduplicated serif headings, unified `Versions | Outline` right rail with scroll-position restoration, inline editing with universal unsaved-edit protection across navigation, and responsive wide/narrow/focus layouts.
+- **Multi-Format Preview, Offline Math & Zero-Clutter Delivery**: Offline **KaTeX** renders **Word (`.docx`) OMML equations** and **Markdown LaTeX**, alongside `.xlsx` sheets, `.pptx` slides, PDFs, version-attached silent PDFs, native **Drag-Out**, `Ctrl+V` file clipboard copy, and **Rename & Send** with live-preview templates (including `{orig}` / `{title}` / `{version}` / `{date}` / `{ai}`).
+- **CJK-Aware Diff, Evolution Canvas & Highlighted Search**: Word-level, side-by-side, and unified diffs, an interactive AI-swimlane / branch-tree **Evolution Canvas**, and `Ctrl+K` full-text history search with centered highlighted excerpts.
+- **Built-in MCP Server & Resilient Folder Watcher**: Connect Antigravity, Claude Code, Cursor, or Codex via zero-dependency stdio MCP; configure two-step folder watchers with `mtime + size` fast-path scans, 5-level depth parity, automatic offline/directory-replacement reconnection, and safe overlapping-root debounce queues.
+- **Full Snapshot Backup/Restore, Sidebar Trash & Dual Themes**: Unified pure-Node `core/` engine with SQLite transactions, deduplicated atomic blobs, maintenance-locked `.moxu-backup.zip` backup & rollback-safe restore, dedicated sidebar Trash, left-nav Preferences with **Swiss Editorial** & **Tactile Craft** Light/Dark/System themes, and Docker + Nginx + access-token self-hosting ([deploy/DEPLOY.md](./deploy/DEPLOY.md)).
 
 ## Quick Start
 
