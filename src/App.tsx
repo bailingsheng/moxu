@@ -904,7 +904,11 @@ export function App() {
     setSelectedVersionId(null);
     setDiffMode(false);
     await refreshAll();
-    showToast('已移入回收站，可在左下角「回收站」恢复');
+    showToast(
+      locale === 'en'
+        ? 'Moved to Trash. Restore in Settings → Trash.'
+        : '已移入回收站，可在「设置 → 回收站」恢复'
+    );
   };
 
   const handleDeleteSelectedVersion = async () => {
@@ -931,8 +935,12 @@ export function App() {
     }
     showToast(
       isLast
-        ? '文档已移入回收站，可在左下角「回收站」恢复'
-        : '版本已移入回收站，可在左下角「回收站」恢复'
+        ? locale === 'en'
+          ? 'Document moved to Trash. Restore in Settings → Trash.'
+          : '文档已移入回收站，可在「设置 → 回收站」恢复'
+        : locale === 'en'
+          ? 'Version moved to Trash. Restore in Settings → Trash.'
+          : '版本已移入回收站，可在「设置 → 回收站」恢复'
     );
   };
 
