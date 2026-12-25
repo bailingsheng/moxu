@@ -103,7 +103,7 @@ export function App() {
   const [batchFiles, setBatchFiles] = useState<File[]>([]);
   const [batchOpen, setBatchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsCategory>('appearance');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsCategory>('watch');
   const [searchOpen, setSearchOpen] = useState(false);
   const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
   const [toastState, setToastState] = useState<{
@@ -1006,7 +1006,7 @@ export function App() {
           navigate(targetView, 'new');
         }}
         onOpenSettings={() => {
-          setSettingsInitialTab('appearance');
+          setSettingsInitialTab('watch');
           setSettingsOpen(true);
         }}
       />

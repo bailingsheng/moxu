@@ -44,7 +44,7 @@ import {
 import { WatcherPanel } from './WatcherPanel';
 import { TrashPanel } from './TrashModal';
 
-export type SettingsCategory = 'appearance' | 'workspace' | 'templates' | 'watch' | 'trash' | 'data';
+export type SettingsCategory = 'watch' | 'appearance' | 'workspace' | 'templates' | 'trash' | 'data';
 
 interface SettingsModalProps {
   open: boolean;
@@ -82,7 +82,7 @@ interface SettingsModalProps {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
-  initialTab = 'appearance',
+  initialTab = 'watch',
   locale,
   themePreference,
   stylePreset,
@@ -308,10 +308,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const categories: { id: SettingsCategory; icon: React.ReactNode; label: string }[] = [
+    { id: 'watch', icon: <FolderSync size={15} />, label: isEn ? 'Folder Watcher' : '目录监听' },
     { id: 'appearance', icon: <Palette size={15} />, label: isEn ? 'Appearance' : '外观' },
     { id: 'workspace', icon: <PanelsTopLeft size={15} />, label: isEn ? 'Workspace' : '工作区' },
     { id: 'templates', icon: <Send size={15} />, label: isEn ? 'Templates' : '发送模板' },
-    { id: 'watch', icon: <FolderSync size={15} />, label: isEn ? 'Folder Watcher' : '目录监听' },
     { id: 'trash', icon: <Trash2 size={15} />, label: isEn ? 'Trash' : '回收站' },
     { id: 'data', icon: <Database size={15} />, label: isEn ? 'Data & Backup' : '数据与备份' },
   ];
