@@ -12,6 +12,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   protocol,
   shell,
   Tray,
@@ -23,6 +24,9 @@ import type {
   ShortcutStatusMap,
 } from '../shared/types.js';
 import { finalizeExportFileName } from '../shared/sendName.js';
+import { changeWork, workIndex, workTask, sourceBytes, versionBytes } from '../core/workflow.js';
+import { writeFullBackupToFile, restoreFullBackupFromFile } from '../core/backup.js';
+import type { WorkRequest } from '../shared/workflow.js';
 import { WorkbenchDatabase, sanitizeFileName } from '../core/database.js';
 import { parseFileBuffer } from '../core/parser.js';
 import { copyFileToSystemClipboard, exportDocumentToPdf } from './pdfExport.js';
@@ -187,8 +191,15 @@ function getTitleBarColors(theme: 'light' | 'dark', stylePreset: 'swiss' | 'craf
 
 function createWindow(): void {
   const iconPath = getIconPath();
-  const initialStyle = settingsStore.get().stylePreset || 'swiss';
-  const initialColors = getTitleBarColors('light', initialStyle);
+  const initialCfg = settingsStore.get();
+  const initialStyle = initialCfg.stylePreset || 'swiss';
+  const initialTheme: 'light' | 'dark' =
+    initialCfg.themePreference === 'dark'
+      ? 'dark'
+      : initialCfg.themePreference === 'system' && nativeTheme.shouldUseDarkColors
+        ? 'dark'
+        : 'light';
+  const initialColors = getTitleBarColors(initialTheme, initialStyle);
 
   mainWindow = new BrowserWindow({
     width: 1380,
@@ -251,6 +262,25 @@ function toNodeBuffer(data: ArrayBuffer | Uint8Array): Buffer {
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('work:index', () => workIndex(dbStore.db));
+  ipcMain.handle('work:task', (_e, id: string) => workTask(dbStore.db,id));
+  ipcMain.handle('work:source', (_e, id: string) => sourceBytes(dbStore,id));
+  ipcMain.handle('work:version', (_e, id: string) => versionBytes(dbStore,id));
+  ipcMain.handle('work:change', async (_e, request: WorkRequest, files?: SerializedUploadFile[]) => {
+    const list = Array.isArray(files) ? files : [];
+    const task = await changeWork(dbStore,request,list.map(f => ({ name:f.name,bytes:toNodeBuffer(f.data) })));
+    broadcastEvent({ type:'work_updated', documentId: task?.docId || undefined });
+    return task;
+  });
+  ipcMain.handle('db:getLibrary', () => dbStore.getLibrary());
+  ipcMain.handle('db:changeLibrary', (_e, command) => {
+    const result = dbStore.changeLibrary(command);
+    broadcastEvent({ type: 'library_updated' });
+    if (command?.type === 'save' || command?.type === 'delete') {
+      broadcastEvent({ type: 'work_updated' });
+    }
+    return result;
+  });
   ipcMain.handle('db:getFacets', () => dbStore.getFacets());
   ipcMain.handle('db:getDocuments', (_e, params?: ListFilterParams) => dbStore.listDocuments(params));
   ipcMain.handle('db:getTimeline', (_e, params?: ListFilterParams) => dbStore.listTimeline(params));
@@ -264,10 +294,11 @@ function registerIpcHandlers(): void {
     const contentText = String(payload?.contentText || '');
     let title = String(payload?.title || '').trim();
     if (!title) {
-      const firstLine = contentText.split(/\r?\n/).find((l: string) => l.trim()) || '未命名草稿';
-      title = firstLine.replace(/^#+\s*/, '').slice(0, 48).trim() || '未命名草稿';
+      const firstLine = contentText.split(/\r?\n/).find((l: string) => l.trim()) || '未命名文档';
+      title = firstLine.replace(/^#+\s*/, '').slice(0, 48).trim() || '未命名文档';
     }
     const { docId, verId } = dbStore.createDocumentWithVersion({
+      collectionId: payload.collectionId,
       title,
       category: payload?.category,
       status: payload?.status,
@@ -284,6 +315,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('db:createDocumentFile', async (_e, payload: {
     file: SerializedUploadFile;
+    collectionId?: string;
     title?: string;
     category?: string;
     status?: string;
@@ -293,7 +325,7 @@ function registerIpcHandlers(): void {
     createdAt?: string;
   }) => {
     const buf = toNodeBuffer(payload.file.data);
-    const fileName = payload.file.name || '未命名草稿.md';
+    const fileName = payload.file.name || '未命名文档.md';
     const parsed = await parseFileBuffer(buf, fileName);
     const title =
       (payload.title || '').trim() || path.basename(fileName, path.extname(fileName)) || fileName;
@@ -302,6 +334,7 @@ function registerIpcHandlers(): void {
       (payload.file.lastModified ? new Date(payload.file.lastModified).toISOString() : null);
 
     const { docId, verId } = dbStore.createDocumentWithVersion({
+      collectionId: payload.collectionId,
       title,
       category: payload.category,
       status: payload.status,
@@ -369,6 +402,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('db:addVersionText', (_e, docId: string, payload) => {
     const ver = dbStore.addVersionToDocument({
+      collectionId: payload.collectionId,
       documentId: docId,
       parentVersionId: payload?.parentVersionId ?? null,
       aiModel: payload?.aiModel,
@@ -389,6 +423,7 @@ function registerIpcHandlers(): void {
     aiModel?: string;
     prompt?: string;
     note?: string;
+    collectionId?: string;
     setAsCurrent?: boolean;
     createdAt?: string;
   }) => {
@@ -400,6 +435,7 @@ function registerIpcHandlers(): void {
       (payload.file.lastModified ? new Date(payload.file.lastModified).toISOString() : null);
 
     const ver = dbStore.addVersionToDocument({
+      collectionId: payload.collectionId,
       documentId: docId,
       parentVersionId: payload.parentVersionId ?? null,
       aiModel: payload.aiModel,
@@ -776,9 +812,82 @@ function registerIpcHandlers(): void {
     if (res.canceled || res.filePaths.length === 0) return { exported: false };
     const stamp = new Date().toISOString().slice(0, 10);
     const outDir = path.join(res.filePaths[0], `Moxu_Export_${stamp}`);
-    const count = dbStore.exportAllToFolder(outDir);
+    const summary = dbStore.exportAllToFolderDetailed(outDir);
     shell.openPath(outDir);
-    return { exported: true, path: outDir, count };
+    return {
+      exported: true,
+      path: outDir,
+      count: summary.documents,
+      pdfs: summary.pdfs,
+      projects: summary.projects,
+      collections: summary.collections,
+      tasks: summary.tasks,
+      sources: summary.sources,
+      missingFiles: summary.missingFiles,
+    };
+  });
+
+  ipcMain.handle('desktop:createFullBackup', async () => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const res = await dialog.showSaveDialog(mainWindow!, {
+      title: '保存墨序完整备份包',
+      defaultPath: `Moxu_Backup_${stamp}.moxu-backup.zip`,
+      filters: [{ name: '墨序完整备份包', extensions: ['zip'] }],
+    });
+    if (res.canceled || !res.filePath) return { saved: false };
+    const out = await writeFullBackupToFile(dbStore, res.filePath, {
+      appVersion: app.getVersion(),
+    });
+    shell.showItemInFolder(out.path);
+    return { saved: true, path: out.path, size: out.size, manifest: out.manifest };
+  });
+
+  ipcMain.handle('desktop:restoreFullBackup', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: '选择要恢复的墨序完整备份包',
+      properties: ['openFile'],
+      filters: [{ name: '墨序完整备份包', extensions: ['zip'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return { restored: false };
+    const dataDir = dbStore.dataDir;
+    const result = await restoreFullBackupFromFile(dataDir, res.filePaths[0], {
+      getLiveStore: () => dbStore,
+      beforeSwap: () => {
+        watcherService.closeAll();
+        if (dbStore.db.isOpen) dbStore.close();
+      },
+      reopen: () => {
+        const nextDb = new WorkbenchDatabase(dataDir);
+        let nextWatcher: FolderWatcherService | null = null;
+        try {
+          const nextSettings = new SettingsStore(dataDir);
+          nextWatcher = new FolderWatcherService(nextDb, broadcastEvent);
+          nextWatcher.initAll();
+          dbStore = nextDb;
+          settingsStore = nextSettings;
+          watcherService = nextWatcher;
+          registerShortcuts();
+          refreshTrayMenu();
+          return dbStore;
+        } catch (err) {
+          try {
+            nextWatcher?.closeAll();
+          } catch {
+            // ignore
+          }
+          if (nextDb.db.isOpen) {
+            try {
+              nextDb.close();
+            } catch {
+              // ignore
+            }
+          }
+          throw err;
+        }
+      },
+    });
+    broadcastEvent({ type: 'backup_restored' });
+    return result;
   });
 
   ipcMain.handle('desktop:readClipboardText', () => clipboard.readText() || '');

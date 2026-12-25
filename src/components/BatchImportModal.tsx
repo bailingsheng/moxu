@@ -1,14 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { X, Layers, FileText, Sparkles, CheckSquare, Square } from 'lucide-react';
 import { groupFilesIntoDocuments, type BatchImportGroup } from '../../shared/grouping';
+import { CollectionField } from '../library';
 import { api } from '../api';
 import { formatDateTime, getModelColor, PRESET_MODELS } from '../utils';
 
 interface BatchImportModalProps {
   open: boolean;
   files: File[];
+  target?: string;
   onClose: () => void;
-  onImported: (firstDocId: string | null, summary: { docs: number; versions: number }) => Promise<void>;
+  onImported: (firstDocId: string | null, summary: { docs: number; versions: number }, target?: string) => Promise<void>;
 }
 
 interface EditableGroup extends BatchImportGroup<File> {
@@ -18,9 +20,11 @@ interface EditableGroup extends BatchImportGroup<File> {
 export const BatchImportModal: React.FC<BatchImportModalProps> = ({
   open,
   files,
+  target,
   onClose,
   onImported,
 }) => {
+  const [collectionId,setCollectionId] = useState('');
   const [groups, setGroups] = useState<EditableGroup[]>([]);
   const [aiModel, setAiModel] = useState('本地/手动');
   const [category, setCategory] = useState('批量归并');
@@ -29,6 +33,7 @@ export const BatchImportModal: React.FC<BatchImportModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    setCollectionId(target || '');
     setError('');
     setImporting(false);
     const grouped = groupFilesIntoDocuments(files);
@@ -38,7 +43,7 @@ export const BatchImportModal: React.FC<BatchImportModalProps> = ({
         selected: Object.fromEntries(g.items.map((_, idx) => [idx, true])),
       }))
     );
-  }, [open, files]);
+  }, [open, files, target]);
 
   if (!open) return null;
 
@@ -66,6 +71,7 @@ export const BatchImportModal: React.FC<BatchImportModalProps> = ({
         const first = chosen[0];
         const doc = await api.createDocumentFile({
           file: first.file,
+          collectionId: collectionId || undefined,
           title: group.title.trim() || first.name,
           category: category.trim() || '批量归并',
           aiModel,
@@ -92,7 +98,7 @@ export const BatchImportModal: React.FC<BatchImportModalProps> = ({
         }
       }
 
-      await onImported(firstDocId, { docs: createdDocs, versions: createdVersions });
+      await onImported(firstDocId, { docs: createdDocs, versions: createdVersions }, collectionId || undefined);
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '批量导入失败');
@@ -118,6 +124,7 @@ export const BatchImportModal: React.FC<BatchImportModalProps> = ({
         </div>
 
         <div className="modal-body">
+          <CollectionField value={collectionId} onChange={setCollectionId} />
           <div
             style={{
               fontSize: 12.5,

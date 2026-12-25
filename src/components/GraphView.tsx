@@ -17,6 +17,7 @@ import { formatBytes, formatDateTime, getModelColor, stripMarkdownPreview } from
 interface GraphViewProps {
   versions: VersionItem[];
   currentVersionId: string | null;
+  versionLocked: boolean;
   selectedVersionId: string | null;
   onOpenVersion: (verId: string) => void;
   onSetCurrentVersion: (verId: string) => void;
@@ -28,6 +29,7 @@ interface GraphViewProps {
 export const GraphView: React.FC<GraphViewProps> = ({
   versions,
   currentVersionId,
+  versionLocked,
   selectedVersionId,
   onOpenVersion,
   onSetCurrentVersion,
@@ -300,7 +302,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                     <span className={`ver-pill ${isCurrent ? 'current' : ''}`}>{v.version_label}</span>
                     {isCurrent && (
-                      <span style={{ fontSize: 10.5, color: 'var(--gold)', fontWeight: 500 }}>当前版</span>
+                      <span style={{ fontSize: 10.5, color: 'var(--gold)', fontWeight: 500 }}>{versionLocked ? '已锁定' : '当前版'}</span>
                     )}
                     {node.isBranch && (
                       <GitBranch size={10.5} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
@@ -328,9 +330,9 @@ export const GraphView: React.FC<GraphViewProps> = ({
                         e.stopPropagation();
                         onSetCurrentVersion(v.id);
                       }}
-                      title={isCurrent ? '当前正式版' : '锁定为当前正式版'}
+                      title={isCurrent && versionLocked ? '解除版本锁定' : '锁定为当前正式版'}
                     >
-                      <Star size={11.5} fill={isCurrent ? 'currentColor' : 'none'} />
+                      <Star size={11.5} fill={isCurrent && versionLocked ? 'currentColor' : 'none'} />
                     </button>
                   </div>
                 </div>

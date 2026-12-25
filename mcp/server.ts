@@ -103,7 +103,7 @@ const TOOLS = [
       properties: {
         q: { type: 'string', description: 'Optional keyword filter.' },
         ai_model: { type: 'string', description: 'Optional AI source filter.' },
-        status: { type: 'string', enum: ['draft', 'iterating', 'final'] },
+        status: { type: 'string', enum: ['iterating', 'final'] },
       },
     },
   },
@@ -184,7 +184,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
       const { docId, verId } = store.createDocumentWithVersion({
         title,
         category,
-        status: 'draft',
+        status: 'iterating',
         aiModel,
         prompt,
         note: note || `由 ${aiModel} 直出生成`,
@@ -272,7 +272,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
       const { docId, verId } = store.createDocumentWithVersion({
         title,
         category,
-        status: 'draft',
+        status: 'iterating',
         aiModel,
         prompt,
         note,

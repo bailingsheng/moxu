@@ -1,12 +1,17 @@
+import type { Task, WorkIndex, WorkRequest } from '../shared/workflow';
 import type {
   AppSettings,
   AppStylePreset,
+  BackupResult,
   DesktopEvent,
   DocumentDetail,
   DocumentSummary,
+  ExportArchiveResult,
   Facets,
   IntegrationInfo,
+  Library, LibraryCommand, LibraryResult,
   ListFilterParams,
+  RestoreResult,
   TimelineItem,
   TrashItem,
   VersionItem,
@@ -85,6 +90,55 @@ export const api = {
     return httpRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
   },
 
+  workIndex: () => window.folioDesktop ? window.folioDesktop.getWorkIndex() : httpRequest<WorkIndex>('/api/work'),
+  getTask: (id: string) => window.folioDesktop ? window.folioDesktop.getWorkTask(id) :
+    httpRequest<Task>('/api/work/task/' + encodeURIComponent(id)),
+  changeWork: async (request: WorkRequest, files: File[] = []) => {
+    const totalBytes = files.reduce((sum, f) => sum + (f.size || 0), 0);
+    if (files.length > 32 || files.some(f => !f.size || f.size > 35 * 1024 * 1024)) {
+      throw Error('每次最多 32 个文件，每个文件须非空且不超过 35 MB');
+    }
+    if (totalBytes > 128 * 1024 * 1024) {
+      throw Error('单次上传附件总大小不能超过 128 MB');
+    }
+    if (window.folioDesktop) return window.folioDesktop.changeWork(request, await Promise.all(
+      files.map(async f => ({ name:f.name, data:await f.arrayBuffer() }))));
+    if (!files.length) return httpRequest<Task|null>('/api/work',{ method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(request) });
+    const form = new FormData();
+    form.append('request',JSON.stringify(request));
+    files.forEach(f => form.append('sources',f));
+    return httpRequest<Task|null>('/api/work',{ method:'POST',body:form });
+  },
+  readWorkVersion: async (id:string) => {
+    if (window.folioDesktop) return new Uint8Array(await window.folioDesktop.readWorkVersion(id));
+    const res = await fetch('/api/work/version/'+encodeURIComponent(id), { credentials: 'same-origin' });
+    if (res.status === 401) {
+      unauthorizedListener?.();
+      throw Error('登录已失效，请重新验证');
+    }
+    if (!res.ok) throw Error('无法读取版本原件，请检查回收站');
+    return new Uint8Array(await res.arrayBuffer());
+  },
+  readSource: async (id: string) => {
+    if (window.folioDesktop) return new Uint8Array(await window.folioDesktop.readSource(id));
+    const res = await fetch('/api/work/source/' + encodeURIComponent(id), { credentials: 'same-origin' });
+    if (res.status === 401) {
+      unauthorizedListener?.();
+      throw Error('登录已失效，请重新验证');
+    }
+    if (!res.ok) throw Error('无法读取原始资料');
+    return new Uint8Array(await res.arrayBuffer());
+  },
+  getLibrary: (): Promise<Library> => window.folioDesktop
+    ? window.folioDesktop.getLibrary() : httpRequest<Library>('/api/library'),
+
+  changeLibrary: (command: LibraryCommand): Promise<LibraryResult> => window.folioDesktop
+    ? window.folioDesktop.changeLibrary(command)
+    : httpRequest<LibraryResult>('/api/library', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command),
+      }),
+
   getFacets: (): Promise<Facets> => {
     if (window.folioDesktop) return window.folioDesktop.getFacets();
     return httpRequest<Facets>('/api/facets');
@@ -108,6 +162,7 @@ export const api = {
   },
 
   createDocumentText: (payload: {
+    collectionId?: string;
     title?: string;
     category?: string;
     status?: string;
@@ -128,6 +183,7 @@ export const api = {
 
   createDocumentFile: async (payload: {
     file: File;
+    collectionId?: string;
     title?: string;
     category?: string;
     status?: string;
@@ -139,6 +195,7 @@ export const api = {
     if (window.folioDesktop) {
       const data = await payload.file.arrayBuffer();
       return window.folioDesktop.createDocumentFile({
+        collectionId: payload.collectionId,
         file: { name: payload.file.name, lastModified: payload.file.lastModified, data },
         title: payload.title,
         category: payload.category,
@@ -151,6 +208,7 @@ export const api = {
     }
     const fd = new FormData();
     fd.append('file', payload.file);
+    if (payload.collectionId) fd.append('collectionId', payload.collectionId);
     if (payload.title) fd.append('title', payload.title);
     if (payload.category) fd.append('category', payload.category);
     if (payload.status) fd.append('status', payload.status);
@@ -162,7 +220,7 @@ export const api = {
 
   updateDocument: (
     id: string,
-    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string }>
+    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string; version_locked: boolean }>
   ): Promise<DocumentDetail> => {
     if (window.folioDesktop) return window.folioDesktop.updateDocument(id, patch);
     return httpRequest<DocumentDetail>(`/api/documents/${encodeURIComponent(id)}`, {
@@ -224,6 +282,7 @@ export const api = {
       note?: string;
       contentText: string;
       fileExt?: string;
+      collectionId?: string;
       setAsCurrent?: boolean;
       createdAt?: string;
     }
@@ -244,6 +303,7 @@ export const api = {
       aiModel?: string;
       prompt?: string;
       note?: string;
+      collectionId?: string;
       setAsCurrent?: boolean;
       createdAt?: string;
     }
@@ -251,6 +311,7 @@ export const api = {
     if (window.folioDesktop) {
       const data = await payload.file.arrayBuffer();
       return window.folioDesktop.addVersionFile(docId, {
+        collectionId: payload.collectionId,
         file: { name: payload.file.name, lastModified: payload.file.lastModified, data },
         parentVersionId: payload.parentVersionId,
         aiModel: payload.aiModel,
@@ -262,6 +323,7 @@ export const api = {
     }
     const fd = new FormData();
     fd.append('file', payload.file);
+    if (payload.collectionId) fd.append('collectionId', payload.collectionId);
     if (payload.parentVersionId) fd.append('parentVersionId', payload.parentVersionId);
     if (payload.aiModel) fd.append('aiModel', payload.aiModel);
     if (payload.prompt) fd.append('prompt', payload.prompt);
@@ -438,9 +500,45 @@ export const api = {
     return null;
   },
 
-  exportAllArchive: async () => {
+  exportAllArchive: async (): Promise<ExportArchiveResult> => {
     if (!window.folioDesktop) return { exported: false };
     return window.folioDesktop.exportAllArchive();
+  },
+
+  createFullBackup: async (): Promise<BackupResult> => {
+    if (window.folioDesktop) return window.folioDesktop.createFullBackup();
+    const res = await fetch('/api/backup', { credentials: 'same-origin' });
+    if (res.status === 401) {
+      unauthorizedListener?.();
+      throw new Error('登录已失效，请重新验证');
+    }
+    if (!res.ok) {
+      let msg = `备份失败 (${res.status})`;
+      try {
+        const data = await res.json();
+        if (data?.error) msg = data.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const stamp = new Date().toISOString().slice(0, 10);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Moxu_Backup_${stamp}.moxu-backup.zip`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return { saved: true, size: blob.size };
+  },
+
+  restoreFullBackup: async (file?: File): Promise<RestoreResult> => {
+    if (window.folioDesktop) return window.folioDesktop.restoreFullBackup();
+    if (!file) throw new Error('请选择要恢复的备份文件');
+    const fd = new FormData();
+    fd.append('backup', file);
+    return httpRequest<RestoreResult>('/api/backup/restore', { method: 'POST', body: fd });
   },
 
   setThemeColor: (theme: 'light' | 'dark', stylePreset?: AppStylePreset): void => {

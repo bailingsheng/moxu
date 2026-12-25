@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import type { AppSettings } from '../shared/types.js';
 import { DEFAULT_SEND_NAME_TEMPLATES, normalizeSendNameTemplates } from '../shared/sendName.js';
+import { assertDataDirWritable } from '../core/database.js';
 
 const DEFAULT_SETTINGS: Omit<AppSettings, 'dataDir'> = {
   minimizeToTray: true,
@@ -10,6 +12,8 @@ const DEFAULT_SETTINGS: Omit<AppSettings, 'dataDir'> = {
   quickCaptureShortcut: 'CommandOrControl+Alt+S',
   locale: 'zh-CN',
   stylePreset: 'swiss',
+  showProjects: true,
+  showWorkflow: true,
   sendNameTemplates: DEFAULT_SEND_NAME_TEMPLATES.map((t) => ({ ...t })),
 };
 
@@ -44,6 +48,14 @@ export class SettingsStore {
               : DEFAULT_SETTINGS.quickCaptureShortcut,
           locale: parsed.locale === 'en' ? 'en' : 'zh-CN',
           stylePreset: parsed.stylePreset === 'craft' ? 'craft' : 'swiss',
+          themePreference:
+            parsed.themePreference === 'light' ||
+            parsed.themePreference === 'dark' ||
+            parsed.themePreference === 'system'
+              ? parsed.themePreference
+              : undefined,
+          showProjects: typeof parsed.showProjects === 'boolean' ? parsed.showProjects : true,
+          showWorkflow: typeof parsed.showWorkflow === 'boolean' ? parsed.showWorkflow : true,
           sendNameTemplates:
             parsed.sendNameTemplates !== undefined
               ? normalizeSendNameTemplates(parsed.sendNameTemplates)
@@ -68,7 +80,8 @@ export class SettingsStore {
   }
 
   update(patch: Partial<Omit<AppSettings, 'dataDir'>>): AppSettings {
-    this.cache = {
+    assertDataDirWritable(this.dataDir);
+    const nextCache: Omit<AppSettings, 'dataDir'> = {
       minimizeToTray:
         patch.minimizeToTray !== undefined ? Boolean(patch.minimizeToTray) : this.cache.minimizeToTray,
       launchAtStartup:
@@ -88,12 +101,35 @@ export class SettingsStore {
           : patch.stylePreset === 'swiss'
             ? 'swiss'
             : this.cache.stylePreset,
+      themePreference:
+        patch.themePreference === 'light' ||
+        patch.themePreference === 'dark' ||
+        patch.themePreference === 'system'
+          ? patch.themePreference
+          : this.cache.themePreference,
+      showProjects:
+        patch.showProjects !== undefined ? Boolean(patch.showProjects) : (this.cache.showProjects ?? true),
+      showWorkflow:
+        patch.showWorkflow !== undefined ? Boolean(patch.showWorkflow) : (this.cache.showWorkflow ?? true),
       sendNameTemplates:
         patch.sendNameTemplates !== undefined
           ? normalizeSendNameTemplates(patch.sendNameTemplates)
           : this.cache.sendNameTemplates,
     };
-    fs.writeFileSync(this.filePath, JSON.stringify(this.cache, null, 2), 'utf8');
+    const tmpPath = `${this.filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, JSON.stringify(nextCache, null, 2), 'utf8');
+      fs.renameSync(tmpPath, this.filePath);
+    } finally {
+      if (fs.existsSync(tmpPath)) {
+        try {
+          fs.rmSync(tmpPath, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.cache = nextCache;
     return this.get();
   }
 }

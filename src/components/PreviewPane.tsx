@@ -1,44 +1,58 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Copy,
-  Check,
-  Download,
-  FileDown,
-  Files,
-  GitBranch,
-  Edit3,
-  Trash2,
-  Code2,
-  Eye,
-  SlidersHorizontal,
-  X,
-  Save,
-  ExternalLink,
-  ChevronDown,
-  ChevronUp,
-  GripVertical,
-  Send,
-} from 'lucide-react';
-import type { SendNameTemplate, VersionItem } from '../types';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Download, X, Save, ExternalLink, ChevronDown, ChevronUp, Minus, Plus, Check } from 'lucide-react';
+import { PreviewToolbar, type DocumentMenuActions } from './PreviewToolbar';
+import type { AppLocale, DocStatus, SendNameTemplate, VersionItem } from '../types';
 import { api, getRawVersionUrl, getVersionPdfUrl, isElectronApp } from '../api';
 import { renderMarkdownWithMath, renderRichHtmlWithMath } from '../mathRender';
-import { RenameSendPopover } from './RenameSendPopover';
 import {
   formatBytes,
+  formatDateTime,
+  formatVersionTime,
   getModelColor,
-  isDocxExt,
+  isDuplicateHeadingTitle,
   isImageExt,
   isMarkdownExt,
   isPdfExt,
   PRESET_MODELS,
+  STATUS_META,
 } from '../utils';
+import { t } from '../i18n';
 
-interface PreviewPaneProps {
+export interface OutlineHeading {
+  label: string;
+  level: number;
+  index: number;
+}
+
+export interface OutlineState {
+  headings: OutlineHeading[];
+  label: string;
+  activeIndex: number;
+  jumpTo: (index: number) => void;
+}
+
+export interface PreviewPaneProps {
+  locale?: AppLocale;
+  focused: boolean;
+  onToggleFocus: () => void;
+  showRightRail?: boolean;
+  onOpenRightRail?: () => void;
   version: VersionItem;
-  docTitle?: string;
+  docTitle: string;
+  docStatus: DocStatus;
+  onChangeDocStatus?: (status: DocStatus) => Promise<void>;
+  onRenameDocTitle?: (nextTitle: string) => Promise<void>;
   parentVersion: VersionItem | null;
+  isCurrentVersion?: boolean;
+  isCollectionFixed?: boolean;
+  onJumpToCurrentVersion?: () => void;
+  locked: boolean;
   previewFormat?: 'source' | 'pdf';
   onChangePreviewFormat?: (fmt: 'source' | 'pdf') => void;
+  docActions?: DocumentMenuActions;
+  onStickyTitleChange?: (visible: boolean) => void;
+  onOutlineChange?: (state: OutlineState) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   sendTemplates?: SendNameTemplate[];
   onUpdateSendTemplates?: (next: SendNameTemplate[]) => Promise<void> | void;
   onBranchFrom: () => void;
@@ -56,32 +70,42 @@ interface PreviewPaneProps {
   onToast: (msg: string) => void;
 }
 
-export const PreviewPane: React.FC<PreviewPaneProps> = ({
-  version,
-  docTitle,
-  parentVersion,
-  previewFormat = 'source',
-  onChangePreviewFormat,
-  sendTemplates = [],
-  onUpdateSendTemplates,
-  onBranchFrom,
-  onDragOutVersion,
-  onDragOutVersionPdf,
-  onVersionPdfChanged,
-  onSaveNewVersionFromEdit,
-  onUpdateMeta,
-  onDeleteVersion,
-  onToast,
-}) => {
+export function PreviewPane(props: PreviewPaneProps) {
+  const {
+    locale = 'zh-CN',
+    version,
+    docTitle,
+    docStatus,
+    onChangeDocStatus,
+    onRenameDocTitle,
+    isCurrentVersion = true,
+    onJumpToCurrentVersion,
+    previewFormat,
+    onStickyTitleChange,
+    onOutlineChange,
+    onDirtyChange,
+    onSaveNewVersionFromEdit,
+    onUpdateMeta,
+    onToast,
+  } = props;
+  const isEn = locale === 'en';
+  const viewport = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const [zoom, setZoom] = useState(100);
+  const [dimensions, setDimensions] = useState('');
   const [rawMode, setRawMode] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [copiedFile, setCopiedFile] = useState(false);
-  const [renameSendOpen, setRenameSendOpen] = useState(false);
   const [editingContent, setEditingContent] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [draftModel, setDraftModel] = useState('本地/手动');
   const [draftNote, setDraftNote] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(docTitle);
+  const skipCommitOnBlurRef = useRef(false);
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const statusWrapRef = useRef<HTMLDivElement>(null);
 
   const [editingMeta, setEditingMeta] = useState(false);
   const [metaModel, setMetaModel] = useState('');
@@ -90,45 +114,19 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [metaPrompt, setMetaPrompt] = useState('');
   const [liveTracking, setLiveTracking] = useState(false);
   const [contextExpanded, setContextExpanded] = useState(false);
-  const [exportingPdf, setExportingPdf] = useState(false);
 
-  useEffect(() => {
-    setEditingContent(false);
-    setEditingMeta(false);
-    setRawMode(false);
-    setLiveTracking(false);
-    setContextExpanded(false);
-    setExportingPdf(false);
-    setRenameSendOpen(false);
-  }, [version.id]);
-
-  useEffect(() => {
-    if (!renameSendOpen) return;
-    const handleOutside = () => setRenameSendOpen(false);
-    window.addEventListener('mousedown', handleOutside);
-    return () => window.removeEventListener('mousedown', handleOutside);
-  }, [renameSendOpen]);
+  const [countLabel, setCountLabel] = useState('');
 
   const extLower = (version.file_ext || '').toLowerCase();
-  const openBtnLabel =
-    extLower === '.docx' || extLower === '.doc'
-      ? '用 Word 打开'
-      : extLower === '.xlsx' || extLower === '.xls'
-        ? '用表格打开'
-        : extLower === '.pptx' || extLower === '.ppt'
-          ? '用演示打开'
-          : extLower === '.pdf'
-            ? '用 PDF 打开'
-            : '直接打开';
-
   const isImg = isImageExt(version.file_ext);
   const isPdf = isPdfExt(version.file_ext);
-  const isDocx = isDocxExt(version.file_ext);
   const isMd = isMarkdownExt(version.file_ext) || (!version.is_binary && !version.file_ext);
   const hasRichHtml = Boolean(version.rendered_html);
   const hasAttachedPdf = Boolean(version.pdf_blob_hash) && !isPdf;
   const viewingAttachedPdf = hasAttachedPdf && previewFormat === 'pdf';
-  const canEditText = !isImg && !isPdf && !isDocx && !version.is_binary;
+  const readingPdf = viewingAttachedPdf || isPdf;
+  const isMediaPreview = readingPdf || isImg;
+  const readingText = !isMediaPreview && !editingContent && Boolean(version.content_text || version.rendered_html);
 
   const renderedHtml = useMemo(() => {
     if (hasRichHtml && version.rendered_html) {
@@ -140,30 +138,452 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     return '';
   }, [hasRichHtml, isMd, version.rendered_html, version.content_text]);
 
-  const handleCopy = async () => {
-    if (!version.content_text) return;
-    try {
-      await navigator.clipboard.writeText(version.content_text);
-      setCopied(true);
-      onToast('已复制正文内容');
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      onToast('复制失败，请手动选择文本');
+  // Synchronously determine leading-H1 deduplication before first paint so scroll restoration
+  // never observes an intermediate layout with a subsequently hidden <h1>.
+  const dedupLeadingH1 = useMemo(() => {
+    if (isMediaPreview || editingContent || rawMode || !renderedHtml || extLower === '.xlsx' || extLower === '.pptx') {
+      return false;
     }
+    if (typeof document === 'undefined') return false;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = renderedHtml.trim();
+    const firstEl = tpl.content.firstElementChild;
+    return Boolean(firstEl && firstEl.tagName === 'H1' && isDuplicateHeadingTitle(docTitle, firstEl.textContent || ''));
+  }, [isMediaPreview, editingContent, rawMode, renderedHtml, extLower, docTitle]);
+
+  useEffect(() => {
+    setTitleDraft(docTitle);
+  }, [docTitle]);
+
+  useEffect(() => {
+    if (viewingAttachedPdf) {
+      setEditingContent(false);
+      setEditingMeta(false);
+      setEditingTitle(false);
+    }
+  }, [viewingAttachedPdf]);
+
+  const defaultDraftNote = `基于 ${version.version_label} 手动修订`;
+  const hasUnsavedContent =
+    editingContent &&
+    (draftText !== (version.content_text || '') ||
+      draftModel !== '本地/手动' ||
+      draftNote !== defaultDraftNote);
+  const hasUnsavedMeta =
+    editingMeta &&
+    (metaModel !== (version.ai_model || '') ||
+      metaLabel !== (version.version_label || '') ||
+      metaNote !== (version.note || '') ||
+      metaPrompt !== (version.prompt || ''));
+  const hasUnsavedTitle = editingTitle && titleDraft.trim() !== docTitle.trim();
+  const hasUnsavedEdits = hasUnsavedContent || hasUnsavedMeta || hasUnsavedTitle;
+
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+
+  useEffect(() => {
+    onDirtyChangeRef.current?.(hasUnsavedEdits);
+  }, [hasUnsavedEdits]);
+
+  useEffect(() => () => onDirtyChangeRef.current?.(false), []);
+
+  const startRenameTitle = () => {
+    if (!onRenameDocTitle || editingContent) return;
+    skipCommitOnBlurRef.current = false;
+    setTitleDraft(docTitle);
+    setEditingTitle(true);
+    requestAnimationFrame(() => {
+      if (!isMediaPreview) viewport.current?.scrollTo({ top: 0 });
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+    });
   };
 
-  const handleCopyFile = async () => {
-    try {
-      const res = await api.copyVersionFileToClipboard(version.id);
-      setCopiedFile(true);
-      onToast(`已复制文件 ${res.fileName}，切到微信 / 桌面 / 文件夹按 Ctrl+V 即可直接发送`);
-      setTimeout(() => setCopiedFile(false), 1600);
-    } catch (err: unknown) {
-      onToast(err instanceof Error ? err.message : '复制文件失败');
+  useEffect(() => {
+    if (!statusMenuOpen) return;
+    const outside = (e: Event) => {
+      if (!statusWrapRef.current?.contains(e.target as Node)) setStatusMenuOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setStatusMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', key);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', key);
+    };
+  }, [statusMenuOpen]);
+
+  // Observe inline document heading so top window bar fades in sticky doc title once heading scrolls out of view.
+  // Non-text media files render a persistent compact .doc-media-header below the toolbar, so top bar stays quiet.
+  useEffect(() => {
+    if (editingContent) {
+      onStickyTitleChange?.(true);
+      return;
     }
+    if (isMediaPreview) {
+      onStickyTitleChange?.(false);
+      return;
+    }
+    const root = viewport.current;
+    const target = headingRef.current;
+    if (!root || !target || typeof IntersectionObserver === 'undefined') {
+      onStickyTitleChange?.(false);
+      return;
+    }
+    onStickyTitleChange?.(false);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        onStickyTitleChange?.(!entry.isIntersecting && entry.boundingClientRect.bottom < root.getBoundingClientRect().top + 12);
+      },
+      { root, threshold: 0 }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [isMediaPreview, editingContent, version.id, onStickyTitleChange]);
+
+  // Unified layout effect: extract headings (after synchronous dedupLeadingH1 is already applied),
+  // restore saved reading scroll position + chapter anchor with zero drift (even across right-rail
+  // width transitions and raw/format switches), and sync scrollspy.
+  const activeIndexRef = useRef(0);
+  const manualJumpUntilRef = useRef(0);
+  const headingsRef = useRef<OutlineHeading[]>([]);
+  const outlineLabelRef = useRef<string>(isEn ? 'Outline' : '目录');
+  const saveCurrentScrollNowRef = useRef<(() => void) | null>(null);
+
+  useLayoutEffect(() => {
+    const pane = viewport.current;
+    if (!pane || !readingText) {
+      saveCurrentScrollNowRef.current = null;
+      setCountLabel('');
+      headingsRef.current = [];
+      onOutlineChange?.({
+        headings: [],
+        label: isEn ? 'Outline' : '目录',
+        activeIndex: 0,
+        jumpTo: () => {},
+      });
+      return;
+    }
+
+    const article = pane.querySelector('article');
+    const sheets = !rawMode && Boolean(renderedHtml) && extLower === '.xlsx';
+    const slides = !rawMode && Boolean(renderedHtml) && extLower === '.pptx';
+    const outlineLabel = sheets
+      ? isEn
+        ? 'Sheets'
+        : '工作表'
+      : slides
+        ? isEn
+          ? 'Slides'
+          : '幻灯片'
+        : isEn
+          ? 'Outline'
+          : '目录';
+    outlineLabelRef.current = outlineLabel;
+
+    const selector = sheets ? '.moxu-sheet-title' : slides ? '.moxu-slide-card' : 'h1,h2,h3';
+    const allNodes = Array.from(article?.querySelectorAll<HTMLElement>(selector) ?? []);
+    const visibleNodes = allNodes.filter((node) => {
+      if (dedupLeadingH1 && node === article?.firstElementChild && node.tagName === 'H1') return false;
+      return true;
+    });
+
+    const extracted: OutlineHeading[] = visibleNodes
+      .map((h, index) => ({
+        index,
+        label: slides
+          ? [`第 ${index + 1} 页`, h.querySelector('.moxu-slide-title')?.textContent?.trim()].filter(Boolean).join(' · ')
+          : h.innerText.trim(),
+        level: slides || sheets ? 1 : Number(h.tagName[1]),
+      }))
+      .filter((h) => h.label);
+
+    headingsRef.current = extracted;
+
+    if (sheets) {
+      setCountLabel(isEn ? `${extracted.length} sheets` : `${extracted.length} 张工作表`);
+    } else if (slides) {
+      setCountLabel(isEn ? `${extracted.length} slides` : `${extracted.length} 张幻灯片`);
+    } else {
+      const visible = article?.innerText ?? version.content_text ?? '';
+      const chars = Array.from(visible.replace(/\s/g, '')).length;
+      setCountLabel(isEn ? `${chars.toLocaleString('en-US')} chars` : `${chars.toLocaleString('zh-CN')} 字`);
+    }
+
+    // Pure layout top inside `pane` (immune to CSS transform animations such as `reader-enter`).
+    const getLayoutTopInPane = (el: HTMLElement): number => {
+      let top = 0;
+      let cur: HTMLElement | null = el;
+      while (cur && cur !== pane) {
+        top += cur.offsetTop;
+        cur = cur.offsetParent as HTMLElement | null;
+      }
+      return top;
+    };
+
+    const isNodeLiveInPane = (node: HTMLElement | null | undefined): node is HTMLElement =>
+      Boolean(node && node.isConnected && pane.contains(node));
+
+    const scrollKey = `moxu:reading:${version.id}:${rawMode ? 'raw' : 'rendered'}`;
+    type ScrollSnapshot = {
+      top: number;
+      headingIndex: number;
+      headingOffset: number | null;
+      width: number | null;
+    };
+
+    let saved: ScrollSnapshot | null = null;
+    if (!editingMeta) {
+      try {
+        const rawSaved = sessionStorage.getItem(scrollKey);
+        if (rawSaved) {
+          if (rawSaved.startsWith('{')) {
+            const parsed = JSON.parse(rawSaved) as Partial<ScrollSnapshot>;
+            const top = typeof parsed.top === 'number' && Number.isFinite(parsed.top) ? parsed.top : 0;
+            const headingIndex =
+              typeof parsed.headingIndex === 'number' && Number.isInteger(parsed.headingIndex)
+                ? parsed.headingIndex
+                : -1;
+            const headingOffset =
+              typeof parsed.headingOffset === 'number' && Number.isFinite(parsed.headingOffset)
+                ? parsed.headingOffset
+                : null;
+            const width =
+              typeof parsed.width === 'number' && Number.isFinite(parsed.width) ? parsed.width : null;
+            saved = { top, headingIndex, headingOffset, width };
+          } else {
+            const n = Number(rawSaved);
+            if (Number.isFinite(n)) {
+              saved = { top: n, headingIndex: -1, headingOffset: null, width: null };
+            }
+          }
+        }
+      } catch {
+        // ignore storage parse failures
+      }
+    }
+
+    const computeActiveIndex = () => {
+      if (visibleNodes.length === 0) return 0;
+      const threshold = pane.scrollTop + 48;
+      let current = 0;
+      for (let i = 0; i < visibleNodes.length; i++) {
+        if (getLayoutTopInPane(visibleNodes[i]) <= threshold) {
+          current = i;
+        } else {
+          break;
+        }
+      }
+      return current;
+    };
+
+    let lastValidSnapshot: ScrollSnapshot | null = null;
+    const captureLiveSnapshot = (): ScrollSnapshot | null => {
+      if (editingMeta || !pane.isConnected) return null;
+      if (article && !article.isConnected) return null;
+      const hasNodes = visibleNodes.length > 0;
+      const anchorIdx = hasNodes
+        ? Math.min(Math.max(0, activeIndexRef.current), visibleNodes.length - 1)
+        : -1;
+      const anchorNode = anchorIdx >= 0 ? visibleNodes[anchorIdx] : null;
+      if (hasNodes && !isNodeLiveInPane(anchorNode)) {
+        // Old rendered article nodes were already replaced (e.g. rawMode/PDF toggle) — never read detached offsetTop=0
+        return null;
+      }
+      const headingOffset =
+        anchorNode && isNodeLiveInPane(anchorNode)
+          ? Math.round(getLayoutTopInPane(anchorNode) - pane.scrollTop)
+          : null;
+      const snap: ScrollSnapshot = {
+        top: pane.scrollTop,
+        headingIndex: anchorNode ? anchorIdx : -1,
+        headingOffset,
+        width: pane.clientWidth,
+      };
+      lastValidSnapshot = snap;
+      return snap;
+    };
+
+    const persistSnapshot = (snap: ScrollSnapshot | null) => {
+      if (!snap || editingMeta) return;
+      try {
+        sessionStorage.setItem(scrollKey, JSON.stringify(snap));
+      } catch {
+        // ignore storage quota errors
+      }
+    };
+
+    saveCurrentScrollNowRef.current = () => {
+      const snap = captureLiveSnapshot() || lastValidSnapshot;
+      persistSnapshot(snap);
+    };
+
+    let pendingRestore: ScrollSnapshot | null = null;
+    let pendingRestoreDeadline = 0;
+    let lastAppliedRestoreTop: number | null = null;
+
+    const applySavedPosition = (target: ScrollSnapshot) => {
+      if (
+        target.width !== null &&
+        Math.abs(target.width - pane.clientWidth) > 2 &&
+        target.headingOffset !== null &&
+        target.headingIndex >= 0 &&
+        target.headingIndex < visibleNodes.length &&
+        isNodeLiveInPane(visibleNodes[target.headingIndex])
+      ) {
+        const layoutTop = getLayoutTopInPane(visibleNodes[target.headingIndex]);
+        pane.scrollTop = Math.max(0, layoutTop - target.headingOffset);
+      } else {
+        pane.scrollTop = target.top;
+      }
+      lastAppliedRestoreTop = pane.scrollTop;
+    };
+
+    if (!editingMeta) {
+      if (saved) {
+        applySavedPosition(saved);
+        // Keep a short re-anchor window so right-rail width transitions (210ms) settle cleanly onto the exact chapter
+        pendingRestore = saved;
+        pendingRestoreDeadline = Date.now() + 450;
+      } else {
+        pane.scrollTop = 0;
+      }
+    }
+
+    const syncActiveHeading = (preserveBottomTarget?: ScrollSnapshot | null) => {
+      let current = computeActiveIndex();
+      const nearBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 4;
+      if (
+        preserveBottomTarget &&
+        nearBottom &&
+        preserveBottomTarget.headingIndex >= current &&
+        preserveBottomTarget.headingIndex < visibleNodes.length
+      ) {
+        current = preserveBottomTarget.headingIndex;
+        manualJumpUntilRef.current = Date.now() + 180;
+      }
+      activeIndexRef.current = current;
+      return current;
+    };
+
+    const initialActive = syncActiveHeading(!editingMeta ? saved : null);
+    if (!editingMeta) captureLiveSnapshot();
+
+    const jumpTo = (targetIdx: number) => {
+      const targetNode = visibleNodes[targetIdx];
+      if (!targetNode) return;
+      pendingRestore = null;
+      lastAppliedRestoreTop = null;
+      manualJumpUntilRef.current = Date.now() + 650;
+      targetNode.scrollIntoView({
+        block: 'start',
+        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      });
+      activeIndexRef.current = targetIdx;
+      onOutlineChange?.({
+        headings: extracted,
+        label: outlineLabel,
+        activeIndex: targetIdx,
+        jumpTo,
+      });
+    };
+
+    onOutlineChange?.({
+      headings: extracted,
+      label: outlineLabel,
+      activeIndex: initialActive,
+      jumpTo,
+    });
+
+    const cancelPendingRestore = () => {
+      pendingRestore = null;
+      lastAppliedRestoreTop = null;
+    };
+
+    const onScroll = () => {
+      if (pendingRestore && Date.now() <= pendingRestoreDeadline) {
+        if (lastAppliedRestoreTop !== null && Math.abs(pane.scrollTop - lastAppliedRestoreTop) > 4) {
+          pendingRestore = null;
+          lastAppliedRestoreTop = null;
+        }
+      }
+      if (extracted.length > 0 && Date.now() >= manualJumpUntilRef.current) {
+        const current = computeActiveIndex();
+        if (current !== activeIndexRef.current) {
+          activeIndexRef.current = current;
+          onOutlineChange?.({
+            headings: extracted,
+            label: outlineLabel,
+            activeIndex: current,
+            jumpTo,
+          });
+        }
+      }
+      captureLiveSnapshot();
+    };
+
+    let lastObservedWidth = pane.clientWidth;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        const nextWidth = pane.clientWidth;
+        if (Math.abs(nextWidth - lastObservedWidth) <= 0.5) return;
+        lastObservedWidth = nextWidth;
+        if (!pendingRestore || Date.now() > pendingRestoreDeadline) {
+          pendingRestore = null;
+          lastAppliedRestoreTop = null;
+          return;
+        }
+        applySavedPosition(pendingRestore);
+        const updatedActive = syncActiveHeading(pendingRestore);
+        onOutlineChange?.({
+          headings: extracted,
+          label: outlineLabel,
+          activeIndex: updatedActive,
+          jumpTo,
+        });
+        captureLiveSnapshot();
+      });
+      ro.observe(pane);
+    }
+
+    pane.addEventListener('scroll', onScroll, { passive: true });
+    pane.addEventListener('wheel', cancelPendingRestore, { passive: true });
+    pane.addEventListener('pointerdown', cancelPendingRestore, { passive: true });
+    pane.addEventListener('touchstart', cancelPendingRestore, { passive: true });
+    return () => {
+      ro?.disconnect();
+      pane.removeEventListener('scroll', onScroll);
+      pane.removeEventListener('wheel', cancelPendingRestore);
+      pane.removeEventListener('pointerdown', cancelPendingRestore);
+      pane.removeEventListener('touchstart', cancelPendingRestore);
+      const finalSnap = captureLiveSnapshot() || lastValidSnapshot;
+      persistSnapshot(finalSnap);
+      saveCurrentScrollNowRef.current = null;
+    };
+  }, [version.id, readingText, rawMode, renderedHtml, dedupLeadingH1, editingMeta, extLower, isEn, version.content_text, onOutlineChange]);
+
+  const commitInlineTitle = async () => {
+    if (skipCommitOnBlurRef.current) {
+      skipCommitOnBlurRef.current = false;
+      return;
+    }
+    setEditingTitle(false);
+    const trimmed = titleDraft.trim();
+    if (!trimmed || trimmed === docTitle) {
+      setTitleDraft(docTitle);
+      return;
+    }
+    await onRenameDocTitle?.(trimmed);
   };
 
   const startInlineEdit = () => {
+    saveCurrentScrollNowRef.current?.();
+    setEditingTitle(false);
     setDraftText(version.content_text || '');
     setDraftModel('本地/手动');
     setDraftNote(`基于 ${version.version_label} 手动修订`);
@@ -181,6 +601,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         setAsCurrent: true,
       });
       setEditingContent(false);
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '保存失败');
     } finally {
       setSavingEdit(false);
     }
@@ -196,325 +618,196 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   };
 
   const submitMeta = async () => {
-    await onUpdateMeta({
-      ai_model: metaModel,
-      version_label: metaLabel,
-      note: metaNote,
-      prompt: metaPrompt,
-    });
-    setEditingMeta(false);
+    try {
+      await onUpdateMeta({
+        ai_model: metaModel,
+        version_label: metaLabel,
+        note: metaNote,
+        prompt: metaPrompt,
+      });
+      setEditingMeta(false);
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '保存失败');
+    }
   };
 
-  return (
-    <div className="preview-stage">
-      <div className="version-meta-bar">
-        <div className="version-meta-left">
-          {parentVersion && (
-            <span style={{ fontSize: 12, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <GitBranch size={11.5} />
-              源自 {parentVersion.version_label}
-            </span>
-          )}
+  const editAtTop = (start: () => void) => {
+    start();
+    requestAnimationFrame(() => viewport.current?.scrollTo(0, 0));
+  };
 
-          {hasAttachedPdf ? (
-            <div className="format-switch-group">
-              <button
-                type="button"
-                className={`format-switch-btn ${!viewingAttachedPdf ? 'active' : ''}`}
-                draggable={isElectronApp()}
-                onDragStart={(e) => {
-                  if (!isElectronApp() || !onDragOutVersion) return;
-                  e.preventDefault();
-                  onDragOutVersion(version.id);
-                }}
-                onClick={() => onChangePreviewFormat?.('source')}
-                title={
-                  isElectronApp()
-                    ? `单击查看原文件 · 按住拖出 ${version.file_name || '原文件'}`
-                    : '查看原文件'
-                }
-              >
-                {isElectronApp() && <GripVertical size={10.5} style={{ opacity: 0.5 }} />}
-                {version.file_ext || '.md'} · {formatBytes(version.file_size)}
-              </button>
-              <button
-                type="button"
-                className={`format-switch-btn ${viewingAttachedPdf ? 'active' : ''}`}
-                draggable={isElectronApp()}
-                onDragStart={(e) => {
-                  if (!isElectronApp() || !onDragOutVersionPdf) return;
-                  e.preventDefault();
-                  onDragOutVersionPdf(version.id);
-                }}
-                onClick={() => onChangePreviewFormat?.('pdf')}
-                title={
-                  isElectronApp()
-                    ? '单击核对 PDF 分页 · 按住直接拖进微信/打印店/网页'
-                    : '预览已生成的 PDF'
-                }
-              >
-                {isElectronApp() && <GripVertical size={10.5} style={{ opacity: 0.5 }} />}
-                PDF · {formatBytes(version.pdf_size || 0)}
-              </button>
-            </div>
-          ) : (
-            <span
-              className={isElectronApp() ? 'drag-file-chip' : undefined}
-              draggable={isElectronApp()}
-              onDragStart={(e) => {
-                if (!isElectronApp() || !onDragOutVersion) return;
+  const hasContextDetails = Boolean(version.note || version.prompt);
+
+  const renderDocHeader = (compact: boolean) => (
+    <header
+      className={compact ? 'doc-media-header' : 'doc-reading-header'}
+      ref={compact ? undefined : headingRef}
+    >
+      <div className={compact ? 'doc-media-header-row' : undefined}>
+        {editingTitle ? (
+          <input
+            ref={titleInputRef}
+            className={`doc-reading-title-input ${compact ? 'is-compact' : ''}`}
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={() => void commitInlineTitle()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              if (e.key === 'Escape') {
                 e.preventDefault();
-                onDragOutVersion(version.id);
-              }}
-              style={{
-                fontFamily: 'var(--font-mono)',
-                fontSize: 11.5,
-                color: 'var(--text-muted)',
-              }}
-              title={
-                isElectronApp()
-                  ? `按住直接将 ${version.file_name || '此文件'} 拖到微信 / 邮箱 / 网页提交框`
-                  : version.file_name || undefined
+                e.stopPropagation();
+                skipCommitOnBlurRef.current = true;
+                setTitleDraft(docTitle);
+                setEditingTitle(false);
               }
-            >
-              {isElectronApp() && <GripVertical size={11} style={{ opacity: 0.55 }} />}
-              {version.file_ext || '.md'} · {formatBytes(version.file_size)}
-            </span>
-          )}
-        </div>
+            }}
+          />
+        ) : (
+          <h1
+            className={`doc-reading-title ${compact ? 'is-compact' : ''}`}
+            onClick={startRenameTitle}
+            title={isEn ? 'Click to rename document' : '点击可直接重命名文档'}
+          >
+            {docTitle}
+          </h1>
+        )}
 
-        <div className="version-meta-right">
-          {viewingAttachedPdf ? (
+        <div className={`doc-byline ${compact ? 'is-compact' : ''}`}>
+          <span className="doc-byline-item">
+            <span className="model-dot" style={{ background: getModelColor(version.ai_model) }} />
+            <span>{version.ai_model}</span>
+          </span>
+          <span className="doc-byline-sep">·</span>
+          <time className="doc-byline-item" dateTime={version.created_at} title={formatDateTime(version.created_at)}>
+            {formatVersionTime(version.created_at, locale)}
+          </time>
+          {!compact && countLabel && (
             <>
-              {isElectronApp() && (
-                <>
-                  <button
-                    className="btn-outline"
-                    style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-                    onClick={async () => {
-                      try {
-                        await api.copyVersionPdfToClipboard(version.id);
-                        onToast('已复制 PDF 文件，切到微信按 Ctrl+V 即可直接发送');
-                      } catch (err: unknown) {
-                        onToast(err instanceof Error ? err.message : '复制 PDF 失败');
-                      }
-                    }}
-                    title="复制 PDF 文件到系统剪贴板，切微信按 Ctrl+V 直接发送（零桌面中转）"
-                  >
-                    <Copy size={12.5} />
-                    复制 PDF
-                  </button>
-                  <div className="popover-wrap" onMouseDown={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      className={`btn-outline ${renameSendOpen ? 'active' : ''}`}
-                      style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-                      onClick={() => setRenameSendOpen((v) => !v)}
-                      title="改名发送 PDF（不改本地原文件，支持快捷命名模板）"
-                    >
-                      <Send size={12} />
-                      改名发
-                    </button>
-                    <RenameSendPopover
-                      open={renameSendOpen}
-                      version={version}
-                      docTitle={docTitle || ''}
-                      initialFormat="pdf"
-                      templates={sendTemplates}
-                      onUpdateTemplates={(next) => onUpdateSendTemplates?.(next)}
-                      onDragOutVersion={onDragOutVersion}
-                      onDragOutVersionPdf={onDragOutVersionPdf}
-                      onClose={() => setRenameSendOpen(false)}
-                      onToast={onToast}
-                    />
-                  </div>
-                  <button
-                    className="btn-outline"
-                    style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-                    onClick={async () => {
-                      try {
-                        await api.openVersionPdfExternally(version.id);
-                      } catch (err: unknown) {
-                        onToast(err instanceof Error ? err.message : '打开 PDF 失败');
-                      }
-                    }}
-                    title="用系统默认 PDF 软件打开（可直接 Ctrl+P 打印）"
-                  >
-                    <ExternalLink size={12.5} />
-                    打开打印
-                  </button>
-                </>
-              )}
-
-              <button
-                className="btn-icon"
-                onClick={async () => {
-                  const ok = await api.downloadVersionPdf(version.id);
-                  if (ok) onToast('已另存 PDF 文件');
-                }}
-                title="另存 PDF 副本到指定文件夹"
-              >
-                <Download size={14} />
-              </button>
-
-              {isElectronApp() && (
-                <button
-                  className="btn-icon danger"
-                  onClick={async () => {
-                    if (!window.confirm(`移除 ${version.version_label} 附属的 PDF 文件？（原文件不受影响）`)) {
-                      return;
-                    }
-                    try {
-                      const updated = await api.removeVersionPdf(version.id);
-                      onChangePreviewFormat?.('source');
-                      onVersionPdfChanged?.(updated);
-                      onToast('已移除该版本的 PDF 附属件');
-                    } catch (err: unknown) {
-                      onToast(err instanceof Error ? err.message : '移除 PDF 失败');
-                    }
-                  }}
-                  title="仅移除此版本的 PDF 附属件（保留原文件）"
-                >
-                  <Trash2 size={14} />
-                </button>
-              )}
+              <span className="doc-byline-sep">·</span>
+              <span className="doc-byline-item">{countLabel}</span>
             </>
-          ) : (
+          )}
+
+          {onChangeDocStatus && (
             <>
-              {(isMd || hasRichHtml) && !editingContent && (
-                <button
-                  className={`btn-icon ${rawMode ? 'active' : ''}`}
-                  onClick={() => setRawMode((v) => !v)}
-                  title={rawMode ? '切换渲染预览' : '查看源码 / 纯文本'}
-                >
-                  {rawMode ? <Eye size={14} /> : <Code2 size={14} />}
-                </button>
-              )}
-
-              {canEditText && !editingContent && (
-                <button className="btn-icon" onClick={startInlineEdit} title="基于此版本直接编辑并存为新版">
-                  <Edit3 size={14} />
-                </button>
-              )}
-
-              <button className="btn-icon" onClick={onBranchFrom} title={`从 ${version.version_label} 分叉新建版本`}>
-                <GitBranch size={14} />
-              </button>
-
-              <button
-                className={`btn-icon ${editingMeta ? 'active' : ''}`}
-                onClick={() => (editingMeta ? setEditingMeta(false) : startEditMeta())}
-                title="编辑该版本的模型/备注/提示词"
-              >
-                <SlidersHorizontal size={14} />
-              </button>
-
-              {isElectronApp() && !isPdf && !isImg && !hasAttachedPdf && (
-                <button
-                  className="btn-outline"
-                  style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-                  disabled={exportingPdf}
-                  onClick={async () => {
-                    setExportingPdf(true);
-                    try {
-                      const res = await api.generateVersionPdf(version.id, renderedHtml || undefined);
-                      onVersionPdfChanged?.(res.version);
-                      onChangePreviewFormat?.('pdf');
-                      onToast(`已生成 PDF（${res.engineLabel}），可直接拖出或复制发微信`);
-                    } catch (err: unknown) {
-                      onToast(err instanceof Error ? err.message : '生成 PDF 失败');
-                    } finally {
-                      setExportingPdf(false);
-                    }
-                  }}
-                  title="静默转为原排版 PDF 并保存在当前版本（不落桌面，可直接拖出或复制发送）"
-                >
-                  <FileDown size={12.5} />
-                  {exportingPdf ? '生成中...' : '生成 PDF'}
-                </button>
-              )}
-
-              {isElectronApp() && (
-                <button
-                  className="btn-outline"
-                  style={{ height: 27, padding: '0 9px', fontSize: 12, marginRight: 2 }}
-                  onClick={async () => {
-                    try {
-                      await api.openVersionExternally(version.id, true);
-                      setLiveTracking(true);
-                      onToast('已用本地程序打开，保存 (Ctrl+S) 后将自动存为新版本');
-                    } catch (err: unknown) {
-                      onToast(err instanceof Error ? err.message : '打开失败');
-                    }
-                  }}
-                  title="直接用电脑默认软件打开原文件，改完 Ctrl+S 保存自动沉淀为新版本"
-                >
-                  <ExternalLink size={12.5} />
-                  {openBtnLabel}
-                </button>
-              )}
-
-              {isElectronApp() && (
-                <button
-                  className="btn-icon"
-                  onClick={handleCopyFile}
-                  title="复制原文件（切到微信 / 桌面 / 文件夹按 Ctrl+V 直接发送，无需拖拽）"
-                >
-                  {copiedFile ? <Check size={14} style={{ color: '#10b981' }} /> : <Files size={14} />}
-                </button>
-              )}
-
-              <div className="popover-wrap" onMouseDown={(e) => e.stopPropagation()}>
+              <span className="doc-byline-sep">·</span>
+              <div className="popover-wrap" ref={statusWrapRef}>
                 <button
                   type="button"
-                  className={`btn-icon ${renameSendOpen ? 'active' : ''}`}
-                  onClick={() => setRenameSendOpen((v) => !v)}
-                  title="改名发送（不改本地原文件，支持快捷命名模板与 Ctrl+V / 拖出）"
+                  className={`doc-byline-btn ${statusMenuOpen ? 'active' : ''}`}
+                  onClick={() => setStatusMenuOpen((v) => !v)}
+                  title={isEn ? 'Change document status' : '切换文档状态'}
                 >
-                  <Send size={13.5} />
+                  <span className={docStatus === 'final' ? 'doc-byline-final' : ''}>{t(locale, docStatus)}</span>
+                  <ChevronDown size={11} />
                 </button>
-                <RenameSendPopover
-                  open={renameSendOpen}
-                  version={version}
-                  docTitle={docTitle || ''}
-                  initialFormat="source"
-                  templates={sendTemplates}
-                  onUpdateTemplates={(next) => onUpdateSendTemplates?.(next)}
-                  onDragOutVersion={onDragOutVersion}
-                  onDragOutVersionPdf={onDragOutVersionPdf}
-                  onClose={() => setRenameSendOpen(false)}
-                  onToast={onToast}
-                />
+                {statusMenuOpen && (
+                  <div className={`popover-menu status-popover ${compact ? 'is-right' : ''}`}>
+                    {(['iterating', 'final'] as DocStatus[]).map((st) => {
+                      const isSelected = docStatus === st;
+                      return (
+                        <button
+                          key={st}
+                          type="button"
+                          className={`popover-item ${isSelected ? 'selected' : ''}`}
+                          onClick={async () => {
+                            setStatusMenuOpen(false);
+                            if (st === docStatus) return;
+                            await onChangeDocStatus(st);
+                          }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 1 }}>
+                            <span className="model-dot" style={{ background: STATUS_META[st].dot }} />
+                            <span>{t(locale, st)}</span>
+                          </span>
+                          {isSelected && <Check size={12} style={{ color: 'var(--text-muted)' }} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
+            </>
+          )}
 
-              {version.content_text && (
-                <button className="btn-icon" onClick={handleCopy} title="复制正文">
-                  {copied ? <Check size={14} style={{ color: '#10b981' }} /> : <Copy size={14} />}
-                </button>
-              )}
-
+          {hasContextDetails && !editingMeta && (
+            <>
+              <span className="doc-byline-sep">·</span>
               <button
-                className="btn-icon"
-                onClick={async () => {
-                  const ok = await api.downloadVersion(version.id);
-                  if (ok) onToast('已保存原文件');
-                }}
-                title="另存为该版本原文件"
+                type="button"
+                className={`doc-byline-btn ${contextExpanded ? 'active' : ''}`}
+                onClick={() => setContextExpanded((v) => !v)}
               >
-                <Download size={14} />
+                <span>{isEn ? 'Note' : '说明'}</span>
+                {contextExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
               </button>
+            </>
+          )}
 
-              <button className="btn-icon danger" onClick={onDeleteVersion} title="删除此版本">
-                <Trash2 size={14} />
+          {!isCurrentVersion && onJumpToCurrentVersion && (
+            <>
+              <span className="doc-byline-sep">·</span>
+              <button
+                type="button"
+                className="doc-byline-link"
+                onClick={onJumpToCurrentVersion}
+              >
+                {isEn ? 'Switch to Current' : '切回当前版'}
               </button>
             </>
           )}
         </div>
       </div>
 
-      <div className="preview-scroll">
+      {contextExpanded && hasContextDetails && !editingMeta && (
+        <div className="doc-byline-note">
+          {version.note && (
+            <div className="context-row">
+              <span className="context-label">{isEn ? 'Note' : '说明'}</span>
+              <span style={{ color: 'var(--text-primary)' }}>{version.note}</span>
+            </div>
+          )}
+          {version.prompt && (
+            <div className="context-row">
+              <span className="context-label">Prompt</span>
+              <span style={{ whiteSpace: 'pre-wrap' }}>{version.prompt}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </header>
+  );
+
+  return (
+    <div className="preview-stage">
+      <PreviewToolbar
+        {...props}
+        onChangePreviewFormat={
+          props.onChangePreviewFormat
+            ? (fmt) => {
+                saveCurrentScrollNowRef.current?.();
+                props.onChangePreviewFormat?.(fmt);
+              }
+            : undefined
+        }
+        renderedHtml={renderedHtml}
+        rawMode={rawMode}
+        editing={editingContent || editingMeta}
+        onRenameDoc={onRenameDocTitle ? startRenameTitle : undefined}
+        onToggleRaw={() => {
+          saveCurrentScrollNowRef.current?.();
+          setRawMode(!rawMode);
+        }}
+        onEditText={() => editAtTop(startInlineEdit)}
+        onEditMeta={() => editAtTop(startEditMeta)}
+        onTrack={() => setLiveTracking(true)}
+      />
+
+      {isMediaPreview && !editingContent && renderDocHeader(true)}
+
+      <div className={`preview-scroll ${readingPdf ? 'reading-pdf' : ''}`} ref={viewport}>
         <div className="preview-inner">
-          {liveTracking && (
+          {liveTracking && !readingPdf && (
             <div
               className="context-card"
               style={{
@@ -531,6 +824,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               </span>
             </div>
           )}
+
           {editingMeta && (
             <div className="context-card" style={{ marginBottom: 20, gap: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -578,61 +872,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             </div>
           )}
 
-          {!editingMeta && !viewingAttachedPdf && (version.note || version.prompt) && (
-            <div className="context-strip">
-              <button
-                type="button"
-                className="context-strip-toggle"
-                onClick={() => setContextExpanded((v) => !v)}
-              >
-                <span className="context-strip-summary">
-                  {version.note ? (
-                    <>
-                      <strong style={{ color: 'var(--text-primary)', fontWeight: 500 }}>说明</strong>
-                      {' · '}
-                      {version.note}
-                    </>
-                  ) : (
-                    <>
-                      <strong style={{ color: 'var(--text-primary)', fontWeight: 500 }}>Prompt</strong>
-                      {' · '}
-                      {version.prompt}
-                    </>
-                  )}
-                </span>
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    fontSize: 11.5,
-                    color: 'var(--text-muted)',
-                    flexShrink: 0,
-                  }}
-                >
-                  {contextExpanded ? '收起' : version.prompt && version.note ? '查看 Prompt' : '展开'}
-                  {contextExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                </span>
-              </button>
-
-              {contextExpanded && (
-                <div className="context-strip-body">
-                  {version.note && (
-                    <div className="context-row">
-                      <span className="context-label">说明</span>
-                      <span style={{ color: 'var(--text-primary)' }}>{version.note}</span>
-                    </div>
-                  )}
-                  {version.prompt && (
-                    <div className="context-row">
-                      <span className="context-label">Prompt</span>
-                      <span style={{ whiteSpace: 'pre-wrap' }}>{version.prompt}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+          {/* Unified Editorial Document Heading + Single-Line Metadata Byline */}
+          {!isMediaPreview && !editingContent && renderDocHeader(false)}
 
           {editingContent ? (
             <div className="inline-editor">
@@ -683,20 +924,21 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             />
           ) : isImg ? (
             <div className="image-stage">
-              <img src={getRawVersionUrl(version.id)} alt={version.file_name} />
+              <img
+                src={getRawVersionUrl(version.id)}
+                alt={version.file_name}
+                style={{ width: `${zoom}%` }}
+                onLoad={({ currentTarget: img }) => setDimensions(`${img.naturalWidth} × ${img.naturalHeight} px`)}
+              />
               <div style={{ marginTop: 12, fontSize: 12, color: 'var(--text-muted)' }}>
                 {version.file_name} · {formatBytes(version.file_size)}
               </div>
             </div>
           ) : isPdf ? (
-            <iframe
-              className="pdf-frame"
-              src={getRawVersionUrl(version.id)}
-              title={version.file_name}
-            />
+            <iframe className="pdf-frame" src={getRawVersionUrl(version.id)} title={version.file_name} />
           ) : (isMd || hasRichHtml) && !rawMode && renderedHtml ? (
             <article
-              className="prose-content"
+              className={`prose-content ${dedupLeadingH1 ? 'dedup-h1' : ''}`}
               dangerouslySetInnerHTML={{ __html: renderedHtml }}
             />
           ) : version.content_text ? (
@@ -733,6 +975,23 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           )}
         </div>
       </div>
+
+      {isImg && !readingPdf && (
+        <footer className="reading-footer">
+          <div className="image-controls">
+            <button className="btn-icon" title="缩小" disabled={zoom <= 25} onClick={() => setZoom(Math.max(25, zoom - 25))}>
+              <Minus size={13} />
+            </button>
+            <button className="btn-ghost" title="适应宽度" onClick={() => setZoom(100)}>
+              {zoom}%
+            </button>
+            <button className="btn-icon" title="放大" disabled={zoom >= 400} onClick={() => setZoom(Math.min(400, zoom + 25))}>
+              <Plus size={13} />
+            </button>
+          </div>
+          <span>{dimensions}</span>
+        </footer>
+      )}
     </div>
   );
-};
+}

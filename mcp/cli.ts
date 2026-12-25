@@ -97,7 +97,7 @@ async function main() {
       const { docId, verId } = store.createDocumentWithVersion({
         title,
         category,
-        status: 'draft',
+        status: 'iterating',
         aiModel,
         note,
         contentText: parsed.contentText,

@@ -3,6 +3,7 @@ import type { DocStatus, VersionItem } from './types';
 export const PRESET_MODELS = ['Gemini', 'Claude', 'ChatGPT', 'DeepSeek', '本地/手动'];
 
 const MODEL_COLORS: Record<string, string> = {
+  antigravity: '#8655ef',
   gemini: '#4F46E5',
   claude: '#D97706',
   chatgpt: '#059669',
@@ -33,7 +34,6 @@ export function getModelColor(model: string | null | undefined): string {
 }
 
 export const STATUS_META: Record<DocStatus, { label: string; dot: string }> = {
-  draft: { label: '草稿', dot: '#A1A1AA' },
   iterating: { label: '迭代中', dot: '#3B82F6' },
   final: { label: '已定稿', dot: '#10B981' },
 };
@@ -58,6 +58,80 @@ export function formatShortClock(iso: string): string {
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
+}
+
+function getLocalDayDiff(iso: string): { diff: number; date: Date; sameYear: boolean } {
+  const date = new Date(iso);
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfItem = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  return {
+    diff: Math.round((startOfToday - startOfItem) / 86400000),
+    date,
+    sameYear: date.getFullYear() === now.getFullYear(),
+  };
+}
+
+/**
+ * Formats document timestamps for the document list using local calendar days.
+ * Inside grouped date headers (今天/昨天), shows HH:mm; for 2+ days ago shows M月D日 (cross-year YYYY-M-D).
+ * Inside ungrouped/mixed lists (置顶/最近使用/资料集), shows HH:mm for today, 昨天 for yesterday, else M月D日.
+ */
+export function formatListTime(
+  iso: string | null | undefined,
+  options?: { grouped?: boolean; locale?: 'zh-CN' | 'en' }
+): string {
+  if (!iso) return '';
+  const { diff, date, sameYear } = getLocalDayDiff(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const isEn = options?.locale === 'en';
+  if (diff <= 0) return formatShortClock(iso);
+  if (diff === 1) {
+    return options?.grouped ? formatShortClock(iso) : isEn ? 'Yesterday' : '昨天';
+  }
+  const m = date.getMonth() + 1;
+  const day = date.getDate();
+  if (!sameYear) {
+    return `${date.getFullYear()}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  if (isEn) {
+    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+  return `${m}月${day}日`;
+}
+
+/**
+ * Formats timestamps for the version timeline and document byline using local calendar days.
+ */
+export function formatVersionTime(iso: string | null | undefined, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+  if (!iso) return '';
+  const { diff, date, sameYear } = getLocalDayDiff(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const isEn = locale === 'en';
+  const clock = formatShortClock(iso);
+  if (diff <= 0) return isEn ? `Today ${clock}` : `今天 ${clock}`;
+  if (diff === 1) return isEn ? `Yesterday ${clock}` : `昨天 ${clock}`;
+  const m = date.getMonth() + 1;
+  const day = date.getDate();
+  if (!sameYear) {
+    return `${date.getFullYear()}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  if (isEn) {
+    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+  return `${m}月${day}日`;
+}
+
+/**
+ * Checks whether an article's leading <h1> duplicates the document title.
+ * Only trims and collapses whitespace while preserving case and semantic punctuation
+ * such as unit prefixes ("1 MW" vs "1 mW"), decimal points ("1.2" vs "12"), and signs ("-5" vs "5").
+ */
+export function isDuplicateHeadingTitle(docTitle: string, headingText: string): boolean {
+  const norm = (s: string) => s.trim().replace(/\s+/g, ' ');
+  const a = norm(docTitle || '');
+  const b = norm(headingText || '');
+  return Boolean(a && b && a === b);
 }
 
 export function formatDateTime(iso: string | null | undefined): string {

@@ -1,13 +1,26 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import express, { type Response } from 'express';
+import express, { type Request, type Response } from 'express';
 import multer from 'multer';
 import { WorkbenchDatabase } from '../core/database.js';
+import {
+  changeWork,
+  workIndex,
+  workTask,
+  sourceBytes,
+  versionBytes,
+  MAX_WORK_FILES,
+  MAX_WORK_FILE_BYTES,
+  MAX_WORK_BATCH_BYTES,
+} from '../core/workflow.js';
+import { writeFullBackupToFile, restoreFullBackupFromFile } from '../core/backup.js';
 import { decodeUploadedFilename, parseFileBuffer } from '../core/parser.js';
 import { FolderWatcherService } from '../core/watcher.js';
 import { finalizeExportFileName } from '../shared/sendName.js';
-import type { WorkbenchEvent } from '../shared/types.js';
+import type { WorkbenchEvent, LibraryCommand } from '../shared/types.js';
 import { createWebAuthManager } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -25,7 +38,7 @@ const auth = createWebAuthManager(
   { cookieSecure: process.env.MOXU_COOKIE_SECURE || 'auto' }
 );
 
-const store = new WorkbenchDatabase(DATA_DIR);
+let store = new WorkbenchDatabase(DATA_DIR);
 
 // SSE clients
 const sseClients = new Set<Response>();
@@ -40,7 +53,7 @@ function broadcast(payload: WorkbenchEvent | Record<string, unknown>): void {
   }
 }
 
-const watcherService = new FolderWatcherService(store, (evt) => broadcast(evt));
+let watcherService = new FolderWatcherService(store, (evt) => broadcast(evt));
 
 const app = express();
 app.use(express.json({ limit: '25mb' }));
@@ -49,6 +62,42 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 35 * 1024 * 1024 },
 });
+
+const workUploadTmpDir = path.join(os.tmpdir(), 'moxu-uploads');
+fs.mkdirSync(workUploadTmpDir, { recursive: true });
+
+const diskStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    fs.mkdirSync(workUploadTmpDir, { recursive: true });
+    cb(null, workUploadTmpDir);
+  },
+  filename: (_req, _file, cb) => {
+    cb(null, `up_${process.pid}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.tmp`);
+  },
+});
+
+const workUpload = multer({
+  storage: diskStorage,
+  limits: { fileSize: MAX_WORK_FILE_BYTES, files: MAX_WORK_FILES },
+});
+
+const MAX_BACKUP_UPLOAD_MB = Math.max(256, Number(process.env.MOXU_MAX_BACKUP_MB) || 1024);
+const backupUpload = multer({
+  storage: diskStorage,
+  limits: { fileSize: MAX_BACKUP_UPLOAD_MB * 1024 * 1024, files: 1 },
+});
+
+function cleanupUploadedFiles(files: NonNullable<Request['file']>[]): void {
+  for (const f of files) {
+    if (f.path) {
+      try {
+        fs.rmSync(f.path, { force: true });
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  }
+}
 
 function queryStr(val: string | string[] | undefined): string {
   if (Array.isArray(val)) return String(val[0] ?? '');
@@ -127,7 +176,142 @@ app.get('/api/events', (req, res) => {
   req.on('close', () => sseClients.delete(res));
 });
 
+app.get('/api/work', (_req,res) => res.json(workIndex(store.db)));
+app.get('/api/work/task/:id', (req,res) => {
+  try { res.json(workTask(store.db,req.params.id)); }
+  catch { res.status(404).json({ error:'任务不存在' }); }
+});
+app.get('/api/work/version/:id', (req,res) => {
+  try {
+    const bytes = versionBytes(store,req.params.id);
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('Content-Type','application/octet-stream');
+    res.send(Buffer.from(bytes));
+  } catch { res.status(404).json({ error:'版本不可用' }); }
+});
+app.get('/api/work/source/:id', (req,res) => {
+  try {
+    const bytes = sourceBytes(store,req.params.id);
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('Content-Type','application/octet-stream');
+    res.send(Buffer.from(bytes));
+  } catch { res.status(404).json({ error:'原始资料已移除' }); }
+});
+app.post('/api/work',workUpload.array('sources',MAX_WORK_FILES),async (req,res) => {
+  const files = Array.isArray(req.files) ? req.files : [];
+  try {
+    const totalSize = files.reduce((sum, f) => sum + (f.size || 0), 0);
+    if (totalSize > MAX_WORK_BATCH_BYTES) {
+      return res.status(413).json({ error: '单次上传附件总大小不能超过 128 MB' });
+    }
+    const request = typeof req.body?.request === 'string' ? JSON.parse(req.body.request) : req.body;
+    const loaded = files.map((f) => ({
+      name: decodeUploadedFilename(f.originalname),
+      bytes: f.path ? fs.readFileSync(f.path) : (f.buffer || Buffer.alloc(0)),
+    }));
+    const task = await changeWork(store,request,loaded);
+    broadcast({ type:'work_updated', documentId: task?.docId || undefined });
+    res.json(task);
+  } catch (err) {
+    res.status(400).json({ error:errorMessage(err,'保存任务失败') });
+  } finally {
+    cleanupUploadedFiles(files);
+  }
+});
+
+// Full snapshot backup & restore (streamed via temp disk file to avoid double RAM buffering)
+app.get('/api/backup', async (_req, res) => {
+  const tmpFile = path.join(workUploadTmpDir, `bak_${process.pid}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.zip`);
+  try {
+    const out = await writeFullBackupToFile(store, tmpFile);
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Length', String(out.size));
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Disposition', `attachment; filename="Moxu_Backup_${stamp}.moxu-backup.zip"`);
+    const stream = fs.createReadStream(tmpFile);
+    const cleanup = () => {
+      try { fs.rmSync(tmpFile, { force: true }); } catch { /* ignore */ }
+    };
+    res.on('close', cleanup);
+    stream.on('error', () => {
+      cleanup();
+      if (!res.headersSent) res.status(500).json({ error: '读取备份流失败' });
+      else res.end();
+    });
+    stream.pipe(res);
+  } catch (err) {
+    try { fs.rmSync(tmpFile, { force: true }); } catch { /* ignore */ }
+    res.status(400).json({ error: errorMessage(err, '创建完整备份失败') });
+  }
+});
+
+app.post('/api/backup/restore', backupUpload.single('backup'), async (req, res) => {
+  const uploaded = req.file;
+  try {
+    if (!uploaded || !uploaded.path) {
+      return res.status(400).json({ error: '请上传 .moxu-backup.zip 备份文件' });
+    }
+    const result = await restoreFullBackupFromFile(DATA_DIR, uploaded.path, {
+      getLiveStore: () => store,
+      beforeSwap: () => {
+        watcherService.closeAll();
+        if (store.db.isOpen) store.close();
+      },
+      reopen: () => {
+        const nextStore = new WorkbenchDatabase(DATA_DIR);
+        let nextWatcher: FolderWatcherService | null = null;
+        try {
+          nextWatcher = new FolderWatcherService(nextStore, (evt) => broadcast(evt));
+          nextWatcher.initAll();
+          store = nextStore;
+          watcherService = nextWatcher;
+          return store;
+        } catch (err) {
+          try {
+            nextWatcher?.closeAll();
+          } catch {
+            // ignore
+          }
+          if (nextStore.db.isOpen) {
+            try {
+              nextStore.close();
+            } catch {
+              // ignore
+            }
+          }
+          throw err;
+        }
+      },
+    });
+    broadcast({ type: 'backup_restored' });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: errorMessage(err, '恢复备份失败') });
+  } finally {
+    if (uploaded) cleanupUploadedFiles([uploaded]);
+  }
+});
+
 // Facets & stats
+app.get('/api/library', (_req, res) => {
+  res.json(store.getLibrary());
+});
+
+app.post('/api/library', (req, res) => {
+  try {
+    const cmd = req.body as LibraryCommand;
+    const result = store.changeLibrary(cmd);
+    broadcast({ type: 'library_updated' });
+    if (cmd?.type === 'save' || cmd?.type === 'delete') {
+      broadcast({ type: 'work_updated' });
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: errorMessage(err, '更新资料集失败') });
+  }
+});
+
 app.get('/api/facets', (_req, res) => {
   res.json(store.getFacets());
 });
@@ -176,7 +360,7 @@ app.post('/api/documents', upload.single('file'), async (req, res) => {
     let title = String(body.title || '').trim();
     const category = String(body.category || '默认').trim() || '默认';
     const rawStatus = String(body.status || '');
-    const status = ['draft', 'iterating', 'final'].includes(rawStatus) ? rawStatus : 'draft';
+    const status = rawStatus === 'final' ? 'final' : 'iterating';
     const aiModel = String(body.aiModel || '未指定').trim() || '未指定';
     const prompt = String(body.prompt || '');
     const note = String(body.note || '');
@@ -187,8 +371,10 @@ app.post('/api/documents', upload.single('file'), async (req, res) => {
       if (!title) {
         title = path.basename(fileName, path.extname(fileName)) || fileName;
       }
-      const parsed = await parseFileBuffer(req.file.buffer, fileName);
+      const fileBuf = req.file.buffer || (req.file.path ? fs.readFileSync(req.file.path) : Buffer.alloc(0));
+      const parsed = await parseFileBuffer(fileBuf, fileName);
       payload = store.createDocumentWithVersion({
+        collectionId: body.collectionId ? String(body.collectionId) : undefined,
         title,
         category,
         status,
@@ -200,17 +386,18 @@ app.post('/api/documents', upload.single('file'), async (req, res) => {
         fileName,
         fileExt: parsed.fileExt,
         mimeType: parsed.mimeType,
-        fileBuffer: req.file.buffer,
+        fileBuffer: fileBuf,
         isBinary: parsed.isBinary,
       });
     } else {
       const contentText = String(body.contentText || '');
       const fileExt = String(body.fileExt || '.md');
       if (!title) {
-        const firstLine = contentText.split(/\r?\n/).find((l) => l.trim()) || '未命名草稿';
-        title = firstLine.replace(/^#+\s*/, '').slice(0, 48).trim() || '未命名草稿';
+        const firstLine = contentText.split(/\r?\n/).find((l) => l.trim()) || '未命名文档';
+        title = firstLine.replace(/^#+\s*/, '').slice(0, 48).trim() || '未命名文档';
       }
       payload = store.createDocumentWithVersion({
+        collectionId: body.collectionId ? String(body.collectionId) : undefined,
         title,
         category,
         status,
@@ -262,8 +449,10 @@ app.post('/api/documents/:id/versions', upload.single('file'), async (req, res) 
     let ver;
     if (req.file) {
       const fileName = decodeUploadedFilename(req.file.originalname);
-      const parsed = await parseFileBuffer(req.file.buffer, fileName);
+      const fileBuf = req.file.buffer || (req.file.path ? fs.readFileSync(req.file.path) : Buffer.alloc(0));
+      const parsed = await parseFileBuffer(fileBuf, fileName);
       ver = store.addVersionToDocument({
+        collectionId: body.collectionId ? String(body.collectionId) : undefined,
         documentId: req.params.id,
         parentVersionId,
         aiModel,
@@ -274,7 +463,7 @@ app.post('/api/documents/:id/versions', upload.single('file'), async (req, res) 
         fileName,
         fileExt: parsed.fileExt,
         mimeType: parsed.mimeType,
-        fileBuffer: req.file.buffer,
+        fileBuffer: fileBuf,
         isBinary: parsed.isBinary,
         setAsCurrent,
       });
@@ -282,6 +471,7 @@ app.post('/api/documents/:id/versions', upload.single('file'), async (req, res) 
       const contentText = String(body.contentText || '');
       const fileExt = String(body.fileExt || '.md');
       ver = store.addVersionToDocument({
+        collectionId: body.collectionId ? String(body.collectionId) : undefined,
         documentId: req.params.id,
         parentVersionId,
         aiModel,
@@ -452,6 +642,24 @@ app.post('/api/watchers/:id/scan', async (req, res) => {
   }
 });
 
+// JSON error handler for Multer / API payload errors
+app.use((err: unknown, req: Request, res: Response, next: (e?: unknown) => void) => {
+  if (!req.path.startsWith('/api/')) return next(err);
+  const code = (err as { code?: string })?.code;
+  if (code === 'LIMIT_FILE_SIZE') {
+    if (req.path === '/api/backup/restore') {
+      return res.status(413).json({
+        error: `备份包超过 Web 上传上限（${MAX_BACKUP_UPLOAD_MB} MB）。可调高环境变量 MOXU_MAX_BACKUP_MB，或在桌面客户端直接本地选择恢复。`,
+      });
+    }
+    return res.status(413).json({ error: '单个文件体积超过允许上限' });
+  }
+  if (code === 'LIMIT_FILE_COUNT') {
+    return res.status(413).json({ error: '单次上传文件数量超过上限（最多 32 个）' });
+  }
+  return res.status(400).json({ error: errorMessage(err, '请求处理失败') });
+});
+
 // Serve static product website at /site if present
 if (fs.existsSync(SITE_DIR)) {
   app.use('/site', express.static(SITE_DIR));
@@ -483,6 +691,7 @@ const server = app.listen(PORT, HOST, () => {
 
 function shutdown(): void {
   watcherService.closeAll();
+  for (const res of sseClients) res.end();
   server.close(() => {
     store.close();
     process.exit(0);

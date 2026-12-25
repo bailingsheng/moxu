@@ -4,6 +4,13 @@ import type { DesktopEvent, FolioDesktopBridge } from '../shared/types.js';
 const bridge: FolioDesktopBridge = {
   isElectron: true,
   platform: process.platform,
+  getWorkIndex: () => ipcRenderer.invoke('work:index'),
+  getWorkTask: id => ipcRenderer.invoke('work:task',id),
+  changeWork: (request,files) => ipcRenderer.invoke('work:change',request,files),
+  readSource: id => ipcRenderer.invoke('work:source',id),
+  readWorkVersion: id => ipcRenderer.invoke('work:version',id),
+  getLibrary: () => ipcRenderer.invoke('db:getLibrary'),
+  changeLibrary: (command) => ipcRenderer.invoke('db:changeLibrary', command),
   getFacets: () => ipcRenderer.invoke('db:getFacets'),
   getDocuments: (params) => ipcRenderer.invoke('db:getDocuments', params),
   getTimeline: (params) => ipcRenderer.invoke('db:getTimeline', params),
@@ -48,6 +55,8 @@ const bridge: FolioDesktopBridge = {
   openInboxDir: () => ipcRenderer.invoke('desktop:openInboxDir'),
   getIntegrationInfo: () => ipcRenderer.invoke('desktop:getIntegrationInfo'),
   exportAllArchive: () => ipcRenderer.invoke('desktop:exportAllArchive'),
+  createFullBackup: () => ipcRenderer.invoke('desktop:createFullBackup'),
+  restoreFullBackup: () => ipcRenderer.invoke('desktop:restoreFullBackup'),
   readClipboardText: () => ipcRenderer.invoke('desktop:readClipboardText'),
   setThemeColor: (theme, stylePreset) => ipcRenderer.send('desktop:setThemeColor', theme, stylePreset),
   onEvent: (cb) => {

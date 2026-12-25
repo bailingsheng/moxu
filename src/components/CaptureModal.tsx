@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { CollectionField, useLibrary } from '../library';
 import { X, Upload, FileText, GitBranch } from 'lucide-react';
 import type { DocumentSummary, VersionItem } from '../types';
 import { getModelColor, PRESET_MODELS } from '../utils';
@@ -14,11 +15,14 @@ export interface CaptureContext {
 interface CaptureModalProps {
   open: boolean;
   context: CaptureContext;
-  documents: DocumentSummary[];
+  documents: Pick<DocumentSummary,
+    'id' | 'title' | 'current_version_label' | 'version_count' | 'version_locked'
+  >[];
   existingModels: string[];
   onClose: () => void;
-  onHandOffBatchFiles: (files: File[]) => void;
+  onHandOffBatchFiles: (files: File[], collectionId: string) => void;
   onSubmitNewDocText: (payload: {
+    collectionId?: string;
     title: string;
     category: string;
     aiModel: string;
@@ -27,6 +31,7 @@ interface CaptureModalProps {
     contentText: string;
   }) => Promise<void>;
   onSubmitNewDocFile: (payload: {
+    collectionId?: string;
     file: File;
     title?: string;
     category?: string;
@@ -37,6 +42,7 @@ interface CaptureModalProps {
   onSubmitAddVersionText: (
     docId: string,
     payload: {
+      collectionId?: string;
       parentVersionId: string | null;
       aiModel: string;
       prompt: string;
@@ -48,6 +54,7 @@ interface CaptureModalProps {
   onSubmitAddVersionFile: (
     docId: string,
     payload: {
+      collectionId?: string;
       file: File;
       parentVersionId?: string | null;
       aiModel?: string;
@@ -70,6 +77,8 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
   onSubmitAddVersionText,
   onSubmitAddVersionFile,
 }) => {
+  const { collection } = useLibrary();
+  const [collectionId,setCollectionId] = useState('');
   const [inputMode, setInputMode] = useState<'text' | 'file'>('text');
   const [targetMode, setTargetMode] = useState<'new' | 'append'>('new');
   const [targetDocId, setTargetDocId] = useState<string>('');
@@ -87,10 +96,12 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const targetLocked = documents.some((d) => d.id === targetDocId && d.version_locked);
   const modelChoices = Array.from(new Set([...PRESET_MODELS, ...existingModels])).slice(0, 8);
 
   useEffect(() => {
     if (!open) return;
+    setCollectionId(collection?.id || '');
     setError('');
     setSubmitting(false);
     setPrompt('');
@@ -123,7 +134,8 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
     if (context.parentVersion) {
       setNote(`基于 ${context.parentVersion.version_label} 分叉生成`);
     }
-  }, [open, context, documents]);
+  // Refreshes from incoming files must not reset a draft while this dialog is open.
+  }, [open, context, collection?.id]);
 
   if (!open) return null;
 
@@ -134,7 +146,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
     const arr = Array.from(fileList);
     if (arr.length > 1) {
       onClose();
-      onHandOffBatchFiles(arr);
+      onHandOffBatchFiles(arr, collectionId);
       return;
     }
     const picked = arr[0];
@@ -146,7 +158,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
     e?.preventDefault();
     setError('');
     if (inputMode === 'text' && !contentText.trim()) {
-      setError('请粘贴或输入草稿内容');
+      setError('请粘贴或输入文档内容');
       return;
     }
     if (inputMode === 'file' && !file) {
@@ -163,6 +175,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
       if (targetMode === 'new') {
         if (inputMode === 'file' && file) {
           await onSubmitNewDocFile({
+            collectionId: collectionId || undefined,
             file,
             title: title.trim() || undefined,
             category: category.trim() || '默认',
@@ -172,6 +185,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
           });
         } else {
           await onSubmitNewDocText({
+            collectionId: collectionId || undefined,
             title: title.trim(),
             category: category.trim() || '默认',
             aiModel: resolvedModel,
@@ -184,21 +198,23 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
         const parentId = context.parentVersion?.id || null;
         if (inputMode === 'file' && file) {
           await onSubmitAddVersionFile(targetDocId, {
+            collectionId: collectionId || undefined,
             file,
             parentVersionId: parentId,
             aiModel: resolvedModel,
             prompt,
             note,
-            setAsCurrent,
+            setAsCurrent: setAsCurrent && !targetLocked,
           });
         } else {
           await onSubmitAddVersionText(targetDocId, {
+            collectionId: collectionId || undefined,
             parentVersionId: parentId,
             aiModel: resolvedModel,
             prompt,
             note,
             contentText,
-            setAsCurrent,
+            setAsCurrent: setAsCurrent && !targetLocked,
           });
         }
       }
@@ -222,7 +238,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
                   ? '剪贴板快捷收录'
                   : targetMode === 'append'
                     ? '追加新版本'
-                    : '收录草稿 / 文件'}
+                    : '收录文档 / 文件'}
             </span>
             {context.parentVersion && (
               <span className="ver-pill">
@@ -344,6 +360,8 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
             </div>
           )}
 
+          <CollectionField value={collectionId} onChange={setCollectionId} />
+
           <div className="field">
             <label className="field-label">来源 AI</label>
             <div className="chip-group">
@@ -373,13 +391,13 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
 
           {inputMode === 'text' ? (
             <div className="field">
-              <label className="field-label">草稿 / 输出内容（支持 Markdown）</label>
+              <label className="field-label">文档内容（支持 Markdown）</label>
               <textarea
                 className="textarea"
                 rows={8}
                 value={contentText}
                 onChange={(e) => setContentText(e.target.value)}
-                placeholder="直接粘贴 AI 的回复或草稿内容..."
+                placeholder="直接粘贴 AI 的回复或文档内容..."
                 style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}
               />
             </div>
@@ -475,10 +493,11 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
               >
                 <input
                   type="checkbox"
-                  checked={setAsCurrent}
+                  disabled={targetLocked}
+                  checked={setAsCurrent && !targetLocked}
                   onChange={(e) => setSetAsCurrent(e.target.checked)}
                 />
-                同时设为当前正式版（★）
+                {targetLocked ? '已锁定正式版，仅追加新版本' : '同时设为当前版本'}
               </label>
             )}
           </div>

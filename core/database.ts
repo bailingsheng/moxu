@@ -2,6 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  migrateWork,
+  workIndex,
+  workTask,
+  sourceBytes,
+  backfillProjectDocumentsFromTasks,
+} from './workflow.js';
+import { migrateLibrary, readLibrary, applyLibraryCommand } from './library.js';
+import type { LibraryCommand } from '../shared/types.js';
 import { sha256 } from './parser.js';
 import type {
   DocumentDetail,
@@ -14,6 +23,8 @@ import type {
 } from '../shared/types.js';
 
 export interface CreateDocInput {
+  collectionId?: string;
+  projectId?: string;
   title?: string;
   category?: string;
   status?: string;
@@ -35,6 +46,8 @@ export interface CreateDocInput {
 }
 
 export interface AddVersionInput {
+  collectionId?: string;
+  projectId?: string;
   documentId: string;
   parentVersionId?: string | null;
   aiModel?: string;
@@ -54,7 +67,7 @@ export interface AddVersionInput {
   sourceSize?: number | null;
 }
 
-const CURRENT_SCHEMA_VERSION = 4;
+const CURRENT_SCHEMA_VERSION = 9;
 
 export function newId(prefix = ''): string {
   return `${prefix}${crypto.randomBytes(8).toString('hex')}`;
@@ -64,12 +77,161 @@ export function sanitizeFileName(name: string): string {
   return (name || 'untitled').replace(/[\\/:*?"<>|]/g, '_').trim() || 'untitled';
 }
 
+export interface RestoreLockPayload {
+  pid: number;
+  token: string;
+  phase: 'packaging' | 'swapping' | 'reopening';
+  startedAt: number;
+  updatedAt?: number;
+}
+
+export type RestoreLockInspection =
+  | { state: 'none' }
+  | { state: 'active'; payload: RestoreLockPayload | null }
+  | { state: 'stale'; reason: 'dead_pid' | 'orphaned_corrupt' };
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    // EPERM means the process exists under another user/privilege boundary
+    return code === 'EPERM';
+  }
+}
+
+const ORPHAN_CORRUPT_LOCK_GRACE_MS = 15_000;
+
+// In-process reopen registry: allows this exact process (matching active lock token) to run
+// post-swap/rollback migrations and GC without requiring extra disk writes on ENOSPC.
+const inProcessReopeningTokens = new Map<string, string>();
+
+export function beginInProcessRestoreReopen(dataDir: string, token: string): void {
+  inProcessReopeningTokens.set(path.resolve(dataDir), token);
+}
+
+export function endInProcessRestoreReopen(dataDir: string, token: string): void {
+  const key = path.resolve(dataDir);
+  if (inProcessReopeningTokens.get(key) === token) {
+    inProcessReopeningTokens.delete(key);
+  }
+}
+
+/**
+ * Inspects `<dataDir>/.restore.lock`.
+ * Strictly distinguishes:
+ *   1. ENOENT (genuinely absent) -> `none`
+ *   2. Read I/O error (EBUSY/EPERM/etc.) after bounded retries -> conservatively `active` (NEVER deletes lock!)
+ *   3. Successfully read content:
+ *      - Valid alive PID -> `active` (never expires by wall-clock duration)
+ *      - Valid dead PID -> `stale` (`dead_pid`)
+ *      - Empty or malformed JSON -> `stale` (`orphaned_corrupt`) only after grace window; else `active`
+ */
+export function inspectRestoreLock(dataDir: string): RestoreLockInspection {
+  const lockPath = path.join(path.resolve(dataDir), '.restore.lock');
+
+  let raw: string | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      raw = fs.readFileSync(lockPath, 'utf8');
+      break;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'ENOENT') return { state: 'none' };
+      // Transient read error (EBUSY/EPERM/EACCES/EAGAIN): retry briefly; if still unreadable, NEVER treat as corrupt
+      if (attempt === 2) {
+        return { state: 'active', payload: null };
+      }
+    }
+  }
+
+  if (raw === null) {
+    return { state: 'active', payload: null };
+  }
+
+  if (raw.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<RestoreLockPayload>;
+      if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+        if (isProcessAlive(parsed.pid)) {
+          return {
+            state: 'active',
+            payload: {
+              pid: parsed.pid,
+              token: typeof parsed.token === 'string' ? parsed.token : '',
+              phase:
+                parsed.phase === 'swapping' || parsed.phase === 'reopening'
+                  ? parsed.phase
+                  : 'packaging',
+              startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : 0,
+              updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : undefined,
+            },
+          };
+        }
+        return { state: 'stale', reason: 'dead_pid' };
+      }
+    } catch {
+      // Read succeeded, but JSON is malformed -> check mtime grace below
+    }
+  }
+
+  try {
+    const stat = fs.statSync(lockPath);
+    const ageMs = Date.now() - stat.mtimeMs;
+    if (ageMs > ORPHAN_CORRUPT_LOCK_GRACE_MS) {
+      return { state: 'stale', reason: 'orphaned_corrupt' };
+    }
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'ENOENT') return { state: 'none' };
+    return { state: 'active', payload: null };
+  }
+  // Fresh empty/malformed lock could be mid-write by another process -> conservatively block
+  return { state: 'active', payload: null };
+}
+
+export function assertDataDirWritable(
+  dataDir: string,
+  options?: { allowDuringReopen?: boolean }
+): void {
+  const resolvedDir = path.resolve(dataDir);
+  const lockPath = path.join(resolvedDir, '.restore.lock');
+  const inspection = inspectRestoreLock(resolvedDir);
+  if (inspection.state === 'none') return;
+  if (inspection.state === 'stale') {
+    try {
+      fs.rmSync(lockPath, { force: true });
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  const lock = inspection.payload;
+  const inProcessReopening =
+    Boolean(lock && lock.token && inProcessReopeningTokens.get(resolvedDir) === lock.token);
+  // Allow ONLY the restore process's own migration/GC pass during reopening (on-disk phase OR in-process token)
+  if (
+    lock &&
+    options?.allowDuringReopen &&
+    lock.pid === process.pid &&
+    (lock.phase === 'reopening' || inProcessReopening)
+  ) {
+    return;
+  }
+  throw new Error('资料库正在执行恢复维护，写入已暂停，请等待恢复完成后重试');
+}
+
 export class WorkbenchDatabase {
   public readonly dataDir: string;
   public readonly blobsDir: string;
   public readonly dbPath: string;
   public readonly db: DatabaseSync;
   private txDepth = 0;
+  private txCreatedBlobs: Set<string>[] = [];
+  private txPostCommitCleanupBlobs: Set<string>[] = [];
+  private inMigration = false;
 
   constructor(dataDir: string) {
     if (!dataDir || !String(dataDir).trim()) {
@@ -81,15 +243,28 @@ export class WorkbenchDatabase {
     fs.mkdirSync(this.blobsDir, { recursive: true });
 
     this.db = new DatabaseSync(this.dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL;');
-    this.db.exec('PRAGMA foreign_keys = ON;');
-    this.db.exec('PRAGMA busy_timeout = 5000;');
-    this.db.exec('PRAGMA synchronous = NORMAL;');
-    this.runMigrations();
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL;');
+      this.db.exec('PRAGMA foreign_keys = ON;');
+      this.db.exec('PRAGMA busy_timeout = 5000;');
+      this.db.exec('PRAGMA synchronous = NORMAL;');
+      this.runMigrations();
+    } catch (err) {
+      try {
+        if (this.db.isOpen) this.db.close();
+      } catch {
+        // ignore secondary close error
+      }
+      throw err;
+    }
   }
 
   close(): void {
     this.db.close();
+  }
+
+  private assertWritableOutsideRestore(): void {
+    assertDataDirWritable(this.dataDir, { allowDuringReopen: this.inMigration });
   }
 
   /**
@@ -98,6 +273,9 @@ export class WorkbenchDatabase {
    */
   withTransaction<T>(fn: () => T): T {
     const depth = this.txDepth;
+    if (depth === 0) {
+      this.assertWritableOutsideRestore();
+    }
     const spName = `moxu_sp_${depth}`;
     if (depth === 0) {
       this.db.exec('BEGIN IMMEDIATE');
@@ -105,15 +283,44 @@ export class WorkbenchDatabase {
       this.db.exec(`SAVEPOINT ${spName}`);
     }
     this.txDepth = depth + 1;
+    const createdFrame = new Set<string>();
+    const cleanupFrame = new Set<string>();
+    this.txCreatedBlobs.push(createdFrame);
+    this.txPostCommitCleanupBlobs.push(cleanupFrame);
     try {
       const result = fn();
       if (depth === 0) {
+        // Re-check maintenance lock while still holding SQLite's write lock to close WAL-mode race windows
+        this.assertWritableOutsideRestore();
+        // Bump monotonic write revision inside the same atomic transaction so restore fingerprint catches even same-connection writes
+        if (!this.inMigration) {
+          this.db.exec(
+            "INSERT INTO meta (key, value) VALUES ('write_seq', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
+          );
+        }
         this.db.exec('COMMIT');
+        this.txCreatedBlobs.pop();
+        this.txPostCommitCleanupBlobs.pop();
+        for (const h of cleanupFrame) {
+          this.tryRemoveUnreferencedBlob(h);
+        }
       } else {
         this.db.exec(`RELEASE SAVEPOINT ${spName}`);
+        this.txCreatedBlobs.pop();
+        this.txPostCommitCleanupBlobs.pop();
+        const parentCreated = this.txCreatedBlobs[this.txCreatedBlobs.length - 1];
+        if (parentCreated) {
+          for (const h of createdFrame) parentCreated.add(h);
+        }
+        const parentCleanup = this.txPostCommitCleanupBlobs[this.txPostCommitCleanupBlobs.length - 1];
+        if (parentCleanup) {
+          for (const h of cleanupFrame) parentCleanup.add(h);
+        }
       }
       return result;
     } catch (err) {
+      this.txCreatedBlobs.pop();
+      this.txPostCommitCleanupBlobs.pop();
       try {
         if (depth === 0) {
           this.db.exec('ROLLBACK');
@@ -124,6 +331,9 @@ export class WorkbenchDatabase {
       } catch {
         // ignore secondary rollback failure
       }
+      for (const h of createdFrame) {
+        this.tryRemoveUnreferencedBlob(h);
+      }
       throw err;
     } finally {
       this.txDepth = depth;
@@ -131,7 +341,9 @@ export class WorkbenchDatabase {
   }
 
   private runMigrations(): void {
-    this.withTransaction(() => {
+    this.inMigration = true;
+    try {
+      this.withTransaction(() => {
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS meta (
           key TEXT PRIMARY KEY,
@@ -142,8 +354,9 @@ export class WorkbenchDatabase {
           id TEXT PRIMARY KEY,
           title TEXT NOT NULL,
           category TEXT NOT NULL DEFAULT '默认',
-          status TEXT NOT NULL DEFAULT 'draft',
+          status TEXT NOT NULL DEFAULT 'iterating',
           current_version_id TEXT,
+          version_locked INTEGER NOT NULL DEFAULT 0,
           pinned INTEGER NOT NULL DEFAULT 0,
           source_path TEXT,
           source_mtime_ms INTEGER,
@@ -194,12 +407,18 @@ export class WorkbenchDatabase {
         CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_path);
       `);
 
+      migrateLibrary(this.db);
+      migrateWork(this);
+
       // Safe idempotent column migrations for existing databases
       const docCols = new Set(
         (this.db.prepare('PRAGMA table_info(documents)').all() as { name: string }[]).map((c) => c.name)
       );
       if (!docCols.has('deleted_at')) {
         this.db.exec('ALTER TABLE documents ADD COLUMN deleted_at TEXT;');
+      }
+      if (!docCols.has('version_locked')) {
+        this.db.exec('ALTER TABLE documents ADD COLUMN version_locked INTEGER NOT NULL DEFAULT 0;');
       }
       if (!docCols.has('source_mtime_ms')) {
         this.db.exec('ALTER TABLE documents ADD COLUMN source_mtime_ms INTEGER;');
@@ -225,15 +444,43 @@ export class WorkbenchDatabase {
         | { value: string }
         | undefined;
       const current = row ? Number(row.value) : 0;
+      if (current < 7) {
+        this.db.exec("UPDATE documents SET status='iterating' WHERE status='draft'");
+      }
+      if (current < 9) {
+        backfillProjectDocumentsFromTasks(this.db);
+      }
       if (current < CURRENT_SCHEMA_VERSION) {
         this.db
           .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)")
           .run(String(CURRENT_SCHEMA_VERSION));
       }
-    });
+      });
+    } finally {
+      this.inMigration = false;
+    }
+  }
+
+  getLibrary() {
+    return readLibrary(this.db);
+  }
+
+  changeLibrary(command: LibraryCommand) {
+    return this.withTransaction(() => applyLibraryCommand(this.db, command));
+  }
+
+  private linkCapture(collectionId: string | undefined, docId: string, projectId?: string) {
+    if (collectionId) {
+      applyLibraryCommand(this.db, { type: 'link', collectionId, documentIds: [docId] });
+    } else if (projectId) {
+      applyLibraryCommand(this.db, { type: 'linkProject', projectId, documentIds: [docId] });
+    }
   }
 
   saveBlobDetailed(buffer: Buffer): { hash: string; created: boolean } {
+    if (this.txDepth === 0) {
+      this.assertWritableOutsideRestore();
+    }
     const hash = sha256(buffer);
     const blobPath = path.join(this.blobsDir, hash);
     if (fs.existsSync(blobPath)) {
@@ -270,6 +517,9 @@ export class WorkbenchDatabase {
         }
       }
     }
+    if (created && this.txCreatedBlobs.length > 0) {
+      this.txCreatedBlobs[this.txCreatedBlobs.length - 1].add(hash);
+    }
     return { hash, created };
   }
 
@@ -277,14 +527,36 @@ export class WorkbenchDatabase {
     return this.saveBlobDetailed(buffer).hash;
   }
 
-  private tryRemoveUnreferencedBlob(hash: string): void {
+  scheduleBlobCleanup(hash: string | null | undefined): void {
+    if (!hash) return;
+    if (this.txPostCommitCleanupBlobs.length > 0) {
+      this.txPostCommitCleanupBlobs[this.txPostCommitCleanupBlobs.length - 1].add(hash);
+    } else {
+      this.tryRemoveUnreferencedBlob(hash);
+    }
+  }
+
+  tryRemoveUnreferencedBlob(hash: string): void {
     try {
-      const ref = this.db
+      const refVer = this.db
         .prepare('SELECT 1 FROM versions WHERE blob_hash = ? OR pdf_blob_hash = ? LIMIT 1')
         .get(hash, hash);
-      if (!ref) {
-        fs.rmSync(path.join(this.blobsDir, hash), { force: true });
+      if (refVer) return;
+      const hasWorkSources = this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'work_sources'")
+        .get();
+      if (hasWorkSources) {
+        const cols = new Set(
+          (this.db.prepare('PRAGMA table_info(work_sources)').all() as { name: string }[]).map((c) => c.name)
+        );
+        if (cols.has('blob_hash')) {
+          const refSrc = this.db
+            .prepare('SELECT 1 FROM work_sources WHERE blob_hash = ? LIMIT 1')
+            .get(hash);
+          if (refSrc) return;
+        }
       }
+      fs.rmSync(path.join(this.blobsDir, hash), { force: true });
     } catch {
       // ignore cleanup failure; startup GC will sweep safely later
     }
@@ -357,7 +629,6 @@ export class WorkbenchDatabase {
     const contentText = input.contentText || '';
     const fileExt = input.fileExt || '.md';
     const buf = input.fileBuffer || Buffer.from(contentText, 'utf8');
-    const { hash: blobHash, created: blobCreated } = this.saveBlobDetailed(buf);
     const title = (input.title || '').trim() || '未命名文档';
     const safeFileName = input.fileName || `${sanitizeFileName(title)}${fileExt}`;
     const sourceMtimeMs =
@@ -369,57 +640,54 @@ export class WorkbenchDatabase {
         ? Math.floor(input.sourceSize)
         : null;
 
-    try {
-      this.withTransaction(() => {
-        this.db
-          .prepare(
-            `INSERT INTO documents (id, title, category, status, current_version_id, pinned, source_path, source_mtime_ms, source_size, is_sample, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
-          )
-          .run(
-            docId,
-            title,
-            (input.category || '默认').trim() || '默认',
-            ['draft', 'iterating', 'final'].includes(input.status || '') ? input.status! : 'draft',
-            verId,
-            input.sourcePath ?? null,
-            sourceMtimeMs,
-            sourceSize,
-            input.isSample ? 1 : 0,
-            now,
-            now
-          );
+    this.withTransaction(() => {
+      const { hash: blobHash } = this.saveBlobDetailed(buf);
+      this.db
+        .prepare(
+          `INSERT INTO documents (id, title, category, status, current_version_id, pinned, source_path, source_mtime_ms, source_size, is_sample, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          docId,
+          title,
+          (input.category || '默认').trim() || '默认',
+          input.status === 'final' ? 'final' : 'iterating',
+          verId,
+          input.sourcePath ?? null,
+          sourceMtimeMs,
+          sourceSize,
+          input.isSample ? 1 : 0,
+          now,
+          now
+        );
 
-        this.db
-          .prepare(
-            `INSERT INTO versions (
-               id, document_id, parent_version_id, version_number, version_label,
-               ai_model, prompt, note, content_text, rendered_html,
-               file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
-             )
-             VALUES (?, ?, NULL, 1, 'v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          )
-          .run(
-            verId,
-            docId,
-            (input.aiModel || '未指定').trim() || '未指定',
-            input.prompt || '',
-            input.note || '',
-            contentText,
-            input.renderedHtml || '',
-            safeFileName,
-            fileExt,
-            input.mimeType || 'text/markdown; charset=utf-8',
-            buf.length,
-            blobHash,
-            input.isBinary ? 1 : 0,
-            now
-          );
-      });
-    } catch (err) {
-      if (blobCreated) this.tryRemoveUnreferencedBlob(blobHash);
-      throw err;
-    }
+      this.db
+        .prepare(
+          `INSERT INTO versions (
+             id, document_id, parent_version_id, version_number, version_label,
+             ai_model, prompt, note, content_text, rendered_html,
+             file_name, file_ext, mime_type, file_size, blob_hash, is_binary, created_at
+           )
+           VALUES (?, ?, NULL, 1, 'v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          verId,
+          docId,
+          (input.aiModel || '未指定').trim() || '未指定',
+          input.prompt || '',
+          input.note || '',
+          contentText,
+          input.renderedHtml || '',
+          safeFileName,
+          fileExt,
+          input.mimeType || 'text/markdown; charset=utf-8',
+          buf.length,
+          blobHash,
+          input.isBinary ? 1 : 0,
+          now
+        );
+      this.linkCapture(input.collectionId, docId, input.projectId);
+    });
 
     return { docId, verId };
   }
@@ -428,22 +696,21 @@ export class WorkbenchDatabase {
     const contentText = input.contentText || '';
     const fileExt = input.fileExt || '.md';
     const buf = input.fileBuffer || Buffer.from(contentText, 'utf8');
-    const { hash: blobHash, created: blobCreated } = this.saveBlobDetailed(buf);
 
-    let verId: string;
-    try {
-      verId = this.withTransaction(() => {
-        const doc = this.db
-          .prepare('SELECT id, title FROM documents WHERE id = ? AND deleted_at IS NULL')
-          .get(input.documentId) as { id: string; title: string } | undefined;
-        if (!doc) throw new Error('文档不存在');
+    const verId = this.withTransaction(() => {
+      const { hash: blobHash } = this.saveBlobDetailed(buf);
+      const doc = this.db
+        .prepare('SELECT id, title, version_locked FROM documents WHERE id = ? AND deleted_at IS NULL')
+        .get(input.documentId) as { id: string; title: string; version_locked: number } | undefined;
+      if (!doc) throw new Error('文档不存在');
 
         const now = input.createdAt || new Date().toISOString();
         const nextVerId = newId('ver_');
         const meta = this.computeNextVersionMeta(input.documentId, input.parentVersionId ?? null);
         const versionLabel = input.versionLabelOverride || meta.versionLabel;
         const safeFileName = input.fileName || `${sanitizeFileName(doc.title)}_${versionLabel}${fileExt}`;
-        const setAsCurrent = input.setAsCurrent !== false;
+        // Lock the delivery version independently of incoming AI, file and manual revisions.
+        const setAsCurrent = !doc.version_locked && input.setAsCurrent !== false;
         const hasSourceMeta =
           typeof input.sourceMtimeMs === 'number' &&
           Number.isFinite(input.sourceMtimeMs) &&
@@ -505,12 +772,9 @@ export class WorkbenchDatabase {
           this.db.prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run(now, input.documentId);
         }
 
+        this.linkCapture(input.collectionId, input.documentId, input.projectId);
         return nextVerId;
       });
-    } catch (err) {
-      if (blobCreated) this.tryRemoveUnreferencedBlob(blobHash);
-      throw err;
-    }
 
     return this.getVersionById(verId)!;
   }
@@ -533,7 +797,7 @@ export class WorkbenchDatabase {
 
     if (params.status) {
       clauses.push('d.status = ?');
-      values.push(params.status);
+      values.push(params.status === 'draft' ? 'iterating' : params.status);
     }
     if (params.category) {
       clauses.push('d.category = ?');
@@ -569,6 +833,7 @@ export class WorkbenchDatabase {
            cv.version_label AS current_version_label,
            cv.ai_model AS current_ai_model,
            cv.file_ext AS current_file_ext,
+           (cv.pdf_blob_hash IS NOT NULL) AS current_has_pdf,
            cv.note AS current_note,
            cv.created_at AS current_version_created_at,
            SUBSTR(cv.content_text, 1, 180) AS current_excerpt,
@@ -652,7 +917,7 @@ export class WorkbenchDatabase {
     }
     if (params.status) {
       clauses.push('d.status = ?');
-      values.push(params.status);
+      values.push(params.status === 'draft' ? 'iterating' : params.status);
     }
     if (params.category) {
       clauses.push('d.category = ?');
@@ -710,72 +975,83 @@ export class WorkbenchDatabase {
 
   updateDocument(
     docId: string,
-    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string }>
+    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string; version_locked: boolean }>
   ): DocumentDetail | null {
-    const doc = this.db.prepare('SELECT * FROM documents WHERE id = ?').get(docId) as
-      | Omit<DocumentDetail, 'versions'>
-      | undefined;
-    if (!doc) return null;
+    return this.withTransaction(() => {
+      const doc = this.db.prepare('SELECT * FROM documents WHERE id = ? AND deleted_at IS NULL').get(docId) as
+        | Omit<DocumentDetail, 'versions'>
+        | undefined;
+      if (!doc) return null;
 
-    const title = patch.title !== undefined ? String(patch.title).trim() || doc.title : doc.title;
-    const category = patch.category !== undefined ? String(patch.category).trim() || '默认' : doc.category;
-    const status =
-      patch.status && ['draft', 'iterating', 'final'].includes(patch.status) ? patch.status : doc.status;
-    const pinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : doc.pinned;
-    const currentVersionId =
-      patch.current_version_id !== undefined ? patch.current_version_id : doc.current_version_id;
-    const now = new Date().toISOString();
+      const title = patch.title !== undefined ? String(patch.title).trim() || doc.title : doc.title;
+      const category = patch.category !== undefined ? String(patch.category).trim() || '默认' : doc.category;
+      const status =
+        patch.status === 'draft' ? 'iterating' : patch.status && ['iterating', 'final'].includes(patch.status) ? patch.status : doc.status;
+      const pinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : doc.pinned;
+      const target = patch.current_version_id ?? doc.current_version_id;
+      if (patch.current_version_id !== undefined && !this.db.prepare(
+        'SELECT 1 FROM versions WHERE id = ? AND document_id = ? AND deleted_at IS NULL'
+      ).get(target, docId)) return null;
 
-    this.db
-      .prepare(
-        'UPDATE documents SET title = ?, category = ?, status = ?, pinned = ?, current_version_id = ?, updated_at = ? WHERE id = ?'
-      )
-      .run(title, category, status, pinned, currentVersionId, now, docId);
+      const locked = patch.version_locked === undefined ? doc.version_locked : Number(Boolean(patch.version_locked));
+      this.db.prepare(
+        'UPDATE documents SET title = ?, category = ?, status = ?, pinned = ?, current_version_id = ?, version_locked = ?, updated_at = ? WHERE id = ?'
+      ).run(title, category, status, pinned, target, locked, new Date().toISOString(), docId);
 
-    return this.getDocumentWithVersions(docId);
+      return this.getDocumentWithVersions(docId);
+    });
   }
 
   updateVersionMeta(
     verId: string,
     patch: Partial<{ ai_model: string; prompt: string; note: string; version_label: string }>
   ): VersionItem | null {
-    const ver = this.db.prepare('SELECT * FROM versions WHERE id = ?').get(verId) as VersionItem | undefined;
-    if (!ver) return null;
+    return this.withTransaction(() => {
+      const ver = this.db.prepare('SELECT * FROM versions WHERE id = ?').get(verId) as VersionItem | undefined;
+      if (!ver) return null;
 
-    const aiModel = patch.ai_model !== undefined ? String(patch.ai_model).trim() || '未指定' : ver.ai_model;
-    const prompt = patch.prompt !== undefined ? String(patch.prompt) : ver.prompt;
-    const note = patch.note !== undefined ? String(patch.note) : ver.note;
-    const versionLabel =
-      patch.version_label !== undefined ? String(patch.version_label).trim() || ver.version_label : ver.version_label;
+      const aiModel = patch.ai_model !== undefined ? String(patch.ai_model).trim() || '未指定' : ver.ai_model;
+      const prompt = patch.prompt !== undefined ? String(patch.prompt) : ver.prompt;
+      const note = patch.note !== undefined ? String(patch.note) : ver.note;
+      const versionLabel =
+        patch.version_label !== undefined ? String(patch.version_label).trim() || ver.version_label : ver.version_label;
 
-    this.db
-      .prepare('UPDATE versions SET ai_model = ?, prompt = ?, note = ?, version_label = ? WHERE id = ?')
-      .run(aiModel, prompt, note, versionLabel, verId);
+      this.db
+        .prepare('UPDATE versions SET ai_model = ?, prompt = ?, note = ?, version_label = ? WHERE id = ?')
+        .run(aiModel, prompt, note, versionLabel, verId);
 
-    return this.getVersionById(verId);
+      return this.getVersionById(verId);
+    });
   }
 
   attachPdfToVersion(verId: string, pdfBuffer: Buffer): VersionItem | null {
     const existing = this.getVersionById(verId);
     if (!existing) return null;
-    const { hash: pdfHash, created: blobCreated } = this.saveBlobDetailed(pdfBuffer);
-    try {
+    const prevHash = existing.pdf_blob_hash || null;
+    this.withTransaction(() => {
+      const { hash: pdfHash } = this.saveBlobDetailed(pdfBuffer);
       this.db
         .prepare('UPDATE versions SET pdf_blob_hash = ?, pdf_size = ? WHERE id = ?')
         .run(pdfHash, pdfBuffer.length, verId);
-    } catch (err) {
-      if (blobCreated) this.tryRemoveUnreferencedBlob(pdfHash);
-      throw err;
-    }
+      if (prevHash && prevHash !== pdfHash) {
+        this.scheduleBlobCleanup(prevHash);
+      }
+    });
     return this.getVersionById(verId);
   }
 
   removePdfFromVersion(verId: string): VersionItem | null {
     const existing = this.getVersionById(verId);
     if (!existing) return null;
-    this.db
-      .prepare('UPDATE versions SET pdf_blob_hash = NULL, pdf_size = 0 WHERE id = ?')
-      .run(verId);
+    const prevHash = existing.pdf_blob_hash || null;
+    this.withTransaction(() => {
+      this.db
+        .prepare('UPDATE versions SET pdf_blob_hash = NULL, pdf_size = 0 WHERE id = ?')
+        .run(verId);
+      if (prevHash) {
+        this.scheduleBlobCleanup(prevHash);
+      }
+    });
     return this.getVersionById(verId);
   }
 
@@ -811,7 +1087,7 @@ export class WorkbenchDatabase {
         | undefined;
       if (doc && doc.current_version_id === verId) {
         this.db
-          .prepare('UPDATE documents SET current_version_id = ? WHERE id = ?')
+          .prepare('UPDATE documents SET current_version_id = ?, version_locked = 0 WHERE id = ?')
           .run(siblings[0].id, ver.document_id);
       }
 
@@ -825,11 +1101,13 @@ export class WorkbenchDatabase {
   }
 
   deleteDocument(docId: string): boolean {
-    const now = new Date().toISOString();
-    const info = this.db
-      .prepare('UPDATE documents SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
-      .run(now, docId);
-    return Number(info.changes) > 0;
+    return this.withTransaction(() => {
+      const now = new Date().toISOString();
+      const info = this.db
+        .prepare('UPDATE documents SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
+        .run(now, docId);
+      return Number(info.changes) > 0;
+    });
   }
 
   listTrash(): TrashItem[] {
@@ -940,7 +1218,7 @@ export class WorkbenchDatabase {
               .get(existing.current_version_id)
           : null;
         if (!curOk) {
-          this.db.prepare('UPDATE documents SET current_version_id = ? WHERE id = ?').run(latest.id, docId);
+          this.db.prepare('UPDATE documents SET current_version_id = ?, version_locked = 0 WHERE id = ?').run(latest.id, docId);
         }
       }
 
@@ -965,7 +1243,10 @@ export class WorkbenchDatabase {
     });
   }
 
-  cleanupUnreferencedBlobs(options?: { minAgeMs?: number }): number {
+  cleanupUnreferencedBlobs(options?: { minAgeMs?: number; allowDuringRestoreReopen?: boolean }): number {
+    assertDataDirWritable(this.dataDir, {
+      allowDuringReopen: Boolean(options?.allowDuringRestoreReopen),
+    });
     const minAgeMs = Math.max(0, Number(options?.minAgeMs) || 0);
     const tmpMinAgeMs = Math.max(minAgeMs, 60_000);
     const rows = this.db.prepare('SELECT blob_hash, pdf_blob_hash FROM versions').all() as {
@@ -976,6 +1257,22 @@ export class WorkbenchDatabase {
     for (const r of rows) {
       if (r.blob_hash) used.add(r.blob_hash);
       if (r.pdf_blob_hash) used.add(r.pdf_blob_hash);
+    }
+    const hasWorkSources = this.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'work_sources'")
+      .get();
+    if (hasWorkSources) {
+      const cols = new Set(
+        (this.db.prepare('PRAGMA table_info(work_sources)').all() as { name: string }[]).map((c) => c.name)
+      );
+      if (cols.has('blob_hash')) {
+        const srcRows = this.db.prepare('SELECT blob_hash FROM work_sources').all() as {
+          blob_hash: string | null;
+        }[];
+        for (const r of srcRows) {
+          if (r.blob_hash) used.add(r.blob_hash);
+        }
+      }
     }
 
     let removed = 0;
@@ -1015,8 +1312,11 @@ export class WorkbenchDatabase {
   }
 
   permanentlyDeleteDocument(docId: string): boolean {
-    const info = this.db.prepare('DELETE FROM documents WHERE id = ?').run(docId);
-    if (Number(info.changes) > 0) {
+    const deleted = this.withTransaction(() => {
+      const info = this.db.prepare('DELETE FROM documents WHERE id = ?').run(docId);
+      return Number(info.changes) > 0;
+    });
+    if (deleted) {
       this.cleanupUnreferencedBlobs();
       return true;
     }
@@ -1062,11 +1362,14 @@ export class WorkbenchDatabase {
   }
 
   clearSampleDocuments(): number {
-    const info = this.db.prepare('DELETE FROM documents WHERE is_sample = 1').run();
-    if (Number(info.changes) > 0) {
+    const removed = this.withTransaction(() => {
+      const info = this.db.prepare('DELETE FROM documents WHERE is_sample = 1').run();
+      return Number(info.changes);
+    });
+    if (removed > 0) {
       this.cleanupUnreferencedBlobs();
     }
-    return Number(info.changes);
+    return removed;
   }
 
   getFacets(): Facets {
@@ -1150,13 +1453,15 @@ export class WorkbenchDatabase {
   }
 
   updateDocumentSourceMeta(docId: string, sourceMtimeMs: number | null, sourceSize: number | null): void {
-    this.db
-      .prepare('UPDATE documents SET source_mtime_ms = ?, source_size = ? WHERE id = ?')
-      .run(
-        typeof sourceMtimeMs === 'number' && Number.isFinite(sourceMtimeMs) ? Math.floor(sourceMtimeMs) : null,
-        typeof sourceSize === 'number' && Number.isFinite(sourceSize) ? Math.floor(sourceSize) : null,
-        docId
-      );
+    this.withTransaction(() => {
+      this.db
+        .prepare('UPDATE documents SET source_mtime_ms = ?, source_size = ? WHERE id = ?')
+        .run(
+          typeof sourceMtimeMs === 'number' && Number.isFinite(sourceMtimeMs) ? Math.floor(sourceMtimeMs) : null,
+          typeof sourceSize === 'number' && Number.isFinite(sourceSize) ? Math.floor(sourceSize) : null,
+          docId
+        );
+    });
   }
 
   findDocumentByTitle(title: string): { id: string; title: string } | undefined {
@@ -1196,15 +1501,28 @@ export class WorkbenchDatabase {
   }
 
   /**
-   * Exports all documents & versions cleanly into standard readable folders + manifest.json
-   * so user data is never locked inside SQLite.
+   * Exports all documents, versions, attached PDFs, projects/collections, and workflow tasks/sources
+   * cleanly into human-readable folders so user data is never locked inside SQLite.
    */
-  exportAllToFolder(destDir: string): number {
+  exportAllToFolderDetailed(destDir: string): {
+    documents: number;
+    versions: number;
+    pdfs: number;
+    projects: number;
+    collections: number;
+    tasks: number;
+    sources: number;
+    missingFiles: number;
+  } {
     fs.mkdirSync(destDir, { recursive: true });
     const docs = this.db
       .prepare('SELECT id FROM documents WHERE deleted_at IS NULL ORDER BY updated_at DESC')
       .all() as { id: string }[];
-    let count = 0;
+    let docCount = 0;
+    let verCount = 0;
+    let pdfCount = 0;
+    const missingItems: { kind: 'version' | 'pdf' | 'source'; title: string; detail: string }[] = [];
+    const plainTextExts = new Set(['.md', '.markdown', '.txt', '.json', '.csv', '.ts', '.tsx', '.js', '.py', '.html', '.css', '.yml', '.yaml']);
 
     for (const { id } of docs) {
       const detail = this.getDocumentWithVersions(id);
@@ -1213,15 +1531,54 @@ export class WorkbenchDatabase {
       const docDir = path.join(destDir, folderName);
       fs.mkdirSync(docDir, { recursive: true });
 
-      const manifest = {
-        id: detail.id,
-        title: detail.title,
-        category: detail.category,
-        status: detail.status,
-        current_version_id: detail.current_version_id,
-        created_at: detail.created_at,
-        updated_at: detail.updated_at,
-        versions: detail.versions.map((v) => ({
+      const manifestVersions = detail.versions.map((v) => {
+        const ext = v.file_ext || '.md';
+        const baseName = `${sanitizeFileName(v.version_label)}_${sanitizeFileName(v.ai_model)}`;
+        let exportedFile = `${baseName}${ext}`;
+        let originalMissing = false;
+        const blob = this.readBlob(v.blob_hash);
+        if (blob) {
+          fs.writeFileSync(path.join(docDir, exportedFile), blob);
+        } else {
+          originalMissing = true;
+          missingItems.push({
+            kind: 'version',
+            title: detail.title,
+            detail: `${v.version_label} (${v.file_name || exportedFile}) 原始文件缺失`,
+          });
+          if (plainTextExts.has(ext.toLowerCase()) && !v.is_binary) {
+            fs.writeFileSync(path.join(docDir, exportedFile), v.content_text || '', 'utf8');
+          } else {
+            exportedFile = `${baseName}.missing-original.txt`;
+            const fallbackBody = [
+              `[墨序导出提示] 原件文件 (${v.file_name || ext}) 在本地快照仓中缺失，以下为已索引的纯文本提取内容：`,
+              '',
+              v.content_text || '(无可用纯文本内容)',
+            ].join('\n');
+            fs.writeFileSync(path.join(docDir, exportedFile), fallbackBody, 'utf8');
+          }
+        }
+        verCount++;
+
+        let pdfFileName: string | null = null;
+        let pdfMissing = false;
+        if (v.pdf_blob_hash) {
+          const pdfBuf = this.readBlob(v.pdf_blob_hash);
+          if (pdfBuf) {
+            pdfFileName = `${baseName}${ext.toLowerCase() === '.pdf' ? '_attached' : ''}.pdf`;
+            fs.writeFileSync(path.join(docDir, pdfFileName), pdfBuf);
+            pdfCount++;
+          } else {
+            pdfMissing = true;
+            missingItems.push({
+              kind: 'pdf',
+              title: detail.title,
+              detail: `${v.version_label} 附属 PDF 快照缺失`,
+            });
+          }
+        }
+
+        return {
           id: v.id,
           version_label: v.version_label,
           parent_version_id: v.parent_version_id,
@@ -1229,27 +1586,170 @@ export class WorkbenchDatabase {
           prompt: v.prompt,
           note: v.note,
           file_name: v.file_name,
+          exported_file: exportedFile,
+          ...(originalMissing ? { original_missing: true } : {}),
+          ...(pdfFileName ? { pdf_file: pdfFileName } : {}),
+          ...(pdfMissing ? { pdf_missing: true } : {}),
           created_at: v.created_at,
-        })),
+        };
+      });
+
+      const manifest = {
+        id: detail.id,
+        title: detail.title,
+        category: detail.category,
+        status: detail.status,
+        current_version_id: detail.current_version_id,
+        version_locked: detail.version_locked,
+        created_at: detail.created_at,
+        updated_at: detail.updated_at,
+        versions: manifestVersions,
       };
       fs.writeFileSync(path.join(docDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+      docCount++;
+    }
 
-      for (const v of detail.versions) {
-        const blob = this.readBlob(v.blob_hash);
-        const ext = v.file_ext || '.md';
-        const outFile = path.join(
-          docDir,
-          `${sanitizeFileName(v.version_label)}_${sanitizeFileName(v.ai_model)}${ext}`
+    // Export Projects & Collections structure when present
+    const library = this.getLibrary();
+    if (library.projects.length > 0 || library.collections.length > 0) {
+      const projDir = path.join(destDir, '_projects');
+      fs.mkdirSync(projDir, { recursive: true });
+      fs.writeFileSync(path.join(projDir, 'library.json'), JSON.stringify(library, null, 2), 'utf8');
+
+      const lines: string[] = ['# 项目空间与资料集目录', ''];
+      for (const proj of library.projects) {
+        lines.push(`## ${proj.name}`);
+        if (proj.description) lines.push('', proj.description);
+        const projCols = library.collections.filter((c) => c.project_id === proj.id);
+        const inCollection = new Set<string>();
+        for (const col of projCols) {
+          const colMembers = library.members.filter((m) => m.collection_id === col.id);
+          lines.push('', `### 资料集：${col.name}（${colMembers.length} 篇）`);
+          if (col.description) lines.push(col.description);
+          for (const m of colMembers) {
+            inCollection.add(m.document_id);
+            lines.push(`- ${m.title}（${m.ai_model}${m.fixed_label ? ` · 固定 ${m.fixed_label}` : ''}）`);
+          }
+        }
+        const directDocs = library.projectMembers.filter(
+          (pm) => pm.project_id === proj.id && !inCollection.has(pm.document_id)
         );
-        if (blob) {
-          fs.writeFileSync(outFile, blob);
-        } else {
-          fs.writeFileSync(outFile, v.content_text || '', 'utf8');
+        if (directDocs.length > 0) {
+          lines.push('', `### 未归类文档（${directDocs.length} 篇）`);
+          for (const m of directDocs) {
+            lines.push(`- ${m.title}（${m.ai_model}）`);
+          }
+        }
+        lines.push('');
+      }
+      const standalone = library.collections.filter((c) => !c.project_id);
+      if (standalone.length > 0) {
+        lines.push('## 独立资料集', '');
+        for (const col of standalone) {
+          const colMembers = library.members.filter((m) => m.collection_id === col.id);
+          lines.push(`### ${col.name}（${colMembers.length} 篇）`);
+          for (const m of colMembers) {
+            lines.push(`- ${m.title}（${m.ai_model}${m.fixed_label ? ` · 固定 ${m.fixed_label}` : ''}）`);
+          }
+          lines.push('');
         }
       }
-      count++;
+      fs.writeFileSync(path.join(projDir, 'README.md'), lines.join('\n'), 'utf8');
     }
-    return count;
+
+    // Export AI Workflow tasks, templates & original source attachments when present
+    const work = workIndex(this.db);
+    let sourceCount = 0;
+    if (work.tasks.length > 0 || work.templates.length > 0) {
+      const wfDir = path.join(destDir, '_workflows');
+      fs.mkdirSync(wfDir, { recursive: true });
+      if (work.templates.length > 0) {
+        fs.writeFileSync(
+          path.join(wfDir, 'templates.json'),
+          JSON.stringify(work.templates, null, 2),
+          'utf8'
+        );
+      }
+      for (const row of work.tasks) {
+        let task;
+        try {
+          task = workTask(this.db, row.id);
+        } catch {
+          continue;
+        }
+        const taskDir = path.join(wfDir, `${sanitizeFileName(task.title)}_${task.id.slice(-4)}`);
+        fs.mkdirSync(taskDir, { recursive: true });
+        fs.writeFileSync(path.join(taskDir, 'task.json'), JSON.stringify(task, null, 2), 'utf8');
+
+        const md: string[] = [
+          `# ${task.title}`,
+          '',
+          `- 模型：${task.model}`,
+          `- 阶段：${task.finished ? '已完成' : task.phase}`,
+          `- 更新时间：${task.updated}`,
+        ];
+        if (task.goal) md.push('', '## 原始需求', '', task.goal);
+        if (task.decisions) md.push('', '## 已确认方案', '', task.decisions);
+        if (task.next) md.push('', '## 下一步', '', task.next);
+        if (task.plan.length > 0) {
+          md.push('', '## 协作编排');
+          task.plan.forEach((group, gi) => {
+            md.push(
+              `- 第 ${gi + 1} 组：${group.map((s) => `${s.name}（${s.model} · ${s.format}）`).join(' / ')}`
+            );
+          });
+        }
+        if (task.history.length > 0) {
+          md.push('', '## 记录与接力历史');
+          for (const e of task.history) {
+            md.push('', `### [${e.kind}] ${e.model} · ${e.at}`, '', e.text);
+            if (e.next) md.push('', `> 下一步：${e.next}`);
+          }
+        }
+        fs.writeFileSync(path.join(taskDir, 'task.md'), md.join('\n'), 'utf8');
+
+        if (task.sources.length > 0) {
+          const srcDir = path.join(taskDir, 'sources');
+          fs.mkdirSync(srcDir, { recursive: true });
+          task.sources.forEach((s, idx) => {
+            try {
+              const bytes = sourceBytes(this, s.id);
+              fs.writeFileSync(path.join(srcDir, `${idx + 1}-${sanitizeFileName(s.name)}`), bytes);
+              sourceCount++;
+            } catch {
+              missingItems.push({
+                kind: 'source',
+                title: task.title,
+                detail: `原始资料「${s.name}」快照缺失`,
+              });
+            }
+          });
+        }
+      }
+    }
+
+    if (missingItems.length > 0) {
+      fs.writeFileSync(
+        path.join(destDir, '_export-warnings.json'),
+        JSON.stringify({ missingCount: missingItems.length, items: missingItems }, null, 2),
+        'utf8'
+      );
+    }
+
+    return {
+      documents: docCount,
+      versions: verCount,
+      pdfs: pdfCount,
+      projects: library.projects.length,
+      collections: library.collections.length,
+      tasks: work.tasks.length,
+      sources: sourceCount,
+      missingFiles: missingItems.length,
+    };
+  }
+
+  exportAllToFolder(destDir: string): number {
+    return this.exportAllToFolderDetailed(destDir).documents;
   }
 
   seedInitialSamplesIfNeeded(): void {
@@ -1421,7 +1921,7 @@ export class WorkbenchDatabase {
     this.createDocumentWithVersion({
       title: '技术文档排版与术语校对 Prompt 模板',
       category: '提示词库',
-      status: 'draft',
+      status: 'iterating',
       isSample: 1,
       aiModel: 'Claude',
       prompt: '写一段用于让 AI 校对中文专业报告排版与语言一致性的标准提示词。',
@@ -1474,16 +1974,20 @@ export class WorkbenchDatabase {
       if (!buf) continue;
       try {
         const parsed = await parseFn(buf, item.file_name || `document${item.file_ext}`);
-        updateStmt.run(parsed.contentText, parsed.renderedHtml, item.id);
+        this.withTransaction(() => {
+          updateStmt.run(parsed.contentText, parsed.renderedHtml, item.id);
+        });
         updated++;
       } catch (err) {
         console.warn('[ParserUpgrade] skipped version', item.id, err);
       }
     }
 
-    this.db
-      .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('parser_version', ?)")
-      .run(String(TARGET_PARSER_VERSION));
+    this.withTransaction(() => {
+      this.db
+        .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('parser_version', ?)")
+        .run(String(TARGET_PARSER_VERSION));
+    });
     return updated;
   }
 }

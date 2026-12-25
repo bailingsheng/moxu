@@ -8,6 +8,7 @@ import { normalizeFileNameForGrouping } from '../shared/grouping.js';
 
 export const INITIAL_SCAN_BATCH_LIMIT = 200;
 const MAX_WATCH_FILE_BYTES = 35 * 1024 * 1024;
+const MAX_WATCH_DEPTH = 5;
 
 interface WatcherRow {
   id: string;
@@ -28,14 +29,46 @@ interface LiveEditSession {
   fileName: string;
 }
 
+interface ActiveWatcherEntry {
+  watcher: FSWatcher;
+  token: number;
+  identity: string | null;
+  ready: boolean;
+  notifyRebound: boolean;
+}
+
+interface WatcherPendingSource {
+  watcherId: string;
+  watcherRow: WatcherRow;
+  token: number;
+  identity: string | null;
+}
+
+interface WatcherPendingJob {
+  key: string;
+  watcherId: string;
+  sources: Map<string, WatcherPendingSource>;
+}
+
+interface WatcherIngestGuard {
+  watcherId: string;
+  token: number;
+  identity: string | null;
+}
+
 export class FolderWatcherService {
   private readonly store: WorkbenchDatabase;
   private readonly broadcast: (evt: WorkbenchEvent) => void;
-  private readonly activeWatchers = new Map<string, FSWatcher>();
+  private readonly activeWatchers = new Map<string, ActiveWatcherEntry>();
   private readonly debounceTimers = new Map<string, NodeJS.Timeout>();
+  private readonly pendingWatcherJobs = new Map<string, WatcherPendingJob>();
+  private readonly needsSyncWatchers = new Set<string>();
   private readonly liveEdits = new Map<string, LiveEditSession>(); // documentId -> session
+  private nextWatcherToken = 1;
   private syncWatcher: FSWatcher | null = null;
   private inboxWatcher: FSWatcher | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private closed = false;
   public readonly inboxDir: string;
 
   constructor(store: WorkbenchDatabase, broadcast: (evt: WorkbenchEvent) => void = () => {}) {
@@ -64,11 +97,30 @@ export class FolderWatcherService {
     return !SUPPORTED_WATCH_EXTS.has(ext);
   }
 
+  private isWatcherTokenStillValid(guard?: WatcherIngestGuard): boolean {
+    if (!guard) return true;
+    if (this.closed) return false;
+    const current = this.activeWatchers.get(guard.watcherId);
+    if (!current || current.token !== guard.token) return false;
+    const row = this.store.db
+      .prepare('SELECT folder_path, enabled FROM watched_folders WHERE id = ?')
+      .get(guard.watcherId) as { folder_path: string; enabled: number } | undefined;
+    if (!row || !row.enabled) return false;
+    if (guard.identity !== null) {
+      const latest = this.getDirectoryIdentity(row.folder_path);
+      if (!latest.exists || (latest.identity !== null && latest.identity !== guard.identity)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private async ingestFilePath(
     filePath: string,
     watcherRow: WatcherRow,
     isInitialScan = false,
-    prefetchedStat?: fs.Stats
+    prefetchedStat?: fs.Stats,
+    guard?: WatcherIngestGuard
   ): Promise<
     | { action: 'document_created'; documentId: string; versionId: string }
     | { action: 'version_added'; documentId: string; versionId: string }
@@ -77,6 +129,7 @@ export class FolderWatcherService {
     | { action: 'failed'; error: string }
   > {
     try {
+      if (!this.isWatcherTokenStillValid(guard)) return { action: 'ignored' };
       if (this.isIgnoredFile(filePath)) return { action: 'ignored' };
       const normalizedPath = path.resolve(filePath);
       const stat = prefetchedStat || fs.statSync(normalizedPath);
@@ -99,9 +152,12 @@ export class FolderWatcherService {
         return { action: 'unchanged' };
       }
 
+      if (!this.isWatcherTokenStillValid(guard)) return { action: 'ignored' };
       const buffer = fs.readFileSync(normalizedPath);
       const fileName = path.basename(normalizedPath);
       const parsed = await parseFileBuffer(buffer, fileName);
+      // Re-verify watcher token & directory identity after async parsing and before writing to DB
+      if (!this.isWatcherTokenStillValid(guard)) return { action: 'ignored' };
       const now = new Date().toISOString();
 
       if (existingDoc) {
@@ -128,7 +184,9 @@ export class FolderWatcherService {
           sourceMtimeMs: mtimeMs,
           sourceSize: fileSize,
         });
-        this.store.db.prepare('UPDATE watched_folders SET last_event_at = ? WHERE id = ?').run(now, watcherRow.id);
+        this.store.withTransaction(() => {
+          this.store.db.prepare('UPDATE watched_folders SET last_event_at = ? WHERE id = ?').run(now, watcherRow.id);
+        });
         this.broadcast({
           type: 'version_created',
           documentId: existingDoc.id,
@@ -143,7 +201,7 @@ export class FolderWatcherService {
         const { docId, verId } = this.store.createDocumentWithVersion({
           title,
           category: watcherRow.category_default || '自动收录',
-          status: 'draft',
+          status: 'iterating',
           sourcePath: normalizedPath,
           sourceMtimeMs: mtimeMs,
           sourceSize: fileSize,
@@ -159,7 +217,9 @@ export class FolderWatcherService {
           fileBuffer: buffer,
           isBinary: parsed.isBinary,
         });
-        this.store.db.prepare('UPDATE watched_folders SET last_event_at = ? WHERE id = ?').run(now, watcherRow.id);
+        this.store.withTransaction(() => {
+          this.store.db.prepare('UPDATE watched_folders SET last_event_at = ? WHERE id = ?').run(now, watcherRow.id);
+        });
         this.broadcast({
           type: 'version_created',
           documentId: docId,
@@ -177,55 +237,248 @@ export class FolderWatcherService {
     }
   }
 
-  private scheduleIngest(filePath: string, watcherRow: WatcherRow) {
+  private scheduleIngest(filePath: string, watcherRow: WatcherRow, token: number, identity: string | null) {
     if (this.isIgnoredFile(filePath)) return;
     const key = path.resolve(filePath);
     const prev = this.debounceTimers.get(key);
     if (prev) clearTimeout(prev);
+
+    const existingJob = this.pendingWatcherJobs.get(key);
+    const sources = existingJob ? existingJob.sources : new Map<string, WatcherPendingSource>();
+    sources.set(watcherRow.id, { watcherId: watcherRow.id, watcherRow, token, identity });
+    this.pendingWatcherJobs.set(key, { key, watcherId: watcherRow.id, sources });
+
     const timer = setTimeout(() => {
       this.debounceTimers.delete(key);
-      this.ingestFilePath(key, watcherRow, false);
+      const job = this.pendingWatcherJobs.get(key);
+      this.pendingWatcherJobs.delete(key);
+      if (!job || job.sources.size === 0) return;
+
+      // Prefer the deepest (most specific) still-valid watcher among overlapping roots
+      const candidates = Array.from(job.sources.values()).sort(
+        (a, b) => b.watcherRow.folder_path.length - a.watcherRow.folder_path.length
+      );
+      const chosen = candidates.find((src) =>
+        this.isWatcherTokenStillValid({
+          watcherId: src.watcherId,
+          token: src.token,
+          identity: src.identity,
+        })
+      );
+      if (!chosen) return;
+
+      void this.ingestFilePath(key, chosen.watcherRow, false, undefined, {
+        watcherId: chosen.watcherId,
+        token: chosen.token,
+        identity: chosen.identity,
+      });
     }, 1100);
     this.debounceTimers.set(key, timer);
   }
 
-  private startWatcherForRow(row: WatcherRow) {
-    this.stopWatcherById(row.id);
-    if (!row.enabled || !fs.existsSync(row.folder_path)) return;
-
-    const watcher = chokidar.watch(row.folder_path, {
-      ignoreInitial: true,
-      persistent: true,
-      depth: 5,
-      awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 150 },
-      ignored: (p: string) => {
-        const base = path.basename(p);
-        return base === 'node_modules' || base === '.git' || base.startsWith('~$') || base.startsWith('.');
-      },
-    });
-
-    watcher.on('add', (p) => this.scheduleIngest(p, row));
-    watcher.on('change', (p) => this.scheduleIngest(p, row));
-    watcher.on('error', (err) => console.error('[Watcher] error:', err));
-
-    this.activeWatchers.set(row.id, watcher);
-  }
-
-  private stopWatcherById(id: string) {
-    const existing = this.activeWatchers.get(id);
-    if (existing) {
-      existing.close().catch(() => {});
-      this.activeWatchers.delete(id);
+  private cancelPendingJobsForWatcher(watcherId: string, expectedToken?: number): void {
+    for (const [key, job] of Array.from(this.pendingWatcherJobs.entries())) {
+      const src = job.sources.get(watcherId);
+      if (!src) continue;
+      if (expectedToken !== undefined && src.token !== expectedToken) continue;
+      job.sources.delete(watcherId);
+      if (job.sources.size === 0) {
+        const timer = this.debounceTimers.get(key);
+        if (timer) {
+          clearTimeout(timer);
+          this.debounceTimers.delete(key);
+        }
+        this.pendingWatcherJobs.delete(key);
+      } else {
+        const remaining = job.sources.values().next().value;
+        if (remaining) job.watcherId = remaining.watcherId;
+      }
     }
   }
 
+  private getDirectoryIdentity(folderPath: string): { exists: boolean; identity: string | null } {
+    try {
+      const stat = fs.statSync(folderPath, { bigint: true });
+      if (!stat.isDirectory()) return { exists: false, identity: null };
+      const identity = stat.ino !== 0n ? `${stat.dev}:${stat.ino}` : `${stat.dev}:b${stat.birthtimeNs}`;
+      return { exists: true, identity };
+    } catch {
+      return { exists: false, identity: null };
+    }
+  }
+
+  private startWatcherForRow(
+    row: WatcherRow,
+    options?: { prefetchedIdentity?: string | null; notifyRebound?: boolean }
+  ) {
+    this.stopWatcherById(row.id);
+    if (!row.enabled) return;
+    const dirInfo =
+      options?.prefetchedIdentity !== undefined
+        ? { exists: true, identity: options.prefetchedIdentity }
+        : this.getDirectoryIdentity(row.folder_path);
+    if (!dirInfo.exists) return;
+
+    const token = this.nextWatcherToken++;
+    const normalizedRoot = path.resolve(row.folder_path).toLowerCase();
+    const notifyRebound = Boolean(options?.notifyRebound);
+
+    try {
+      const watcher = chokidar.watch(row.folder_path, {
+        ignoreInitial: true,
+        persistent: true,
+        depth: MAX_WATCH_DEPTH,
+        awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 150 },
+        ignored: (p: string) => {
+          const base = path.basename(p);
+          return base === 'node_modules' || base === '.git' || base.startsWith('~$') || base.startsWith('.');
+        },
+      });
+
+      const entry: ActiveWatcherEntry = {
+        watcher,
+        token,
+        identity: dirInfo.identity,
+        ready: false,
+        notifyRebound,
+      };
+      this.activeWatchers.set(row.id, entry);
+
+      const isCurrent = () => this.activeWatchers.get(row.id)?.token === token;
+
+      watcher.on('ready', () => {
+        if (!isCurrent()) return;
+        // Guard against a directory swap or removal that occurred while chokidar was still initializing
+        const latest = this.getDirectoryIdentity(row.folder_path);
+        if (!latest.exists) {
+          this.stopWatcherById(row.id, token);
+          this.broadcast({ type: 'watcher_updated' });
+          return;
+        }
+        if (latest.identity !== null && entry.identity !== null && latest.identity !== entry.identity) {
+          this.needsSyncWatchers.add(row.id);
+          this.reconcileWatchers(true);
+          return;
+        }
+        entry.ready = true;
+        if (entry.notifyRebound) {
+          entry.notifyRebound = false;
+          this.broadcast({
+            type: 'watcher_updated',
+            source: 'watcher-rebound',
+            title: path.basename(row.folder_path),
+          });
+        } else {
+          this.broadcast({ type: 'watcher_updated' });
+        }
+      });
+
+      watcher.on('add', (p) => {
+        if (!isCurrent()) return;
+        this.scheduleIngest(p, row, token, entry.identity);
+      });
+      watcher.on('change', (p) => {
+        if (!isCurrent()) return;
+        this.scheduleIngest(p, row, token, entry.identity);
+      });
+      watcher.on('unlinkDir', (p) => {
+        if (!isCurrent()) return;
+        if (path.resolve(p).toLowerCase() === normalizedRoot) {
+          this.stopWatcherById(row.id, token);
+          this.broadcast({ type: 'watcher_updated' });
+        }
+      });
+      watcher.on('error', (err) => {
+        console.error('[Watcher] error:', row.folder_path, err);
+        if (!isCurrent()) return;
+        const code = (err as NodeJS.ErrnoException)?.code;
+        const latest = this.getDirectoryIdentity(row.folder_path);
+        if (
+          !latest.exists ||
+          (latest.identity !== null && entry.identity !== null && latest.identity !== entry.identity) ||
+          code === 'ENOENT' ||
+          code === 'EACCES' ||
+          code === 'EPERM' ||
+          code === 'EBADF' ||
+          code === 'ENOTDIR'
+        ) {
+          this.stopWatcherById(row.id, token);
+          this.broadcast({ type: 'watcher_updated' });
+        }
+      });
+    } catch (err) {
+      console.error('[Watcher] start error:', row.folder_path, err);
+    }
+  }
+
+  private stopWatcherById(id: string, expectedToken?: number) {
+    const existing = this.activeWatchers.get(id);
+    if (!existing) {
+      if (expectedToken === undefined) {
+        this.cancelPendingJobsForWatcher(id);
+      }
+      return;
+    }
+    if (expectedToken !== undefined && existing.token !== expectedToken) return;
+    this.activeWatchers.delete(id);
+    this.cancelPendingJobsForWatcher(id, existing.token);
+    existing.watcher.close().catch(() => {});
+  }
+
+  reconcileWatchers(broadcastOnChange = false): boolean {
+    if (this.closed) return false;
+    const rows = this.store.db
+      .prepare('SELECT * FROM watched_folders')
+      .all() as unknown as WatcherRow[];
+    let changed = false;
+    for (const row of rows) {
+      const { exists, identity } = this.getDirectoryIdentity(row.folder_path);
+      const current = this.activeWatchers.get(row.id);
+      if (row.enabled && exists) {
+        const identityChanged =
+          Boolean(current) &&
+          identity !== null &&
+          current!.identity !== null &&
+          current!.identity !== identity;
+        if (!current || identityChanged) {
+          this.needsSyncWatchers.add(row.id);
+          this.startWatcherForRow(row, {
+            prefetchedIdentity: identity,
+            notifyRebound: true,
+          });
+          if (this.activeWatchers.has(row.id) || current) {
+            changed = true;
+          }
+        }
+      } else if ((!row.enabled || !exists) && current) {
+        this.stopWatcherById(row.id);
+        changed = true;
+      }
+    }
+    if (changed && broadcastOnChange) {
+      this.broadcast({ type: 'watcher_updated' });
+    }
+    return changed;
+  }
+
   initAll(): void {
+    this.closed = false;
     const rows = this.store.db.prepare('SELECT * FROM watched_folders WHERE enabled = 1').all() as unknown as WatcherRow[];
     for (const row of rows) {
       this.startWatcherForRow(row);
     }
     this.initSyncSignalWatcher();
     this.initDefaultOutputInbox();
+    if (!this.reconnectTimer) {
+      this.reconnectTimer = setInterval(() => {
+        try {
+          this.reconcileWatchers(true);
+        } catch {
+          // ignore transient filesystem errors
+        }
+      }, 5000);
+      this.reconnectTimer.unref();
+    }
   }
 
   private initSyncSignalWatcher(): void {
@@ -298,7 +551,7 @@ export class FolderWatcherService {
           const { docId, verId } = this.store.createDocumentWithVersion({
             title,
             category: 'AI直出',
-            status: 'draft',
+            status: 'iterating',
             sourcePath: normalizedPath,
             aiModel: 'AI直出',
             note: norm.noteHint ? `直出目录收录 · ${norm.noteHint}` : `直出目录收录 · ${fileName}`,
@@ -350,18 +603,28 @@ export class FolderWatcherService {
     this.inboxWatcher.on('change', scheduleInbox);
   }
 
+  private toWatcherFolder(row: WatcherRow, existsOverride?: boolean): WatcherFolder {
+    const exists = existsOverride ?? this.getDirectoryIdentity(row.folder_path).exists;
+    const entry = this.activeWatchers.get(row.id);
+    return {
+      ...row,
+      exists,
+      active: Boolean(entry?.ready),
+      starting: Boolean(entry && !entry.ready),
+      needs_sync: this.needsSyncWatchers.has(row.id),
+    };
+  }
+
   listWatchers(): WatcherFolder[] {
+    this.reconcileWatchers(false);
     const rows = this.store.db
       .prepare('SELECT * FROM watched_folders ORDER BY created_at DESC')
       .all() as unknown as WatcherRow[];
-    return rows.map((r) => ({
-      ...r,
-      exists: fs.existsSync(r.folder_path),
-      active: this.activeWatchers.has(r.id),
-    }));
+    return rows.map((r) => this.toWatcherFolder(r));
   }
 
   addWatcher(input: { folderPath: string; aiModelDefault?: string; categoryDefault?: string }): WatcherFolder {
+    this.closed = false;
     const resolved = path.resolve(String(input.folderPath || '').trim());
     if (!resolved || !fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
       throw new Error('请输入有效的本地文件夹路径');
@@ -373,29 +636,34 @@ export class FolderWatcherService {
 
     const id = newId('watch_');
     const now = new Date().toISOString();
-    this.store.db
-      .prepare(
-        `INSERT INTO watched_folders (id, folder_path, ai_model_default, category_default, enabled, created_at)
-         VALUES (?, ?, ?, ?, 1, ?)`
-      )
-      .run(
-        id,
-        resolved,
-        (input.aiModelDefault || '本地自动捕获').trim() || '本地自动捕获',
-        (input.categoryDefault || '自动收录').trim() || '自动收录',
-        now
-      );
+    this.store.withTransaction(() => {
+      this.store.db
+        .prepare(
+          `INSERT INTO watched_folders (id, folder_path, ai_model_default, category_default, enabled, created_at)
+           VALUES (?, ?, ?, ?, 1, ?)`
+        )
+        .run(
+          id,
+          resolved,
+          (input.aiModelDefault || '本地自动捕获').trim() || '本地自动捕获',
+          (input.categoryDefault || '自动收录').trim() || '自动收录',
+          now
+        );
+    });
 
     const row = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow;
     this.startWatcherForRow(row);
     this.broadcast({ type: 'watcher_updated' });
-    return { ...row, exists: true, active: this.activeWatchers.has(id) };
+    return this.toWatcherFolder(row, true);
   }
 
   toggleWatcher(id: string, enabled: boolean): WatcherFolder | null {
+    this.closed = false;
     const row = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow | undefined;
     if (!row) return null;
-    this.store.db.prepare('UPDATE watched_folders SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, id);
+    this.store.withTransaction(() => {
+      this.store.db.prepare('UPDATE watched_folders SET enabled = ? WHERE id = ?').run(enabled ? 1 : 0, id);
+    });
     const updated = this.store.db.prepare('SELECT * FROM watched_folders WHERE id = ?').get(id) as unknown as WatcherRow;
     if (updated.enabled) {
       this.startWatcherForRow(updated);
@@ -403,14 +671,18 @@ export class FolderWatcherService {
       this.stopWatcherById(id);
     }
     this.broadcast({ type: 'watcher_updated' });
-    return { ...updated, exists: fs.existsSync(updated.folder_path), active: this.activeWatchers.has(id) };
+    return this.toWatcherFolder(updated);
   }
 
   removeWatcher(id: string): boolean {
     this.stopWatcherById(id);
-    const info = this.store.db.prepare('DELETE FROM watched_folders WHERE id = ?').run(id);
+    this.needsSyncWatchers.delete(id);
+    const removed = this.store.withTransaction(() => {
+      const info = this.store.db.prepare('DELETE FROM watched_folders WHERE id = ?').run(id);
+      return Number(info.changes) > 0;
+    });
     this.broadcast({ type: 'watcher_updated' });
-    return Number(info.changes) > 0;
+    return removed;
   }
 
   async scanWatcherFolder(
@@ -426,11 +698,12 @@ export class FolderWatcherService {
     let walkFailed = 0;
 
     const walk = (dir: string, depth: number) => {
-      if (depth > 4) return;
+      if (depth > MAX_WATCH_DEPTH) return;
       let entries: fs.Dirent[] = [];
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
       } catch {
+        walkFailed++;
         return;
       }
       for (const entry of entries) {
@@ -496,6 +769,11 @@ export class FolderWatcherService {
       else if (res.action === 'failed') ingestFailed++;
     }
 
+    const totalFailed = walkFailed + ingestFailed;
+    if (skipped === 0 && totalFailed === 0) {
+      this.needsSyncWatchers.delete(id);
+    }
+
     return {
       scanned: candidates.length + walkFailed,
       processed,
@@ -503,7 +781,7 @@ export class FolderWatcherService {
       updated,
       unchanged,
       skipped,
-      failed: walkFailed + ingestFailed,
+      failed: totalFailed,
     };
   }
 
@@ -610,8 +888,14 @@ export class FolderWatcherService {
   }
 
   closeAll(): void {
+    this.closed = true;
+    if (this.reconnectTimer) {
+      clearInterval(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     for (const timer of this.debounceTimers.values()) clearTimeout(timer);
     this.debounceTimers.clear();
+    this.pendingWatcherJobs.clear();
     for (const id of Array.from(this.activeWatchers.keys())) {
       this.stopWatcherById(id);
     }

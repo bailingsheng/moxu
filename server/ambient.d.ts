@@ -6,10 +6,12 @@ declare module 'express' {
     query: Record<string, string | string[] | undefined>;
     body: Record<string, unknown>;
     path: string;
+    files?: NonNullable<Request['file']>[];
     file?: {
       originalname: string;
       mimetype: string;
-      buffer: Buffer;
+      buffer?: Buffer;
+      path?: string;
       size: number;
     };
   }
@@ -50,12 +52,17 @@ declare module 'multer' {
   import type { RequestHandler } from 'express';
 
   interface MulterInstance {
+    array(fieldName: string, count: number): RequestHandler;
     single(fieldName: string): RequestHandler;
   }
 
   interface MulterFactory {
-    (options?: { storage?: unknown; limits?: { fileSize?: number } }): MulterInstance;
+    (options?: { storage?: unknown; limits?: { fileSize?: number; files?: number } }): MulterInstance;
     memoryStorage(): unknown;
+    diskStorage(options: {
+      destination: (req: unknown, file: unknown, cb: (error: Error | null, destination: string) => void) => void;
+      filename: (req: unknown, file: unknown, cb: (error: Error | null, filename: string) => void) => void;
+    }): unknown;
   }
 
   const multer: MulterFactory;
