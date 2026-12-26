@@ -12,6 +12,7 @@ import type { SettingsTipKey } from './settingsTips';
 
 interface HelpPanelProps {
   locale: AppLocale;
+  peerName?: string | null;
   highlightedTopic?: SettingsTipKey | null;
   onResetFirstTimeTips: () => void;
 }
@@ -25,6 +26,7 @@ interface HelpSection {
 
 export const HelpPanel: React.FC<HelpPanelProps> = ({
   locale,
+  peerName = null,
   highlightedTopic = null,
   onResetFirstTimeTips,
 }) => {
@@ -50,7 +52,9 @@ export const HelpPanel: React.FC<HelpPanelProps> = ({
             'Hiding "Project Space" or "AI Collaboration" only simplifies the sidebar — all projects, collections, drafts, and tasks stay safely stored.',
             'Project Space lets one document belong to multiple collections while pinning an independent version for each collection.',
             'Desktop options: minimizing to tray keeps watchers and global shortcuts alive in the background; launch at startup applies to the installed desktop app.',
-            'Common shortcuts: Ctrl + K for full-text history search; Ctrl + Alt + G to summon/hide Moxu; Ctrl + Alt + S to capture clipboard text.',
+            peerName
+              ? `Common shortcuts: Ctrl + \` (or click the top-left brand seal) flips to ${peerName}; Ctrl + K for full-text history search; Ctrl + Alt + G to summon/hide Moxu; Ctrl + Alt + S to capture clipboard text.`
+              : 'Common shortcuts: Ctrl + K for full-text history search; Ctrl + Alt + G to summon/hide Moxu; Ctrl + Alt + S to capture clipboard text.',
           ],
         },
         {
@@ -103,7 +107,9 @@ export const HelpPanel: React.FC<HelpPanelProps> = ({
             '关闭「项目空间」或「AI 协作」仅隐藏侧栏入口，所有项目、资料集、草稿与任务数据都会完整保留。',
             '项目空间支持将同一篇文档归入多个资料集，并为不同资料集单独固定指定版本。',
             '桌面端关闭窗口最小化到托盘后，后台目录监听与全局快捷键仍持续生效；开机自动启动适用于打包安装的正式桌面版。',
-            '常用快捷键：Ctrl + K 全局历史检索；Ctrl + Alt + G 呼出或隐藏墨序；Ctrl + Alt + S 剪贴板一键收录。',
+            peerName
+              ? `常用快捷键：Ctrl + \`（或点击左上角品牌印章）翻面切换至${peerName}；Ctrl + K 全局历史检索；Ctrl + Alt + G 呼出或隐藏墨序；Ctrl + Alt + S 剪贴板一键收录。`
+              : '常用快捷键：Ctrl + K 全局历史检索；Ctrl + Alt + G 呼出或隐藏墨序；Ctrl + Alt + S 剪贴板一键收录。',
           ],
         },
         {

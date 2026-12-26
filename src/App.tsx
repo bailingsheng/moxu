@@ -13,6 +13,7 @@ import type {
   DocumentDetail,
   DocumentSummary,
   Facets,
+  InkSuitePeerInfo,
   SendNameTemplate,
   VersionItem,
   WatcherFolder,
@@ -37,6 +38,7 @@ import { BatchImportModal } from './components/BatchImportModal';
 import { SearchModal } from './components/SearchModal';
 import { SettingsModal, type SettingsCategory } from './components/SettingsModal';
 import { LoginScreen } from './components/LoginScreen';
+import type { FlipAnimPhase } from './components/BrandFlipSeal';
 
 export function App() {
   const [themePreference, setThemePreference] = useState<AppThemePreference>(() => {
@@ -106,11 +108,22 @@ export function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsCategory>('watch');
   const [searchOpen, setSearchOpen] = useState(false);
   const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
+  const [suitePeer, setSuitePeer] = useState<InkSuitePeerInfo | null>(null);
+  const [suitePeerBusy, setSuitePeerBusy] = useState(false);
+  const [suitePeerUnread, setSuitePeerUnread] = useState(false);
+  const [suitePulseKey, setSuitePulseKey] = useState(0);
+  const [suiteFlipAnim, setSuiteFlipAnim] = useState<FlipAnimPhase>('idle');
   const [toastState, setToastState] = useState<{
     id: number;
     msg: string;
     action?: { label: string; onClick: () => void };
   } | null>(null);
+
+  const suitePeerRef = useRef<InkSuitePeerInfo | null>(null);
+  suitePeerRef.current = suitePeer;
+  const modalBlockingRef = useRef(false);
+  modalBlockingRef.current = settingsOpen || captureOpen || batchOpen || searchOpen;
+  const dismissLibraryMenuRef = useRef<() => void>(() => {});
 
   const dragCounterRef = useRef(0);
   const dragOutGuardUntilRef = useRef(0);
@@ -243,12 +256,89 @@ export function App() {
     });
   }, [isElectron]);
 
-  // Global keyboard shortcuts (Ctrl+K)
+  const flipToSuitePeer = useCallback(() => {
+    if (!window.inkSuite || !suitePeerRef.current) return;
+    dismissLibraryMenuRef.current();
+    setSuitePeerUnread(false);
+    void window.inkSuite
+      .flipToPeer({ theme: resolvedTheme, stylePreset })
+      .catch((err: unknown) => {
+        showToast(err instanceof Error ? err.message : '切换应用失败');
+      });
+  }, [resolvedTheme, stylePreset, showToast]);
+
+  const discussVersionInPeer = useCallback(
+    (versionId: string) => {
+      if (!window.inkSuite || !suitePeerRef.current) return;
+      dismissLibraryMenuRef.current();
+      setSuitePeerUnread(false);
+      void window.inkSuite
+        .discussVersion({ versionId, theme: resolvedTheme, stylePreset })
+        .catch((err: unknown) => {
+          showToast(err instanceof Error ? err.message : '发送到配套应用失败');
+        });
+    },
+    [resolvedTheme, stylePreset, showToast]
+  );
+
+  const flipToSuitePeerRef = useRef(flipToSuitePeer);
+  flipToSuitePeerRef.current = flipToSuitePeer;
+
+  useEffect(() => {
+    const suite = window.inkSuite;
+    if (!suite) return;
+    suite.getPeer().then((p) => setSuitePeer(p || null)).catch(() => setSuitePeer(null));
+    const unsubPeer = suite.onPeerChanged((p) => setSuitePeer(p || null));
+    const unsubStatus = suite.onPeerStatus((st) => {
+      setSuitePeerBusy(Boolean(st?.busy));
+      if (st?.completedWhileHidden) {
+        setSuitePeerUnread(true);
+        setSuitePulseKey((k) => k + 1);
+      }
+    });
+    const unsubFlip = suite.onFlipAnim((dir) => {
+      if (dir === 'to-peer') setSuiteFlipAnim('to-peer');
+      else if (dir === 'arrive') {
+        setSuiteFlipAnim('arrive');
+        window.setTimeout(() => setSuiteFlipAnim('idle'), 340);
+      } else {
+        setSuiteFlipAnim('idle');
+      }
+    });
+    const unsubTheme = suite.onThemeSync((sync) => {
+      if (sync.theme === 'light' || sync.theme === 'dark') {
+        setThemePreference(sync.theme);
+        if (isElectron) void api.updateSettings({ themePreference: sync.theme });
+      }
+      if (sync.stylePreset === 'swiss' || sync.stylePreset === 'craft') {
+        setStylePreset(sync.stylePreset);
+        if (isElectron) void api.updateSettings({ stylePreset: sync.stylePreset });
+      }
+    });
+    return () => {
+      unsubPeer();
+      unsubStatus();
+      unsubFlip();
+      unsubTheme();
+    };
+  }, [isElectron]);
+
+  // Global keyboard shortcuts (Ctrl+K search, Ctrl+` / Ctrl+Shift+M mutual companion flip)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.altKey) return;
+      if (!e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((v) => !v);
+        return;
+      }
+      const isFlipBacktick = !e.shiftKey && (e.code === 'Backquote' || e.key === '`');
+      const isFlipShiftM = e.shiftKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm');
+      if (suitePeerRef.current && (isFlipBacktick || isFlipShiftM)) {
+        if (modalBlockingRef.current) return;
+        e.preventDefault();
+        flipToSuitePeerRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -484,9 +574,50 @@ export function App() {
     setCaptureContext({});
     setCaptureOpen(true);
   };
+  const discussDocInPeerRef = useRef<(docId: string) => void>(() => {});
+  const peerDisplayName = suitePeer ? (locale === 'en' ? suitePeer.nameEn : suitePeer.name) : null;
   const spaces = useLibraryController({
-    data: library, collection, project, go: navigate, refresh: refreshLibrary, toast: showToast, capture: openCapture,
+    data: library,
+    collection,
+    project,
+    showProjects,
+    peerDiscussLabel: peerDisplayName
+      ? locale === 'en'
+        ? `Discuss in ${peerDisplayName}`
+        : `在${peerDisplayName}中讨论`
+      : undefined,
+    onDiscussInPeer: suitePeer ? (docId) => discussDocInPeerRef.current(docId) : undefined,
+    go: navigate,
+    refresh: refreshLibrary,
+    toast: showToast,
+    capture: openCapture,
   });
+  dismissLibraryMenuRef.current = () => spaces.setMenu(null);
+  discussDocInPeerRef.current = (docId: string) => {
+    const fixedVerId = collection ? spaces.members.get(docId)?.fixed_version_id : null;
+    if (fixedVerId) {
+      discussVersionInPeer(fixedVerId);
+      return;
+    }
+    if (activeDoc?.id === docId && selectedVersionId) {
+      discussVersionInPeer(selectedVersionId);
+      return;
+    }
+    void api
+      .getDocument(docId)
+      .then((detail) => {
+        const verId =
+          detail.current_version_id || detail.versions[detail.versions.length - 1]?.id;
+        if (!verId) {
+          showToast('该文档暂无可讨论的版本');
+          return;
+        }
+        discussVersionInPeer(verId);
+      })
+      .catch((err: unknown) => {
+        showToast(err instanceof Error ? err.message : '读取文档版本失败');
+      });
+  };
   const visibleDocs = useMemo(() => {
     if (collection) return collectionList(documents,collection,spaces.members);
     if (view !== 'recent') return documents;
@@ -1001,6 +1132,12 @@ export function App() {
         filterCategory={filterCategory}
         onFilterCategory={value => { if (project || working) navigate('all'); setFilterCategory(value); }}
         activeWatchersCount={activeWatchersCount}
+        suitePeer={suitePeer}
+        suitePeerBusy={suitePeerBusy}
+        suitePeerUnread={suitePeerUnread}
+        suitePulseKey={suitePulseKey}
+        suiteFlipAnim={suiteFlipAnim}
+        onFlipToPeer={suitePeer ? flipToSuitePeer : undefined}
         theme={resolvedTheme}
         onToggleTheme={() => {
           const next: AppThemePreference = resolvedTheme === 'light' ? 'dark' : 'light';
@@ -1043,6 +1180,7 @@ export function App() {
         key={view + spaceId}
         locale={locale}
         showProjects={showProjects}
+        hasSuitePeer={Boolean(suitePeer)}
         showStatusFilter={view === 'all'}
         hideFinalBadge={view === 'final'}
         iteratingCount={facets ? Math.max(0, facets.stats.total_documents - facets.stats.final_documents) : 0}
@@ -1290,6 +1428,12 @@ export function App() {
                             setGraphMode((v) => !v);
                           },
                           onToggleVersionLock: () => void toggleVersionLock(activeVersion.id),
+                          peerDiscussLabel: peerDisplayName
+                            ? locale === 'en'
+                              ? `Discuss This Version in ${peerDisplayName}`
+                              : `在${peerDisplayName}中讨论此版本`
+                            : undefined,
+                          onDiscussInPeer: suitePeer ? () => discussVersionInPeer(activeVersion.id) : undefined,
                           onDeleteDoc: handleDeleteCurrentDocument,
                         }}
                         sendTemplates={sendTemplates}
@@ -1582,6 +1726,7 @@ export function App() {
         onStylePresetChange={setStylePreset}
         showProjects={showProjects}
         showWorkflow={showWorkflow}
+        suitePeerName={peerDisplayName}
         onToggleShowProjects={(enabled) => {
           if (!enabled && (view === 'project' || view === 'collection') && !confirmLeaveUnsaved()) {
             return false;

@@ -17,11 +17,12 @@ import {
   CircleDot,
   LayoutTemplate,
 } from 'lucide-react';
-import type { AppLocale, Facets } from '../types';
+import type { AppLocale, Facets, InkSuitePeerInfo } from '../types';
 import type { WorkIndex } from '../../shared/workflow';
 import { getModelColor } from '../utils';
 import { t } from '../i18n';
 import { ProjectTree } from './ProjectTree';
+import { BrandFlipSeal, type FlipAnimPhase } from './BrandFlipSeal';
 import moxuIcon from '../assets/moxu-icon.png';
 
 export type WorkspaceMode = 'docs' | 'collab';
@@ -59,6 +60,12 @@ interface SidebarProps {
   filterCategory: string;
   onFilterCategory: (c: string) => void;
   activeWatchersCount: number;
+  suitePeer?: InkSuitePeerInfo | null;
+  suitePeerBusy?: boolean;
+  suitePeerUnread?: boolean;
+  suitePulseKey?: number;
+  suiteFlipAnim?: FlipAnimPhase;
+  onFlipToPeer?: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onOpenCapture: () => void;
@@ -82,6 +89,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   filterCategory,
   onFilterCategory,
   activeWatchersCount,
+  suitePeer = null,
+  suitePeerBusy = false,
+  suitePeerUnread = false,
+  suitePulseKey = 0,
+  suiteFlipAnim = 'idle',
+  onFlipToPeer,
   theme,
   onToggleTheme,
   onOpenCapture,
@@ -149,10 +162,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside className="sidebar">
       <div className="sidebar-header app-drag">
-        <div className="brand" title="墨序 · Moxu">
-          <img src={moxuIcon} alt="墨序" className="brand-icon-img" />
-          <span>{t(locale, 'brand')}</span>
-        </div>
+        {suitePeer && onFlipToPeer ? (
+          <BrandFlipSeal
+            peer={suitePeer}
+            locale={locale}
+            animPhase={suiteFlipAnim}
+            peerBusy={suitePeerBusy}
+            peerUnread={suitePeerUnread}
+            pulseKey={suitePulseKey}
+            onFlip={onFlipToPeer}
+          />
+        ) : (
+          <div className="brand" title="墨序 · Moxu">
+            <img src={moxuIcon} alt="墨序" className="brand-icon-img" />
+            <span>{t(locale, 'brand')}</span>
+          </div>
+        )}
         <button className="btn-icon app-no-drag" onClick={onCollapse} title={isEn ? 'Collapse sidebar' : '收起导航栏'}>
           <ChevronsLeft size={16} />
         </button>

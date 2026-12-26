@@ -14,6 +14,7 @@ import {
   nativeImage,
   nativeTheme,
   protocol,
+  screen,
   shell,
   Tray,
 } from 'electron';
@@ -33,6 +34,18 @@ import { copyFileToSystemClipboard, exportDocumentToPdf } from './pdfExport.js';
 import { SettingsStore } from './settings.js';
 import { registerAllShortcuts } from './shortcuts.js';
 import { FolderWatcherService } from '../core/watcher.js';
+import {
+  activatePeer,
+  discoverPeer,
+  notifyPeerIfRunning,
+  resolveRegistryDir,
+  startSuiteBridgeServer,
+  watchPeerInstall,
+  writeInstallRecord,
+  type SuiteBridgeHandle,
+  type SuitePeerInfo,
+  type SuiteWindowBounds,
+} from './inkSuite.js';
 
 // Register custom local protocol before app is ready (zero HTTP port needed!)
 protocol.registerSchemesAsPrivileged([
@@ -54,6 +67,16 @@ let isQuitting = false;
 let dbStore: WorkbenchDatabase;
 let settingsStore: SettingsStore;
 let watcherService: FolderWatcherService;
+let suiteRegistryDir = '';
+let suiteBridge: SuiteBridgeHandle | null = null;
+let unwatchSuitePeer: (() => void) | null = null;
+let currentPeerInfo: SuitePeerInfo | null = null;
+let currentThemeMode: 'light' | 'dark' = 'light';
+let currentStylePreset: 'swiss' | 'craft' = 'swiss';
+let suiteFlipping = false;
+let activatedBySuiteHandoff = false;
+const isSuiteHandoffLaunch = process.argv.includes('--inksuite-handoff');
+const PEER_APP_ID = 'moyi';
 
 function getAppRoot(): string {
   return app.isPackaged ? app.getAppPath() : path.resolve(__dirname, '..');
@@ -65,6 +88,14 @@ function getIconPath(): string {
     path.join(process.resourcesPath || '', 'assets', 'moxu.ico'),
     path.join(getAppRoot(), 'assets', 'folio.ico'),
     path.join(process.resourcesPath || '', 'assets', 'folio.ico'),
+  ];
+  return candidates.find((p) => p && fs.existsSync(p)) || candidates[0];
+}
+
+function getPngIconPath(): string {
+  const candidates = [
+    path.join(getAppRoot(), 'assets', 'moxu-icon.png'),
+    path.join(process.resourcesPath || '', 'assets', 'moxu-icon.png'),
   ];
   return candidates.find((p) => p && fs.existsSync(p)) || candidates[0];
 }
@@ -199,6 +230,8 @@ function createWindow(): void {
       : initialCfg.themePreference === 'system' && nativeTheme.shouldUseDarkColors
         ? 'dark'
         : 'light';
+  currentThemeMode = initialTheme;
+  currentStylePreset = initialStyle;
   const initialColors = getTitleBarColors(initialTheme, initialStyle);
 
   mainWindow = new BrowserWindow({
@@ -229,7 +262,20 @@ function createWindow(): void {
   });
 
   mainWindow.once('ready-to-show', () => {
-    showAndFocusWindow();
+    if (!isSuiteHandoffLaunch) {
+      showAndFocusWindow();
+    }
+  });
+
+  mainWindow.on('focus', () => {
+    if (!suiteRegistryDir) return;
+    const next = discoverPeer(suiteRegistryDir, PEER_APP_ID);
+    const prevKey = currentPeerInfo ? `${currentPeerInfo.id}:${currentPeerInfo.version}:${currentPeerInfo.running}` : 'null';
+    const nextKey = next ? `${next.id}:${next.version}:${next.running}` : 'null';
+    currentPeerInfo = next;
+    if (prevKey !== nextKey && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('suite:peer-changed', currentPeerInfo);
+    }
   });
 
   mainWindow.on('close', (e) => {
@@ -892,16 +938,126 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('desktop:readClipboardText', () => clipboard.readText() || '');
 
+  ipcMain.handle('suite:get-peer', () => {
+    if (!suiteRegistryDir) return null;
+    currentPeerInfo = discoverPeer(suiteRegistryDir, PEER_APP_ID);
+    return currentPeerInfo;
+  });
+
+  const getMainBounds = (): SuiteWindowBounds | undefined => {
+    if (!mainWindow || mainWindow.isDestroyed()) return undefined;
+    const maximized = mainWindow.isMaximized();
+    const rect = maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, maximized };
+  };
+
+  const handoffToPeer = async (
+    action: 'flip' | 'discuss-version',
+    opts?: { versionId?: string; theme?: 'light' | 'dark'; stylePreset?: 'swiss' | 'craft' }
+  ) => {
+    if (suiteFlipping) return { ok: false };
+    if (!suiteRegistryDir) throw new Error('协同服务尚未就绪');
+    currentPeerInfo = discoverPeer(suiteRegistryDir, PEER_APP_ID);
+    if (!currentPeerInfo) {
+      throw new Error('未检测到已安装的墨议');
+    }
+
+    let payload:
+      | {
+          docId: string;
+          versionId: string;
+          docTitle: string;
+          versionLabel: string;
+          blobHash: string;
+          contentText: string;
+        }
+      | undefined;
+
+    if (action === 'discuss-version') {
+      const verId = typeof opts?.versionId === 'string' ? opts.versionId : '';
+      const ver = verId ? dbStore.getVersionById(verId) : null;
+      const doc = ver ? dbStore.getDocumentWithVersions(ver.document_id) : null;
+      if (!ver || !doc || !doc.versions.some((x) => x.id === ver.id)) {
+        throw new Error('原文档或版本已移入回收站');
+      }
+      payload = {
+        docId: doc.id,
+        versionId: ver.id,
+        docTitle: doc.title,
+        versionLabel: ver.version_label,
+        blobHash: ver.blob_hash,
+        contentText: ver.content_text || '',
+      };
+    }
+
+    suiteFlipping = true;
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('suite:flip-anim', 'to-peer');
+      }
+      const theme = opts?.theme || currentThemeMode;
+      const stylePreset = opts?.stylePreset || currentStylePreset;
+      await activatePeer(suiteRegistryDir, PEER_APP_ID, {
+        from: 'moxu',
+        bounds: getMainBounds(),
+        theme,
+        stylePreset,
+        action,
+        payload,
+      });
+      await new Promise((r) => setTimeout(r, 90));
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.hide();
+        mainWindow.webContents.send('suite:flip-anim', 'reset');
+      }
+      return { ok: true };
+    } catch (err) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('suite:flip-anim', 'reset');
+      }
+      throw err;
+    } finally {
+      suiteFlipping = false;
+    }
+  };
+
+  ipcMain.handle(
+    'suite:flip-to-peer',
+    async (event, opts?: { theme?: 'light' | 'dark'; stylePreset?: 'swiss' | 'craft' }) => {
+      if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('无效请求');
+      return handoffToPeer('flip', opts);
+    }
+  );
+
+  ipcMain.handle(
+    'suite:discuss-version',
+    async (event, opts?: { versionId?: string; theme?: 'light' | 'dark'; stylePreset?: 'swiss' | 'craft' }) => {
+      if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('无效请求');
+      return handoffToPeer('discuss-version', opts);
+    }
+  );
+
   ipcMain.on('desktop:setThemeColor', (_e, theme: 'light' | 'dark', stylePreset?: 'swiss' | 'craft') => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const preset = stylePreset || settingsStore.get().stylePreset || 'swiss';
-    const colors = getTitleBarColors(theme, preset);
+    currentThemeMode = theme === 'dark' ? 'dark' : 'light';
+    currentStylePreset = preset === 'craft' ? 'craft' : 'swiss';
+    const colors = getTitleBarColors(currentThemeMode, currentStylePreset);
     mainWindow.setBackgroundColor(colors.bg);
     if (process.platform === 'win32') {
       mainWindow.setTitleBarOverlay({
         color: colors.bg,
         symbolColor: colors.symbol,
         height: 36,
+      });
+    }
+    suiteBridge?.updateRuntimeMeta({ theme: currentThemeMode, stylePreset: currentStylePreset });
+    if (suiteRegistryDir) {
+      void notifyPeerIfRunning(suiteRegistryDir, PEER_APP_ID, {
+        from: 'moxu',
+        type: 'theme-sync',
+        theme: currentThemeMode,
+        stylePreset: currentStylePreset,
       });
     }
   });
@@ -966,6 +1122,180 @@ if (!gotLock) {
     registerShortcuts();
     applyLoginItemSetting();
 
+    // Register Moxu in InkSuite mutual companion registry & start authenticated loopback bridge
+    suiteRegistryDir = resolveRegistryDir();
+    try {
+      writeInstallRecord(suiteRegistryDir, {
+        id: 'moxu',
+        name: '墨序',
+        nameEn: 'Moxu',
+        version: app.getVersion() || '0.7.5',
+        executablePath: process.execPath,
+        launchArgs: app.isPackaged ? [] : [getAppRoot()],
+        cwd: getAppRoot(),
+        iconPath: getPngIconPath(),
+        capabilities: ['workspace-flip', 'save-version', 'archive-chat', 'theme-sync'],
+      });
+      currentPeerInfo = discoverPeer(suiteRegistryDir, PEER_APP_ID);
+      unwatchSuitePeer = watchPeerInstall(suiteRegistryDir, PEER_APP_ID, (nextPeer) => {
+        currentPeerInfo = nextPeer;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('suite:peer-changed', currentPeerInfo);
+        }
+      });
+
+      const clampIncomingBounds = (bounds?: SuiteWindowBounds) => {
+        if (!bounds || typeof bounds.width !== 'number' || typeof bounds.height !== 'number') return null;
+        const width = Math.max(940, Math.round(bounds.width));
+        const height = Math.max(600, Math.round(bounds.height));
+        const rect = {
+          x: typeof bounds.x === 'number' ? Math.round(bounds.x) : 100,
+          y: typeof bounds.y === 'number' ? Math.round(bounds.y) : 80,
+          width,
+          height,
+        };
+        try {
+          const wa = screen.getDisplayMatching(rect).workArea;
+          const cw = Math.min(width, wa.width);
+          const ch = Math.min(height, wa.height);
+          const cx = Math.max(wa.x, Math.min(rect.x, wa.x + wa.width - cw));
+          const cy = Math.max(wa.y, Math.min(rect.y, wa.y + wa.height - ch));
+          return { x: cx, y: cy, width: cw, height: ch, maximized: Boolean(bounds.maximized) };
+        } catch {
+          return { ...rect, maximized: Boolean(bounds.maximized) };
+        }
+      };
+
+      const inboxDir = path.join(dbStore.dataDir, 'inbox');
+      void startSuiteBridgeServer(
+        suiteRegistryDir,
+        'moxu',
+        { theme: currentThemeMode, stylePreset: currentStylePreset, inboxDir },
+        {
+          getHealth: () => ({
+            visible: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+            theme: currentThemeMode,
+            stylePreset: currentStylePreset,
+            inboxDir,
+          }),
+          onActivate: (req) => {
+            activatedBySuiteHandoff = true;
+            currentPeerInfo = discoverPeer(suiteRegistryDir, PEER_APP_ID);
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('suite:peer-changed', currentPeerInfo);
+              if (req.theme || req.stylePreset) {
+                mainWindow.webContents.send('suite:theme-sync', {
+                  theme: req.theme,
+                  stylePreset: req.stylePreset,
+                });
+              }
+              const clamped = clampIncomingBounds(req.bounds);
+              if (clamped) {
+                if (mainWindow.isMaximized() && !clamped.maximized) mainWindow.unmaximize();
+                mainWindow.setBounds({
+                  x: clamped.x,
+                  y: clamped.y,
+                  width: clamped.width,
+                  height: clamped.height,
+                });
+                if (clamped.maximized && !mainWindow.isMaximized()) mainWindow.maximize();
+              }
+              mainWindow.webContents.send('suite:flip-anim', 'arrive');
+              showAndFocusWindow();
+            }
+            return { visible: true };
+          },
+          onNotify: (req) => {
+            if (!mainWindow || mainWindow.isDestroyed()) return;
+            if (req.type === 'theme-sync' && (req.theme || req.stylePreset)) {
+              mainWindow.webContents.send('suite:theme-sync', {
+                theme: req.theme,
+                stylePreset: req.stylePreset,
+              });
+            } else if (req.type === 'task-status') {
+              mainWindow.webContents.send('suite:peer-status', {
+                busy: Boolean(req.busy),
+                completedWhileHidden: Boolean(req.completedWhileHidden),
+                title: typeof req.title === 'string' ? req.title : '',
+                phase: typeof req.phase === 'string' ? req.phase : '',
+              });
+            }
+          },
+          onSaveVersion: (req) => {
+            if (
+              typeof req.docId !== 'string' ||
+              typeof req.parentVersionId !== 'string' ||
+              typeof req.contentText !== 'string' ||
+              !req.contentText.trim()
+            ) {
+              throw Object.assign(new Error('无效的新版本请求'), { statusCode: 400 });
+            }
+            const ver = dbStore.getVersionById(req.parentVersionId);
+            const doc = ver ? dbStore.getDocumentWithVersions(ver.document_id) : null;
+            if (!ver || !doc || doc.id !== req.docId || !doc.versions.some((x) => x.id === ver.id)) {
+              throw Object.assign(new Error('原文档或版本已移入回收站'), { statusCode: 404 });
+            }
+            if (typeof req.expectedBlobHash === 'string' && req.expectedBlobHash && ver.blob_hash !== req.expectedBlobHash) {
+              throw Object.assign(new Error('源版本发生变化，请从墨序重新发起讨论'), { statusCode: 409 });
+            }
+            const note = typeof req.note === 'string' ? req.note.slice(0, 300) : '墨议保存';
+            const aiModel = typeof req.aiModel === 'string' && req.aiModel.trim() ? req.aiModel.trim().slice(0, 64) : '墨议';
+            const existing = doc.versions.find(
+              (x) => x.parent_version_id === ver.id && x.note === note && x.content_text === req.contentText
+            );
+            if (existing) {
+              return { label: existing.version_label, versionId: existing.id, duplicate: true };
+            }
+            const entry = dbStore.addVersionToDocument({
+              documentId: doc.id,
+              parentVersionId: ver.id,
+              aiModel,
+              note,
+              contentText: req.contentText,
+              fileExt: '.md',
+              setAsCurrent: false,
+            });
+            broadcastEvent({ type: 'version_created', documentId: doc.id, versionId: entry.id });
+            return { label: entry.version_label, versionId: entry.id, duplicate: false };
+          },
+          onArchiveChat: (req) => {
+            if (
+              typeof req.chatId !== 'string' ||
+              !/^[0-9a-f-]{36}$/.test(req.chatId) ||
+              typeof req.markdown !== 'string' ||
+              !req.markdown.trim()
+            ) {
+              throw Object.assign(new Error('会话内容无效'), { statusCode: 400 });
+            }
+            fs.mkdirSync(inboxDir, { recursive: true });
+            const dest = path.join(inboxDir, `墨议 · ${req.chatId.slice(0, 8)}x.md`);
+            const tmp = path.join(inboxDir, `.${crypto.randomUUID()}.tmp`);
+            if (fs.existsSync(dest) && fs.readFileSync(dest, 'utf8') === req.markdown) {
+              fs.utimesSync(dest, new Date(), new Date());
+            } else {
+              fs.writeFileSync(tmp, req.markdown, { encoding: 'utf8', flag: 'wx' });
+              fs.renameSync(tmp, dest);
+            }
+            return { filePath: dest };
+          },
+        }
+      )
+        .then((handle) => {
+          suiteBridge = handle;
+        })
+        .catch((err) => console.warn('[InkSuite] bridge start failed:', err));
+
+      if (isSuiteHandoffLaunch) {
+        setTimeout(() => {
+          if (!activatedBySuiteHandoff && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+            showAndFocusWindow();
+          }
+        }, 4000);
+      }
+    } catch (err) {
+      console.warn('[InkSuite] registration failed:', err);
+    }
+
     // Idle startup GC: prune unreferenced orphan blobs / stale .tmp older than 60s without blocking UI
     setImmediate(() => {
       dbStore.cleanupUnreferencedBlobs({ minAgeMs: 60_000 });
@@ -990,6 +1320,8 @@ if (!gotLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     globalShortcut.unregisterAll();
+    unwatchSuitePeer?.();
+    if (suiteBridge) void suiteBridge.close();
     watcherService?.closeAll();
     dbStore?.close();
   });

@@ -69,3 +69,30 @@ const bridge: FolioDesktopBridge = {
 };
 
 contextBridge.exposeInMainWorld('folioDesktop', bridge);
+contextBridge.exposeInMainWorld('inkSuite', {
+  getPeer: () => ipcRenderer.invoke('suite:get-peer'),
+  flipToPeer: (opts?: { theme?: 'light' | 'dark'; stylePreset?: 'swiss' | 'craft' }) =>
+    ipcRenderer.invoke('suite:flip-to-peer', opts || {}),
+  discussVersion: (opts: { versionId: string; theme?: 'light' | 'dark'; stylePreset?: 'swiss' | 'craft' }) =>
+    ipcRenderer.invoke('suite:discuss-version', opts),
+  onPeerChanged: (cb: (peer: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, peer: unknown) => cb(peer);
+    ipcRenderer.on('suite:peer-changed', handler);
+    return () => ipcRenderer.removeListener('suite:peer-changed', handler);
+  },
+  onPeerStatus: (cb: (status: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: unknown) => cb(status);
+    ipcRenderer.on('suite:peer-status', handler);
+    return () => ipcRenderer.removeListener('suite:peer-status', handler);
+  },
+  onFlipAnim: (cb: (dir: 'to-peer' | 'arrive' | 'reset') => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, dir: 'to-peer' | 'arrive' | 'reset') => cb(dir);
+    ipcRenderer.on('suite:flip-anim', handler);
+    return () => ipcRenderer.removeListener('suite:flip-anim', handler);
+  },
+  onThemeSync: (cb: (sync: { theme?: 'light' | 'dark'; stylePreset?: 'swiss' | 'craft' }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, sync: { theme?: 'light' | 'dark'; stylePreset?: 'swiss' | 'craft' }) => cb(sync);
+    ipcRenderer.on('suite:theme-sync', handler);
+    return () => ipcRenderer.removeListener('suite:theme-sync', handler);
+  },
+});

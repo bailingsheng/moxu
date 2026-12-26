@@ -18,6 +18,7 @@ import {
   LoaderCircle,
   LockKeyhole,
   Maximize2,
+  MessageSquare,
   Minimize2,
   MoreHorizontal,
   PanelRightOpen,
@@ -52,6 +53,8 @@ export interface DocumentMenuActions {
   onCompare: () => void;
   onToggleGraph: () => void;
   onToggleVersionLock: () => void;
+  peerDiscussLabel?: string;
+  onDiscussInPeer?: () => void;
   onDeleteDoc: () => void;
 }
 
@@ -520,6 +523,12 @@ export function PreviewToolbar({
               <div className="popover-section-label">
                 {isEn ? `Viewing Version ${version.version_label}` : `正在查看的版本 ${version.version_label}`}
               </div>
+              {docActions?.onDiscussInPeer && docActions.peerDiscussLabel && (
+                <button className="popover-item" onClick={() => run(docActions.onDiscussInPeer!)}>
+                  <MessageSquare size={14} />
+                  {docActions.peerDiscussLabel}
+                </button>
+              )}
               {!attached && renderedHtml && !editing && (
                 <button className="popover-item" onClick={() => run(onToggleRaw)}>
                   {rawMode ? <Eye size={14} /> : <Code2 size={14} />}

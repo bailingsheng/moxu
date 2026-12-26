@@ -51,6 +51,9 @@ interface LibraryProps {
   data: Library;
   collection?: Collection;
   project?: SpaceItem;
+  showProjects?: boolean;
+  peerDiscussLabel?: string;
+  onDiscussInPeer?: (docId: string) => void;
   go: (kind: LibraryKind, id: string, docId?: string) => void;
   refresh: () => Promise<void>;
   toast: (message: string) => void;
@@ -135,18 +138,25 @@ export function useLibraryController(props: LibraryProps) {
     ]);
   }
   function docMenu(e: React.MouseEvent, ids: string[]) {
-    const actions: MenuAction[] = [{ label: '添加到资料集', run: () => setDialog({ type: 'assign', ids }) }];
-    if (collection) {
-      const member = members.get(ids[0]);
-      if (ids.length === 1 && member) {
-        actions.push({ label: member.fixed_version_id ? '修改固定版本' : '固定指定版本',
-          run: () => setDialog({ type: 'fix', member }) });
-      }
-      actions.push(
-        { label: '移动到其他资料集', run: () => setDialog({ type: 'assign', ids, from: collection.id }) },
-        { label: '从资料集移除', danger: true, run: () => setDialog({ type: 'unlink', ids, collection }) },
-      );
+    const actions: MenuAction[] = [];
+    if (ids.length === 1 && props.onDiscussInPeer && props.peerDiscussLabel) {
+      actions.push({ label: props.peerDiscussLabel, run: () => props.onDiscussInPeer?.(ids[0]) });
     }
+    if (props.showProjects !== false) {
+      actions.push({ label: '添加到资料集', run: () => setDialog({ type: 'assign', ids }) });
+      if (collection) {
+        const member = members.get(ids[0]);
+        if (ids.length === 1 && member) {
+          actions.push({ label: member.fixed_version_id ? '修改固定版本' : '固定指定版本',
+            run: () => setDialog({ type: 'fix', member }) });
+        }
+        actions.push(
+          { label: '移动到其他资料集', run: () => setDialog({ type: 'assign', ids, from: collection.id }) },
+          { label: '从资料集移除', danger: true, run: () => setDialog({ type: 'unlink', ids, collection }) },
+        );
+      }
+    }
+    if (actions.length === 0) return;
     showMenu(e, actions);
   }
   return { ...props, ...index, members, dialog, setDialog, menu, setMenu, change, perform, create, itemMenu, docMenu, showMenu };

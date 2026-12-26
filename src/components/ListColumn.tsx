@@ -30,6 +30,7 @@ const sortNames: Record<CollectionSort, string> = {
 interface ListColumnProps {
   locale?: AppLocale;
   showProjects?: boolean;
+  hasSuitePeer?: boolean;
   showStatusFilter?: boolean;
   hideFinalBadge?: boolean;
   iteratingCount?: number;
@@ -62,6 +63,7 @@ function getOrderedAiModels(doc: DocumentSummary): string[] {
 export const ListColumn: React.FC<ListColumnProps> = ({
   locale = 'zh-CN',
   showProjects = true,
+  hasSuitePeer = false,
   showStatusFilter = false,
   hideFinalBadge = false,
   iteratingCount = 0,
@@ -216,7 +218,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
         : `来源 AI：${displayModel}`;
 
     return (
-      <div key={doc.id} className="doc-row" onContextMenu={showProjects ? more : undefined}
+      <div key={doc.id} className="doc-row" onContextMenu={showProjects || hasSuitePeer ? more : undefined}
         data-drop-kind={canSort ? 'documents' : undefined} data-drop-id={doc.id} data-parent={collection?.id}>
       <button
         aria-current={isActive ? 'true' : undefined}

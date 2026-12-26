@@ -83,6 +83,7 @@ interface SettingsModalProps {
   onStylePresetChange: (preset: AppStylePreset) => void;
   showProjects: boolean;
   showWorkflow: boolean;
+  suitePeerName?: string | null;
   onToggleShowProjects: (enabled: boolean) => boolean | void;
   onToggleShowWorkflow: (enabled: boolean) => boolean | void;
   onBackupRestored?: () => Promise<void> | void;
@@ -111,6 +112,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onStylePresetChange,
   showProjects,
   showWorkflow,
+  suitePeerName = null,
   onToggleShowProjects,
   onToggleShowWorkflow,
   onBackupRestored,
@@ -1225,6 +1227,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {activeTab === 'help' && (
               <HelpPanel
                 locale={locale}
+                peerName={suitePeerName}
                 highlightedTopic={helpAnchor}
                 onResetFirstTimeTips={handleResetFirstTimeTips}
               />
