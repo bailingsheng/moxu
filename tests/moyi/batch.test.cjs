@@ -1,0 +1,57 @@
+'use strict'
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path')
+const core=require('../../moyi/core.cjs'),batch=require('../../moyi/batch.cjs'),checks=require('../../moyi/checks.cjs')
+const home=fs.mkdtempSync(path.join(os.tmpdir(),'moyi-batch-')),root=path.join(home,'fixture')
+fs.mkdirSync(root)
+const file=n=>path.join(root,n)
+const content={'a.js':'\uFEFFlet a=1\r\n','b.js':'let a=1\n','notes.md':'只读\n','secrets.json':'{}'}
+function prepare(){
+  for(const [n,s] of Object.entries(content))fs.writeFileSync(file(n),s)
+  const c=core.chat()
+  c.bundle=batch.select(root,['a.js','b.js','notes.md'].map((rel,i)=>({rel,write:i!==2})))
+  c.mode='review';c.draft='replace';core.begin(c);batch.bind(c)
+  return c
+}
+const ops=['F1','F2'].map(file=>({file,before:'a=1',after:'a=2'}))
+function propose(c,ops){
+  core.reply(c,'\x60\x60\x60moyi-patch\n'+JSON.stringify(ops)+'\n\x60\x60\x60')
+  core.reply(c,'review only')
+}
+function verifyInitial(){for(const [n,s] of Object.entries(content))assert.equal(fs.readFileSync(file(n),'utf8'),s)}
+let c=prepare()
+assert.equal(batch.list(root).files.length,3)
+assert.throws(()=>batch.select(root,[{rel:'../a.js'}]))
+assert.throws(()=>batch.select(root,[{rel:'secrets.json'}]))
+assert.ok(batch.prompt(c,'hello').includes('仅参考'))
+for(const r of ['F3','../a.js','F123']){
+  c=prepare();propose(c,[...ops,{file:r,before:'只读',after:'hack'}]);assert.throws(()=>batch.parse(c));verifyInitial()
+}
+c=prepare();propose(c,[...ops,ops[0]]);assert.throws(()=>batch.parse(c),/重叠/)
+c=prepare();propose(c,ops)
+const d=batch.diff(c)
+assert.equal(d.files.length,2)
+assert.throws(()=>batch.apply(c,'invalid',home))
+fs.writeFileSync(file('notes.md'),'changed')
+assert.throws(()=>batch.apply(c,d.signature,home),/外部/)
+fs.writeFileSync(file('notes.md'),content['notes.md'])
+assert.throws(()=>batch.apply(c,d.signature,home,i=>{if(i===1)throw Error('second failed')}),/回滚/)
+verifyInitial()
+assert.throws(()=>batch.apply(c,d.signature,home,i=>{if(i===1)fs.writeFileSync(file('b.js'),'outside')}),/回滚/)
+assert.equal(fs.readFileSync(file('a.js'),'utf8'),content['a.js'])
+assert.equal(fs.readFileSync(file('b.js'),'utf8'),'outside')
+fs.writeFileSync(file('b.js'),content['b.js'])
+batch.apply(c,d.signature,home)
+assert.equal(fs.readFileSync(file('a.js'),'utf8'),'\uFEFFlet a=2\r\n')
+assert.equal(fs.readFileSync(file('b.js'),'utf8'),'let a=2\n')
+fs.writeFileSync(file('a.js'),'external')
+assert.throws(()=>batch.undo(c,home));assert.equal(fs.readFileSync(file('b.js'),'utf8'),'let a=2\n')
+fs.writeFileSync(file('a.js'),'\uFEFFlet a=2\r\n')
+batch.undo(c,home);verifyInitial()
+const pkg=file('package.json')
+fs.writeFileSync(pkg,JSON.stringify({scripts:{test:'node --version',deploy:'no',pretest:'no'}}))
+const list=checks.scripts(root)
+assert.deepEqual(list.map(e=>e.key),['test'])
+assert.throws(()=>checks.verify(root,{...list[0],script:'changed'}))
+fs.writeFileSync(pkg,'{}')
+assert.throws(()=>checks.verify(root,list[0]))
+console.log('PASS allowlist, read-only, overlap, stale approval, interrupted commit, concurrent changes, rollback, undo, BOM, npm command validation')

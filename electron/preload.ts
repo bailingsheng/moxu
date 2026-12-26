@@ -69,3 +69,31 @@ const bridge: FolioDesktopBridge = {
 };
 
 contextBridge.exposeInMainWorld('folioDesktop', bridge);
+contextBridge.exposeInMainWorld('moyiPanel', {
+  show: (opts?: { versionId?: string; theme?: 'light' | 'dark'; stylePreset?: 'swiss' | 'craft' }) =>
+    ipcRenderer.invoke('moyi:show', opts || {}),
+  hide: () => ipcRenderer.invoke('moyi:hide'),
+  togglePane: (pane: 'nav' | 'aside') => ipcRenderer.invoke('moyi:toggle-pane', pane),
+  syncTheme: (theme: 'light' | 'dark', stylePreset: 'swiss' | 'craft') =>
+    ipcRenderer.send('moyi:sync-theme', theme, stylePreset),
+  onStatus: (cb: (status: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: unknown) => cb(status);
+    ipcRenderer.on('moyi:host-status', handler);
+    return () => {
+      ipcRenderer.removeListener('moyi:host-status', handler);
+    };
+  },
+  onOpenWorkspace: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on('moyi:open-workspace', handler);
+    ipcRenderer.send('moyi:ready');
+    return () => ipcRenderer.removeListener('moyi:open-workspace', handler);
+  },
+  onShortcutFlip: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on('moyi:shortcut-flip', handler);
+    return () => {
+      ipcRenderer.removeListener('moyi:shortcut-flip', handler);
+    };
+  },
+});

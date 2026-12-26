@@ -13,6 +13,7 @@ import type {
   DocumentDetail,
   DocumentSummary,
   Facets,
+  MoyiHostStatus,
   SendNameTemplate,
   VersionItem,
   WatcherFolder,
@@ -37,6 +38,7 @@ import { BatchImportModal } from './components/BatchImportModal';
 import { SearchModal } from './components/SearchModal';
 import { SettingsModal, type SettingsCategory } from './components/SettingsModal';
 import { LoginScreen } from './components/LoginScreen';
+import { BrandFlipSeal, MoyiHostShell, type WorkspaceFace } from './components/BrandFlipSeal';
 
 export function App() {
   const [themePreference, setThemePreference] = useState<AppThemePreference>(() => {
@@ -106,11 +108,30 @@ export function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsCategory>('watch');
   const [searchOpen, setSearchOpen] = useState(false);
   const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
+  const [activeFace, setActiveFace] = useState<WorkspaceFace>('moxu');
+  const [moyiStatus, setMoyiStatus] = useState<MoyiHostStatus>({
+    visible: false,
+    title: '新会话',
+    busy: false,
+    phase: '',
+    hideNav: false,
+    hideAside: false,
+  });
+  const [moyiUnread, setMoyiUnread] = useState(false);
+  const [moyiPulseKey, setMoyiPulseKey] = useState(0);
   const [toastState, setToastState] = useState<{
     id: number;
     msg: string;
     action?: { label: string; onClick: () => void };
   } | null>(null);
+
+  const hasMoyi = typeof window !== 'undefined' && Boolean(window.moyiPanel);
+  const activeFaceRef = useRef<WorkspaceFace>('moxu');
+  activeFaceRef.current = activeFace;
+  const moyiFlipSeqRef = useRef(0);
+  const moyiFlipTimerRef = useRef<number | null>(null);
+  const modalBlockingRef = useRef(false);
+  modalBlockingRef.current = settingsOpen || captureOpen || batchOpen || searchOpen;
 
   const dragCounterRef = useRef(0);
   const dragOutGuardUntilRef = useRef(0);
@@ -205,7 +226,115 @@ export function App() {
     localStorage.setItem('folio_theme', themePreference);
     localStorage.setItem('moxu_style', stylePreset);
     api.setThemeColor(resolvedTheme, stylePreset);
+    window.moyiPanel?.syncTheme(resolvedTheme, stylePreset);
   }, [resolvedTheme, themePreference, stylePreset]);
+
+  const flipToMoxu = useCallback(() => {
+    if (!window.moyiPanel) return;
+    const seq = ++moyiFlipSeqRef.current;
+    if (moyiFlipTimerRef.current) {
+      window.clearTimeout(moyiFlipTimerRef.current);
+      moyiFlipTimerRef.current = null;
+    }
+    setActiveFace('moxu');
+    void window.moyiPanel
+      .hide()
+      .then((status) => {
+        if (seq !== moyiFlipSeqRef.current) return;
+        if (status) setMoyiStatus(status);
+      })
+      .catch(() => {
+        // Ignore hide errors
+      });
+  }, []);
+
+  const dismissLibraryMenuRef = useRef<() => void>(() => {});
+
+  const flipToMoyi = useCallback(
+    (versionId?: string) => {
+      if (!window.moyiPanel) return;
+      dismissLibraryMenuRef.current();
+      const seq = ++moyiFlipSeqRef.current;
+      if (moyiFlipTimerRef.current) {
+        window.clearTimeout(moyiFlipTimerRef.current);
+        moyiFlipTimerRef.current = null;
+      }
+      setMoyiUnread(false);
+      setActiveFace('moyi');
+
+      const invokeShow = () => {
+        if (seq !== moyiFlipSeqRef.current || !window.moyiPanel) return;
+        void window.moyiPanel
+          .show({
+            versionId,
+            theme: resolvedTheme,
+            stylePreset,
+          })
+          .then((status) => {
+            if (seq !== moyiFlipSeqRef.current) return;
+            if (status) setMoyiStatus(status);
+          })
+          .catch((err: unknown) => {
+            if (seq !== moyiFlipSeqRef.current) return;
+            setActiveFace('moxu');
+            void window.moyiPanel?.hide().catch(() => {});
+            showToast(err instanceof Error ? err.message : '打开墨议失败');
+          });
+      };
+
+      // Swap native WebContentsView right as the 280ms 3D brand seal crosses edge-on
+      if (versionId) {
+        invokeShow();
+      } else {
+        moyiFlipTimerRef.current = window.setTimeout(() => {
+          moyiFlipTimerRef.current = null;
+          invokeShow();
+        }, 115);
+      }
+    },
+    [resolvedTheme, stylePreset, showToast]
+  );
+
+  const toggleWorkspaceFace = useCallback(() => {
+    if (!window.moyiPanel) return;
+    if (activeFaceRef.current === 'moyi') {
+      flipToMoxu();
+    } else {
+      flipToMoyi();
+    }
+  }, [flipToMoxu, flipToMoyi]);
+
+  const toggleWorkspaceFaceRef = useRef(toggleWorkspaceFace);
+  toggleWorkspaceFaceRef.current = toggleWorkspaceFace;
+
+  useEffect(() => {
+    if (!window.moyiPanel) return;
+    const unsubStatus = window.moyiPanel.onStatus((status) => {
+      setMoyiStatus(status);
+      if (status.completedWhileHidden && activeFaceRef.current === 'moxu') {
+        setMoyiUnread(true);
+        setMoyiPulseKey((k) => k + 1);
+      }
+    });
+    const unsubOpen = window.moyiPanel.onOpenWorkspace(() => {
+      if (activeFaceRef.current === 'moxu' && !modalBlockingRef.current) {
+        toggleWorkspaceFaceRef.current();
+      }
+    });
+    const unsubFlip = window.moyiPanel.onShortcutFlip(() => {
+      if (activeFaceRef.current === 'moxu' && modalBlockingRef.current) return;
+      toggleWorkspaceFaceRef.current();
+    });
+    return () => {
+      unsubStatus();
+      unsubOpen();
+      unsubFlip();
+      if (moyiFlipTimerRef.current) {
+        window.clearTimeout(moyiFlipTimerRef.current);
+        moyiFlipTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('folio_locale', locale);
@@ -243,17 +372,28 @@ export function App() {
     });
   }, [isElectron]);
 
-  // Global keyboard shortcuts (Ctrl+K)
+  // Global keyboard shortcuts (Ctrl+K search, Ctrl+` / Ctrl+Shift+M Moxu ⇄ Moyi flip)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.altKey) return;
+      if (!e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        if (activeFaceRef.current === 'moyi') flipToMoxu();
         setSearchOpen((v) => !v);
+        return;
+      }
+      const isFlipBacktick = !e.shiftKey && (e.code === 'Backquote' || e.key === '`');
+      const isFlipShiftM = e.shiftKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm');
+      if (hasMoyi && (isFlipBacktick || isFlipShiftM)) {
+        if (activeFaceRef.current === 'moxu' && modalBlockingRef.current) return;
+        e.preventDefault();
+        toggleWorkspaceFaceRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [hasMoyi, flipToMoxu]);
 
   const [work, setWork] = useState<WorkIndex>({ tasks:[], templates:[] });
   const [workSeed, setWorkSeed] = useState<WorkSeed>({});
@@ -484,9 +624,44 @@ export function App() {
     setCaptureContext({});
     setCaptureOpen(true);
   };
+  const discussDocInMoyiRef = useRef<(docId: string) => void>(() => {});
   const spaces = useLibraryController({
-    data: library, collection, project, go: navigate, refresh: refreshLibrary, toast: showToast, capture: openCapture,
+    data: library,
+    collection,
+    project,
+    showProjects,
+    onDiscussInMoyi: hasMoyi ? (docId) => discussDocInMoyiRef.current(docId) : undefined,
+    go: navigate,
+    refresh: refreshLibrary,
+    toast: showToast,
+    capture: openCapture,
   });
+  dismissLibraryMenuRef.current = () => spaces.setMenu(null);
+  discussDocInMoyiRef.current = (docId: string) => {
+    const fixedVerId = collection ? spaces.members.get(docId)?.fixed_version_id : null;
+    if (fixedVerId) {
+      flipToMoyi(fixedVerId);
+      return;
+    }
+    if (activeDoc?.id === docId && selectedVersionId) {
+      flipToMoyi(selectedVersionId);
+      return;
+    }
+    void api
+      .getDocument(docId)
+      .then((detail) => {
+        const verId =
+          detail.current_version_id || detail.versions[detail.versions.length - 1]?.id;
+        if (!verId) {
+          showToast('该文档暂无可讨论的版本');
+          return;
+        }
+        flipToMoyi(verId);
+      })
+      .catch((err: unknown) => {
+        showToast(err instanceof Error ? err.message : '读取文档版本失败');
+      });
+  };
   const visibleDocs = useMemo(() => {
     if (collection) return collectionList(documents,collection,spaces.members);
     if (view !== 'recent') return documents;
@@ -619,6 +794,9 @@ export function App() {
     if (!authState.checked || !authState.authenticated) return;
     const unsubscribe = api.subscribeEvents((data) => {
       if (data.type === 'quick_capture_clipboard') {
+        if (activeFaceRef.current === 'moyi') {
+          flipToMoxu();
+        }
         setCaptureContext({
           targetDocId: selectedDocIdRef.current,
           initialText: data.clipboardText || '',
@@ -1001,6 +1179,7 @@ export function App() {
         filterCategory={filterCategory}
         onFilterCategory={value => { if (project || working) navigate('all'); setFilterCategory(value); }}
         activeWatchersCount={activeWatchersCount}
+        hasMoyi={hasMoyi}
         theme={resolvedTheme}
         onToggleTheme={() => {
           const next: AppThemePreference = resolvedTheme === 'light' ? 'dark' : 'light';
@@ -1043,6 +1222,7 @@ export function App() {
         key={view + spaceId}
         locale={locale}
         showProjects={showProjects}
+        hasMoyi={hasMoyi}
         showStatusFilter={view === 'all'}
         hideFinalBadge={view === 'final'}
         iteratingCount={facets ? Math.max(0, facets.stats.total_documents - facets.stats.final_documents) : 0}
@@ -1290,6 +1470,7 @@ export function App() {
                             setGraphMode((v) => !v);
                           },
                           onToggleVersionLock: () => void toggleVersionLock(activeVersion.id),
+                          onDiscussInMoyi: hasMoyi ? () => flipToMoyi(activeVersion.id) : undefined,
                           onDeleteDoc: handleDeleteCurrentDocument,
                         }}
                         sendTemplates={sendTemplates}
@@ -1616,6 +1797,30 @@ export function App() {
           navigate('all', '', item.document_id, item.id);
         }}
       />
+
+      {hasMoyi && (!sidebarHidden || activeFace === 'moyi') && (
+        <div className="brand-flip-dock">
+          <BrandFlipSeal
+            face={activeFace}
+            locale={locale}
+            moyiBusy={moyiStatus.busy}
+            moyiUnread={moyiUnread}
+            pulseKey={moyiPulseKey}
+            onFlip={toggleWorkspaceFace}
+          />
+        </div>
+      )}
+
+      {hasMoyi && (
+        <MoyiHostShell
+          visible={activeFace === 'moyi'}
+          locale={locale}
+          status={moyiStatus}
+          onTogglePane={(pane) => {
+            void window.moyiPanel?.togglePane(pane);
+          }}
+        />
+      )}
 
       {isDraggingGlobal && (
         <div className="global-drop-overlay">

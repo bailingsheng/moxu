@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>墨议 · 墨序</title>
+<link rel="icon" type="image/x-icon" href="moyi.ico">
+<link rel="stylesheet" href="style.css">
+<body class="host-full">
+<nav id="sessions" aria-label="会话">
+  <button id="new" class="dark"><i data-i="plus"></i>新建会话</button>
+  <div class="label">本地会话<span id="sessionCount"></span></div>
+  <div id="list"></div>
+  <div class="navFoot">
+    <button id="import"><i data-i="import"></i>导入墨序接力包</button>
+    <button id="help"><i data-i="info"></i>使用说明与额度</button>
+  </div>
+</nav>
+<main>
+  <header>
+  <div id="tools">
+    <button id="folder" title="选择项目及共享文件"><i data-i="folder"></i><span id="folderLabel">打开项目</span></button>
+    <button id="file" title="只读取你选中的一份 UTF-8 源文件"><i data-i="code"></i><span id="fileLabel">选择代码</span></button>
+    <button id="detach" hidden>移除</button>
+    <button id="review" class="dark" hidden>审阅差异</button>
+    <button id="group" class="dark" hidden>审阅项目</button>
+    <button id="scripts" hidden>项目检查</button>
+    <button id="logBtn" hidden>日志</button>
+    <button id="undo" hidden>撤销写入</button>
+  </div>
+  <div class="actions">
+    <button id="export" title="另存为 Markdown"><i data-i="save"></i>导出</button>
+    <button id="archive" class="soft"><i data-i="box"></i>存入墨序</button>
+  </div>
+  </header>
+  <section id="flow">
+    <div id="welcome">
+      <svg class="welcomeMark" width="114" height="86" viewBox="0 0 114 86" fill="none" aria-hidden="true">
+        <g transform="rotate(-6 44 36)">
+          <path fill="#282824" d="M12 20a9 9 0 0 1 9-9h44a9 9 0 0 1 9 9v26a9 9 0 0 1-9 9H36L22 66V55h-1a9 9 0 0 1-9-9Z"/>
+          <path fill="#575650" d="M22 55h14L22 66Z"/>
+          <path stroke="#fffefa" stroke-width="3.2" stroke-linecap="round" d="M26 27h32M26 36h19"/>
+        </g>
+        <g transform="rotate(6 74 52)">
+          <path d="M47 42a8 8 0 0 1 8-8h37a8 8 0 0 1 8 8v20a8 8 0 0 1-8 8h-1v10L78 70H55a8 8 0 0 1-8-8Z" fill="#e5dfd2" stroke="#fffefa" stroke-width="3" stroke-linejoin="round"/>
+          <path fill="#c5bba7" d="M78 68.5h11.5V77Z"/>
+          <g fill="#454239"><circle cx="63" cy="52" r="2.35"/><circle cx="73.5" cy="52" r="2.35"/><circle cx="84" cy="52" r="2.35"/></g>
+        </g>
+        <rect x="87" y="13" width="9" height="9" rx="1.6" fill="#bc4e36"/>
+      </svg>
+      <h1>今天，想一起做点什么？</h1>
+      <p>写下任务，选择协作成员。发送前可以预览内容。</p>
+      <div class="options">
+        <button data-mode="review"><i data-i="review"></i><span>交叉审查<small>Antigravity 提案，Codex 复核</small></span><i data-i="go"></i></button>
+        <button data-mode="plan"><i data-i="plan"></i><span>拆解任务<small>Codex 规划，Antigravity 细化</small></span><i data-i="go"></i></button>
+      </div>
+    </div>
+    <div id="log"></div>
+    <div id="stream" hidden><strong id="speaker"></strong><div id="delta"></div></div>
+  </section>
+  <section id="bottom">
+    <div id="pending" hidden>
+      <div class="row"><strong id="waiting"></strong><button id="handoff">换人接手</button><button id="end">结束本轮</button></div>
+      <div class="row"><button id="preview" class="soft">预览与发送</button><button id="reply" class="dark">录入回复</button><button id="stop" class="dark">停止请求</button></div>
+    </div>
+    <div id="write">
+      <textarea id="draft" aria-label="任务内容" rows="3" maxlength="30000" placeholder="输入任务，或用 @Codex、@Antigravity 指定成员…"></textarea>
+      <div class="row"><button id="attach" title="添加文字资料或墨序 ZIP"><i data-i="clip"></i></button><div class="picker"><select id="mode" aria-label="选择成员"><option value="agy">Antigravity</option><option value="codex">Codex</option><option value="review">Antigravity → Codex</option><option value="plan">Codex → Antigravity</option></select><i data-i="down"></i></div><button id="begin" class="dark">发起接力 <i data-i="arrow"></i></button></div>
+    </div>
+    <footer id="hint"></footer>
+  </section>
+</main>
+<aside id="team">
+  <h3><i data-i="team"></i>协作成员</h3>
+  <button class="person" data-mode="codex"><b class="avatar codex">C</b><span>Codex<small id="cs"></small></span><i data-i="check"></i></button>
+  <button class="person" data-mode="agy"><b class="avatar agy">A</b><span>Antigravity<small id="as"></small></span><i data-i="check"></i></button>
+  <div class="person blank"><b class="avatar">+</b><span>OpenCode<small>预留席位</small></span></div>
+  <button id="meters"><i data-i="meter"></i><span id="meterLabel">查询会员额度</span></button><div id="limits"></div><hr>
+  <h3><i data-i="route"></i>本轮安排</h3><div id="steps"></div>
+  <div class="foot"><i data-i="shield"></i> 额度保护<p>默认逐次确认。两步接力时，每位成员只接手一次。</p></div>
+</aside>
+<dialog id="modal">
+  <h2 id="heading"></h2><p id="desc"></p>
+  <div id="patch" hidden></div><pre id="terminal" hidden></pre>
+  <textarea id="body" spellcheck="false"></textarea>
+  <div class="row" id="actions"></div>
+</dialog>
+<dialog id="desk" aria-labelledby="deskTitle">
+  <div class="row"><h2 id="deskTitle"></h2><button id="deskClose" aria-label="关闭">×</button></div>
+  <div id="deskMain"></div>
+  <div class="row" id="deskActions"></div>
+</dialog>
+<div id="toast" hidden></div>
+<script src="desk.js"></script>
+<script src="ui.js"></script>
+</body></html>

@@ -18,6 +18,7 @@ import {
   LoaderCircle,
   LockKeyhole,
   Maximize2,
+  MessageSquare,
   Minimize2,
   MoreHorizontal,
   PanelRightOpen,
@@ -52,6 +53,7 @@ export interface DocumentMenuActions {
   onCompare: () => void;
   onToggleGraph: () => void;
   onToggleVersionLock: () => void;
+  onDiscussInMoyi?: () => void;
   onDeleteDoc: () => void;
 }
 
@@ -520,6 +522,12 @@ export function PreviewToolbar({
               <div className="popover-section-label">
                 {isEn ? `Viewing Version ${version.version_label}` : `正在查看的版本 ${version.version_label}`}
               </div>
+              {docActions?.onDiscussInMoyi && (
+                <button className="popover-item" onClick={() => run(docActions.onDiscussInMoyi!)}>
+                  <MessageSquare size={14} />
+                  {isEn ? 'Discuss This Version in Moyi' : '在墨议中讨论此版本'}
+                </button>
+              )}
               {!attached && renderedHtml && !editing && (
                 <button className="popover-item" onClick={() => run(onToggleRaw)}>
                   {rawMode ? <Eye size={14} /> : <Code2 size={14} />}

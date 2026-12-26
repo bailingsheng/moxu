@@ -14,9 +14,11 @@
     "build:server": "node scripts/build-server.mjs",
     "build": "npm run build:web && npm run build:electron",
     "start:electron": "npm run build && electron .",
+    "start:moyi": "npm run build && electron . --moyi",
     "start:web": "npm run build:server && node dist-server/index.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
-    "test": "node scripts/run-tests.mjs",
+    "test": "node scripts/run-tests.mjs && npm run test:moyi",
+    "test:moyi": "node --test \"tests/moyi/*.test.cjs\"",
     "pack:win": "npm run build && electron-builder --win --dir",
     "dist:win": "npm run build && electron-builder --win"
   },

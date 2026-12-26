@@ -59,6 +59,7 @@ interface SidebarProps {
   filterCategory: string;
   onFilterCategory: (c: string) => void;
   activeWatchersCount: number;
+  hasMoyi?: boolean;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onOpenCapture: () => void;
@@ -82,6 +83,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   filterCategory,
   onFilterCategory,
   activeWatchersCount,
+  hasMoyi = false,
   theme,
   onToggleTheme,
   onOpenCapture,
@@ -149,10 +151,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside className="sidebar">
       <div className="sidebar-header app-drag">
-        <div className="brand" title="墨序 · Moxu">
-          <img src={moxuIcon} alt="墨序" className="brand-icon-img" />
-          <span>{t(locale, 'brand')}</span>
-        </div>
+        {hasMoyi ? (
+          <div className="brand-slot-spacer" aria-hidden="true" />
+        ) : (
+          <div className="brand" title="墨序 · Moxu">
+            <img src={moxuIcon} alt="墨序" className="brand-icon-img" />
+            <span>{t(locale, 'brand')}</span>
+          </div>
+        )}
         <button className="btn-icon app-no-drag" onClick={onCollapse} title={isEn ? 'Collapse sidebar' : '收起导航栏'}>
           <ChevronsLeft size={16} />
         </button>

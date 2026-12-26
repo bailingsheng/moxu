@@ -33,6 +33,12 @@ Working across ChatGPT, Claude, Gemini, and DeepSeek produces dozens of fast-mov
 - **Built-in MCP Server & Resilient Folder Watcher**: Connect Antigravity, Claude Code, Cursor, or Codex via zero-dependency stdio MCP; configure two-step folder watchers with `mtime + size` fast-path scans, 5-level depth parity, automatic offline/directory-replacement reconnection, and safe overlapping-root debounce queues.
 - **Full Snapshot Backup/Restore, Built-in Trash & Dual Themes**: Unified pure-Node `core/` engine with SQLite transactions, deduplicated atomic blobs, maintenance-locked `.moxu-backup.zip` backup & rollback-safe restore, clean single-row footer with live watcher status dot and unified left-nav Settings (Folder Watcher, Appearance, Workspace, Templates, Trash, Data & Backup, plus consolidated Help with one-time first-visit tips), **Swiss Editorial** & **Tactile Craft** Light/Dark/System themes, and Docker + Nginx + access-token self-hosting ([deploy/DEPLOY.md](./deploy/DEPLOY.md)).
 
+## Moyi desktop workspace
+
+Click the top-left brand or press **Ctrl + Shift + M** to switch between Moxu and Moyi. The switch keeps the current chat. Use **Discuss This Version in Moyi** in the document menu to attach a specific version and save a response as a new version.
+
+Run `npm run start:moyi` from source or launch the desktop app with `--moyi`. Both entries share one application and one local session store. Manual handoff is available without a CLI. Optional automated handoff requires compatible local tools on Windows and a signed-in account. Review the prompt before sending. Account limits and provider charges may apply.
+
 ## Quick Start
 
 Requires **Node.js >= 22.15**.

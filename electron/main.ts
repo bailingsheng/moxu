@@ -178,15 +178,55 @@ function createTray(): void {
   });
 }
 
-function getTitleBarColors(theme: 'light' | 'dark', stylePreset: 'swiss' | 'craft') {
+let currentThemeMode: 'light' | 'dark' = 'light';
+let currentStylePreset: 'swiss' | 'craft' = 'swiss';
+let moyiFaceActive = false;
+// Both desktop entries share this process and database. An explicit open must
+// never toggle the workspace off if the user double-clicks a shortcut twice.
+let requestMoyi = process.argv.includes('--moyi');
+let workspaceReady = false;
+function deliverMoyiRequest(): void {
+  if (!requestMoyi || !workspaceReady || !mainWindow || mainWindow.isDestroyed()) return;
+  requestMoyi = false;
+  mainWindow.webContents.send('moyi:open-workspace');
+}
+
+function getMoyiRuntime() {
+  return require(path.join(getAppRoot(), 'moyi', 'runtime.cjs'));
+}
+
+function getTitleBarColors(theme: 'light' | 'dark', stylePreset: 'swiss' | 'craft', forMoyi = false) {
   if (stylePreset === 'craft') {
+    if (forMoyi) {
+      return theme === 'dark'
+        ? { bg: '#191816', symbol: '#f2efe9' }
+        : { bg: '#edeae4', symbol: '#22201d' };
+    }
     return theme === 'dark'
       ? { bg: '#141312', symbol: '#f2efe9' }
       : { bg: '#edeae4', symbol: '#22201d' };
   }
+  if (forMoyi) {
+    return theme === 'dark'
+      ? { bg: '#0e0e11', symbol: '#fafafa' }
+      : { bg: '#f6f6f6', symbol: '#09090b' };
+  }
   return theme === 'dark'
     ? { bg: '#09090b', symbol: '#fafafa' }
     : { bg: '#ffffff', symbol: '#09090b' };
+}
+
+function applyMainWindowChrome(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const colors = getTitleBarColors(currentThemeMode, currentStylePreset, moyiFaceActive);
+  mainWindow.setBackgroundColor(colors.bg);
+  if (process.platform === 'win32') {
+    mainWindow.setTitleBarOverlay({
+      color: colors.bg,
+      symbolColor: colors.symbol,
+      height: moyiFaceActive ? 49 : 36,
+    });
+  }
 }
 
 function createWindow(): void {
@@ -199,7 +239,10 @@ function createWindow(): void {
       : initialCfg.themePreference === 'system' && nativeTheme.shouldUseDarkColors
         ? 'dark'
         : 'light';
-  const initialColors = getTitleBarColors(initialTheme, initialStyle);
+  currentThemeMode = initialTheme;
+  currentStylePreset = initialStyle;
+  moyiFaceActive = false;
+  const initialColors = getTitleBarColors(initialTheme, initialStyle, false);
 
   mainWindow = new BrowserWindow({
     width: 1380,
@@ -228,6 +271,10 @@ function createWindow(): void {
     },
   });
 
+  workspaceReady = false;
+  mainWindow.webContents.on('did-start-loading', () => {
+    workspaceReady = false;
+  });
   mainWindow.once('ready-to-show', () => {
     showAndFocusWindow();
   });
@@ -262,6 +309,84 @@ function toNodeBuffer(data: ArrayBuffer | Uint8Array): Buffer {
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.on('moyi:ready', (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    workspaceReady = true;
+    deliverMoyiRequest();
+  });
+  const forwardMoyiStatus = (status: unknown) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('moyi:host-status', status);
+    }
+  };
+  const forwardMoyiShortcutFlip = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('moyi:shortcut-flip');
+    }
+  };
+
+  ipcMain.handle(
+    'moyi:show',
+    async (
+      event,
+      opts?: { versionId?: string; theme?: 'light' | 'dark'; stylePreset?: 'swiss' | 'craft' }
+    ) => {
+      if (!mainWindow || event.sender !== mainWindow.webContents) {
+        throw new Error('无效的墨议请求');
+      }
+      const panel = getMoyiRuntime();
+      if (opts?.theme) currentThemeMode = opts.theme;
+      if (opts?.stylePreset) currentStylePreset = opts.stylePreset;
+      const status = await panel.showWorkspace(mainWindow, dbStore, broadcastEvent, {
+        versionId: typeof opts?.versionId === 'string' ? opts.versionId : undefined,
+        theme: currentThemeMode,
+        stylePreset: currentStylePreset,
+        onHostStatus: forwardMoyiStatus,
+        onShortcutFlip: forwardMoyiShortcutFlip,
+      });
+      moyiFaceActive = true;
+      applyMainWindowChrome();
+      return status;
+    }
+  );
+  ipcMain.handle('moyi:hide', async (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      throw new Error('无效的墨议请求');
+    }
+    const panel = getMoyiRuntime();
+    moyiFaceActive = false;
+    applyMainWindowChrome();
+    return panel.hideWorkspace();
+  });
+  ipcMain.handle('moyi:toggle-pane', async (event, which: 'nav' | 'aside') => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    const panel = getMoyiRuntime();
+    panel.togglePane(which);
+  });
+  ipcMain.on('moyi:sync-theme', (event, theme: 'light' | 'dark', stylePreset?: 'swiss' | 'craft') => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    currentThemeMode = theme === 'dark' ? 'dark' : 'light';
+    currentStylePreset = stylePreset === 'craft' ? 'craft' : 'swiss';
+    const panel = getMoyiRuntime();
+    panel.syncTheme(currentThemeMode, currentStylePreset);
+    applyMainWindowChrome();
+  });
+  ipcMain.handle('moyi:open-version', async (event, versionId: string) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || typeof versionId !== 'string') {
+      throw new Error('无效的墨议请求');
+    }
+    const panel = getMoyiRuntime();
+    const status = await panel.showWorkspace(mainWindow, dbStore, broadcastEvent, {
+      versionId,
+      theme: currentThemeMode,
+      stylePreset: currentStylePreset,
+      onHostStatus: forwardMoyiStatus,
+      onShortcutFlip: forwardMoyiShortcutFlip,
+    });
+    moyiFaceActive = true;
+    applyMainWindowChrome();
+    return Boolean(status);
+  });
   ipcMain.handle('work:index', () => workIndex(dbStore.db));
   ipcMain.handle('work:task', (_e, id: string) => workTask(dbStore.db,id));
   ipcMain.handle('work:source', (_e, id: string) => sourceBytes(dbStore,id));
@@ -895,14 +1020,14 @@ function registerIpcHandlers(): void {
   ipcMain.on('desktop:setThemeColor', (_e, theme: 'light' | 'dark', stylePreset?: 'swiss' | 'craft') => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const preset = stylePreset || settingsStore.get().stylePreset || 'swiss';
-    const colors = getTitleBarColors(theme, preset);
-    mainWindow.setBackgroundColor(colors.bg);
-    if (process.platform === 'win32') {
-      mainWindow.setTitleBarOverlay({
-        color: colors.bg,
-        symbolColor: colors.symbol,
-        height: 36,
-      });
+    currentThemeMode = theme === 'dark' ? 'dark' : 'light';
+    currentStylePreset = preset === 'craft' ? 'craft' : 'swiss';
+    applyMainWindowChrome();
+    try {
+      const panel = getMoyiRuntime();
+      panel.syncTheme(currentThemeMode, currentStylePreset);
+    } catch {
+      // Ignore if Moyi runtime is not present
     }
   });
 }
@@ -912,7 +1037,13 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => showAndFocusWindow());
+  app.on('second-instance', (_event, argv) => {
+    showAndFocusWindow();
+    if (argv.includes('--moyi')) {
+      requestMoyi = true;
+      deliverMoyiRequest();
+    }
+  });
 
   app.whenReady().then(() => {
     const dataDir = resolveDataDir();

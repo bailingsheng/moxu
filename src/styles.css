@@ -397,11 +397,275 @@ select {
 }
 
 .sidebar-header {
-  padding: 16px 14px 10px;
+  height: 50px;
+  padding: 0 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-shrink: 0;
+}
+
+.brand-slot-spacer {
+  width: 98px;
+  height: 32px;
+  flex-shrink: 0;
+}
+
+/* ==================== 3D DOUBLE-SIDED BRAND SEAL (墨序 M ⇄ 墨议 Y) ==================== */
+.brand-flip-dock {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 50px;
+  padding-left: 10px;
+  display: flex;
+  align-items: center;
+  z-index: 42;
+  pointer-events: none;
+}
+
+.electron-mac .brand-flip-dock {
+  padding-left: 76px;
+}
+
+.brand-flip-btn {
+  pointer-events: auto;
+  position: relative;
+  height: 36px;
+  width: 98px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  cursor: pointer;
+  perspective: 720px;
+  transition: background 140ms ease;
+}
+
+.brand-flip-btn:hover {
+  background: var(--bg-hover);
+}
+
+.brand-flip-btn:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.brand-flip-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.brand-flip-btn:hover .brand-flip-card:not(.is-flipped) {
+  transform: rotateY(10deg);
+}
+
+.brand-flip-card.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.brand-flip-btn:hover .brand-flip-card.is-flipped {
+  transform: rotateY(170deg);
+}
+
+.brand-flip-face {
+  position: absolute;
+  inset: 0;
+  padding: 0 8px 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  font-weight: 650;
+  font-size: 18px;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.brand-flip-face.is-back {
+  transform: rotateY(180deg);
+}
+
+.brand-seal-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.brand-seal-indicator {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: #c83e2b;
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+  pointer-events: none;
+}
+
+.brand-seal-indicator.is-busy {
+  animation: sealBreathe 1.6s ease-in-out infinite;
+}
+
+.brand-seal-indicator.is-unread {
+  animation: sealFlash 1.1s cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+@keyframes sealBreathe {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+@keyframes sealFlash {
+  0% {
+    transform: scale(0.7);
+    box-shadow: 0 0 0 0 rgba(200, 62, 43, 0.7), 0 0 0 1.5px var(--bg-sidebar);
+  }
+  50% {
+    transform: scale(1.22);
+    box-shadow: 0 0 0 7px rgba(200, 62, 43, 0), 0 0 0 1.5px var(--bg-sidebar);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(200, 62, 43, 0), 0 0 0 1.5px var(--bg-sidebar);
+  }
+}
+
+.brand-seal-name {
+  line-height: 1;
+}
+
+.brand-flip-cue {
+  margin-left: 2px;
+  color: var(--text-faint);
+  opacity: 0.58;
+  flex-shrink: 0;
+  transition: opacity 150ms ease, color 150ms ease, transform 180ms ease;
+}
+
+.brand-flip-btn:hover .brand-flip-cue {
+  opacity: 1;
+  color: var(--text-secondary);
+  transform: scale(1.06);
+}
+
+/* ==================== MOYI SHARED HOST SHELL (50px TOPBAR) ==================== */
+.moyi-host-shell {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-sidebar);
+  animation: fadeIn 180ms ease;
+}
+
+.moyi-host-topbar {
+  height: 50px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  position: relative;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.electron-win .moyi-host-topbar {
+  padding-right: 148px;
+}
+
+.moyi-host-left-spacer {
+  width: 118px;
+  flex-shrink: 0;
+}
+
+.moyi-host-center {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(44%, 460px);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.moyi-host-center-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.moyi-host-session-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.moyi-host-busy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.moyi-host-busy-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: #c83e2b;
+  animation: sealBreathe 1.4s ease-in-out infinite;
+}
+
+.moyi-host-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.moyi-host-pane-btn.is-collapsed {
+  color: var(--text-faint);
+}
+
+.moyi-host-body {
+  flex: 1;
+  min-height: 0;
+  background: var(--bg-sidebar);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brand-flip-card,
+  .moyi-host-shell {
+    transition: none !important;
+    animation: none !important;
+  }
 }
 
 .brand {
