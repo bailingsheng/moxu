@@ -409,15 +409,14 @@ select {
 .brand-flip-btn {
   position: relative;
   height: 36px;
-  width: 98px;
-  margin-left: -4px;
-  padding: 0;
+  margin-left: -6px;
+  padding: 0 8px 0 6px;
   border: none;
   border-radius: var(--radius-md);
   background: transparent;
   cursor: pointer;
-  perspective: 720px;
-  transition: background 140ms ease;
+  perspective: 640px;
+  transition: background 150ms ease;
 }
 
 .brand-flip-btn:hover {
@@ -429,45 +428,83 @@ select {
   outline-offset: 2px;
 }
 
+.brand-flip-btn.is-waking .brand-flip-card {
+  animation: brandWaking 0.9s ease-in-out infinite;
+}
+
+@keyframes brandWaking {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.56;
+    transform: scale(0.96);
+  }
+}
+
 .brand-flip-card {
-  position: relative;
-  display: block;
-  width: 100%;
-  height: 100%;
-  transform-style: preserve-3d;
-  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 650;
+  font-size: 18px;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  white-space: nowrap;
+  transform-origin: center center;
+  transform: rotateY(0deg);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
 }
 
 .brand-flip-card.no-transition {
   transition: none !important;
 }
 
-.brand-flip-btn:hover .brand-flip-card:not(.is-flipped) {
-  transform: rotateY(10deg);
+.brand-flip-btn:hover .brand-flip-card:not(.is-departing):not(.is-arriving-start) {
+  transform: rotateY(6deg);
 }
 
-.brand-flip-card.is-flipped {
-  transform: rotateY(180deg);
+.brand-flip-card.is-departing {
+  transform: rotateY(90deg);
+  opacity: 0.72;
+  transition: transform 115ms cubic-bezier(0.4, 0, 1, 1), opacity 115ms ease-in;
 }
 
-.brand-flip-face {
-  position: absolute;
-  inset: 0;
-  padding: 0 8px 0 4px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-  font-weight: 650;
-  font-size: 18px;
-  letter-spacing: -0.02em;
-  color: var(--text-primary);
-  white-space: nowrap;
+.brand-flip-card.is-arriving-start {
+  transform: rotateY(90deg);
+  opacity: 0.72;
 }
 
-.brand-flip-face.is-back {
-  transform: rotateY(180deg);
+.brand-flip-card.is-arriving {
+  transform: rotateY(0deg);
+  opacity: 1;
+  transition: transform 175ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms ease-out;
+}
+
+/* Soft paper cross-dissolve lift during half-flip handoff */
+.app-shell > :not(.sidebar) {
+  transition: opacity 150ms ease, transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-shell.suite-departing > :not(.sidebar) {
+  opacity: 0.92;
+  transform: scale(0.996);
+}
+
+.app-shell.suite-arriving > :not(.sidebar) {
+  animation: suitePaperSettle 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes suitePaperSettle {
+  from {
+    opacity: 0.92;
+    transform: scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .brand-seal-icon-wrap {
@@ -528,23 +565,11 @@ select {
   line-height: 1;
 }
 
-.brand-flip-cue {
-  margin-left: 2px;
-  color: var(--text-faint);
-  opacity: 0.58;
-  flex-shrink: 0;
-  transition: opacity 150ms ease, color 150ms ease, transform 180ms ease;
-}
-
-.brand-flip-btn:hover .brand-flip-cue {
-  opacity: 1;
-  color: var(--text-secondary);
-  transform: scale(1.06);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .brand-flip-card {
+  .brand-flip-card,
+  .app-shell > :not(.sidebar) {
     transition: none !important;
+    animation: none !important;
   }
 }
 

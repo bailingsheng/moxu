@@ -35,9 +35,11 @@ import { SettingsStore } from './settings.js';
 import { registerAllShortcuts } from './shortcuts.js';
 import { FolderWatcherService } from '../core/watcher.js';
 import {
-  activatePeer,
   discoverPeer,
+  ensurePeerRunning,
   notifyPeerIfRunning,
+  pingPeerRuntime,
+  requestPeerEndpoint,
   resolveRegistryDir,
   startSuiteBridgeServer,
   watchPeerInstall,
@@ -114,8 +116,39 @@ function broadcastEvent(evt: WorkbenchEvent): void {
   }
 }
 
+function safeSetOpacity(target: BrowserWindow | null, value: number): void {
+  if (!target || target.isDestroyed()) return;
+  try {
+    target.setOpacity(Math.max(0, Math.min(1, value)));
+  } catch {
+    // Ignore on window managers without opacity support
+  }
+}
+
+async function fadeInWindow(target: BrowserWindow): Promise<void> {
+  if (target.isDestroyed()) return;
+  try {
+    safeSetOpacity(target, 0);
+    if (target.isMinimized()) target.restore();
+    target.show();
+    target.setAlwaysOnTop(true);
+    target.focus();
+    target.moveTop();
+    target.setAlwaysOnTop(false);
+    const steps = [0.18, 0.4, 0.64, 0.84, 0.96, 1];
+    for (const alpha of steps) {
+      await new Promise((r) => setTimeout(r, 16));
+      if (target.isDestroyed()) return;
+      safeSetOpacity(target, alpha);
+    }
+  } finally {
+    safeSetOpacity(target, 1);
+  }
+}
+
 function showAndFocusWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  safeSetOpacity(mainWindow, 1);
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   // Punch through Windows foreground lock when waking from tray or second-instance launch
@@ -992,20 +1025,38 @@ function registerIpcHandlers(): void {
 
     suiteFlipping = true;
     try {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('suite:flip-anim', 'to-peer');
+      let runtime = await pingPeerRuntime(suiteRegistryDir, PEER_APP_ID);
+      if (!runtime) {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('suite:flip-anim', 'waking');
+        }
+        runtime = await ensurePeerRunning(suiteRegistryDir, PEER_APP_ID);
       }
+
+      // First half-beat (0deg -> +90deg) while peer is already warm & ready
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('suite:flip-anim', 'depart');
+      }
+      await new Promise((r) => setTimeout(r, 115));
+
       const theme = opts?.theme || currentThemeMode;
       const stylePreset = opts?.stylePreset || currentStylePreset;
-      await activatePeer(suiteRegistryDir, PEER_APP_ID, {
-        from: 'moxu',
-        bounds: getMainBounds(),
-        theme,
-        stylePreset,
-        action,
-        payload,
-      });
-      await new Promise((r) => setTimeout(r, 90));
+      await requestPeerEndpoint(
+        runtime,
+        'POST',
+        '/activate',
+        {
+          from: 'moxu',
+          bounds: getMainBounds(),
+          theme,
+          stylePreset,
+          action,
+          payload,
+        },
+        4500
+      );
+
+      // Peer is now 100% opaque at identical bounds -> hide Moxu silently with zero flash
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.hide();
         mainWindow.webContents.send('suite:flip-anim', 'reset');
@@ -1178,7 +1229,7 @@ if (!gotLock) {
             stylePreset: currentStylePreset,
             inboxDir,
           }),
-          onActivate: (req) => {
+          onActivate: async (req) => {
             activatedBySuiteHandoff = true;
             currentPeerInfo = discoverPeer(suiteRegistryDir, PEER_APP_ID);
             if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1190,18 +1241,24 @@ if (!gotLock) {
                 });
               }
               const clamped = clampIncomingBounds(req.bounds);
-              if (clamped) {
-                if (mainWindow.isMaximized() && !clamped.maximized) mainWindow.unmaximize();
-                mainWindow.setBounds({
-                  x: clamped.x,
-                  y: clamped.y,
-                  width: clamped.width,
-                  height: clamped.height,
-                });
-                if (clamped.maximized && !mainWindow.isMaximized()) mainWindow.maximize();
+              try {
+                // Zero opacity BEFORE bounds/maximize/restore so Windows never flashes an opaque frame before fading in
+                safeSetOpacity(mainWindow, 0);
+                if (clamped) {
+                  if (mainWindow.isMaximized() && !clamped.maximized) mainWindow.unmaximize();
+                  mainWindow.setBounds({
+                    x: clamped.x,
+                    y: clamped.y,
+                    width: clamped.width,
+                    height: clamped.height,
+                  });
+                  if (clamped.maximized && !mainWindow.isMaximized()) mainWindow.maximize();
+                }
+                mainWindow.webContents.send('suite:flip-anim', 'arrive');
+                await fadeInWindow(mainWindow);
+              } finally {
+                safeSetOpacity(mainWindow, 1);
               }
-              mainWindow.webContents.send('suite:flip-anim', 'arrive');
-              showAndFocusWindow();
             }
             return { visible: true };
           },

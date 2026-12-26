@@ -85,8 +85,8 @@ contextBridge.exposeInMainWorld('inkSuite', {
     ipcRenderer.on('suite:peer-status', handler);
     return () => ipcRenderer.removeListener('suite:peer-status', handler);
   },
-  onFlipAnim: (cb: (dir: 'to-peer' | 'arrive' | 'reset') => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, dir: 'to-peer' | 'arrive' | 'reset') => cb(dir);
+  onFlipAnim: (cb: (dir: 'waking' | 'depart' | 'arrive' | 'reset') => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, dir: 'waking' | 'depart' | 'arrive' | 'reset') => cb(dir);
     ipcRenderer.on('suite:flip-anim', handler);
     return () => ipcRenderer.removeListener('suite:flip-anim', handler);
   },

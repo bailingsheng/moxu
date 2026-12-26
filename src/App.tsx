@@ -296,11 +296,20 @@ export function App() {
         setSuitePulseKey((k) => k + 1);
       }
     });
+    let arriveResetTimer: number | null = null;
     const unsubFlip = suite.onFlipAnim((dir) => {
-      if (dir === 'to-peer') setSuiteFlipAnim('to-peer');
+      if (arriveResetTimer !== null) {
+        window.clearTimeout(arriveResetTimer);
+        arriveResetTimer = null;
+      }
+      if (dir === 'waking') setSuiteFlipAnim('waking');
+      else if (dir === 'depart') setSuiteFlipAnim('depart');
       else if (dir === 'arrive') {
         setSuiteFlipAnim('arrive');
-        window.setTimeout(() => setSuiteFlipAnim('idle'), 340);
+        arriveResetTimer = window.setTimeout(() => {
+          arriveResetTimer = null;
+          setSuiteFlipAnim('idle');
+        }, 240);
       } else {
         setSuiteFlipAnim('idle');
       }
@@ -316,6 +325,7 @@ export function App() {
       }
     });
     return () => {
+      if (arriveResetTimer !== null) window.clearTimeout(arriveResetTimer);
       unsubPeer();
       unsubStatus();
       unsubFlip();
@@ -1089,6 +1099,8 @@ export function App() {
     'app-shell',
     sidebarHidden ? 'nav-collapsed' : '',
     focused ? 'reading-focus' : '',
+    suiteFlipAnim === 'depart' ? 'suite-departing' : '',
+    suiteFlipAnim === 'arrive' ? 'suite-arriving' : '',
     isWinElectron ? 'electron-win' : '',
     isMacElectron ? 'electron-mac' : '',
   ]

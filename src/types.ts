@@ -28,7 +28,7 @@ export interface InkSuiteBridge {
   }) => Promise<{ ok: boolean }>;
   onPeerChanged: (cb: (peer: InkSuitePeerInfo | null) => void) => () => void;
   onPeerStatus: (cb: (status: InkSuitePeerStatus) => void) => () => void;
-  onFlipAnim: (cb: (dir: 'to-peer' | 'arrive' | 'reset') => void) => () => void;
+  onFlipAnim: (cb: (dir: 'waking' | 'depart' | 'arrive' | 'reset') => void) => () => void;
   onThemeSync: (cb: (sync: { theme?: 'light' | 'dark'; stylePreset?: AppStylePreset }) => void) => () => void;
 }
 
