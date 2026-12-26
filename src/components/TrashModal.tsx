@@ -3,11 +3,15 @@ import { X, Trash2, RotateCcw } from 'lucide-react';
 import type { AppLocale, TrashItem } from '../types';
 import { api } from '../api';
 import { formatDateTime, formatRelativeTime, getModelColor } from '../utils';
+import { SettingsPaneHead } from './settingsTips';
 
 interface TrashPanelProps {
   active?: boolean;
   embedded?: boolean;
   locale: AppLocale;
+  showFirstTimeTip?: boolean;
+  onDismissTip?: () => void;
+  onOpenHelp?: () => void;
   onTrashChanged?: (restored?: { docId?: string; versionId?: string }) => Promise<void> | void;
   onOpenRestored?: (target: { docId: string; versionId?: string }) => void;
   onToast: (msg: string, action?: { label: string; onClick: () => void }) => void;
@@ -17,6 +21,9 @@ export const TrashPanel: React.FC<TrashPanelProps> = ({
   active = true,
   embedded = false,
   locale,
+  showFirstTimeTip = false,
+  onDismissTip,
+  onOpenHelp,
   onTrashChanged,
   onOpenRestored,
   onToast,
@@ -129,17 +136,11 @@ export const TrashPanel: React.FC<TrashPanelProps> = ({
 
   const panelBody = (
     <div className="trash-panel">
-      <div className="trash-toolbar">
-        <span className="trash-summary">
-          {trashItems.length > 0
-            ? isEn
-              ? `${trashItems.length} item(s) · Restore anytime`
-              : `共 ${trashItems.length} 项 · 可随时恢复至原列表`
-            : isEn
-              ? 'Deleted documents and versions are kept here until permanently removed.'
-              : '删除的文档与历史版本会暂存在此，可随时恢复。'}
-        </span>
-        {trashItems.length > 0 && (
+      {trashItems.length > 0 && (
+        <div className="trash-toolbar">
+          <span className="trash-summary">
+            {isEn ? `${trashItems.length} item(s)` : `共 ${trashItems.length} 项`}
+          </span>
           <button
             type="button"
             className="btn-outline trash-empty-btn"
@@ -149,8 +150,8 @@ export const TrashPanel: React.FC<TrashPanelProps> = ({
             <Trash2 size={13} />
             <span>{isEn ? 'Empty Trash' : '清空回收站'}</span>
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
       {loading && trashItems.length === 0 ? (
         <div className="trash-empty">
@@ -163,11 +164,6 @@ export const TrashPanel: React.FC<TrashPanelProps> = ({
           </div>
           <div className="empty-title" style={{ fontSize: 13.5 }}>
             {isEn ? 'Trash is empty' : '回收站为空'}
-          </div>
-          <div className="trash-empty-desc">
-            {isEn
-              ? 'When you delete a document or version, it moves here first so nothing is lost by accident.'
-              : '误删的文档或历史版本会先移入这里，不会立即彻底清除。'}
           </div>
         </div>
       ) : (
@@ -247,14 +243,20 @@ export const TrashPanel: React.FC<TrashPanelProps> = ({
   if (embedded) {
     return (
       <div className="settings-pane-content">
-        <div className="settings-pane-head">
-          <h3>{isEn ? 'Trash' : '回收站'}</h3>
-          <p className="settings-pane-subtitle">
-            {isEn
-              ? 'Deleted documents and historical versions stay here until you restore or permanently remove them.'
-              : '误删的文档与历史版本会先暂存在这里，支持随时恢复或彻底清理。'}
-          </p>
-        </div>
+        <SettingsPaneHead
+          title={isEn ? 'Trash' : '回收站'}
+          locale={locale}
+          helpTopic="trash"
+          onOpenHelp={onOpenHelp ? () => onOpenHelp() : undefined}
+          firstTimeTip={
+            showFirstTimeTip
+              ? isEn
+                ? 'Deleted documents and historical versions stay here first — restore anytime or permanently delete.'
+                : '删除的文档与历史版本会先暂存在此，可随时恢复至原列表或彻底清理。'
+              : undefined
+          }
+          onDismissTip={onDismissTip}
+        />
         {panelBody}
       </div>
     );

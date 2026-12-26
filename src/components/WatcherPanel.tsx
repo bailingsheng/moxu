@@ -3,10 +3,14 @@ import { RefreshCw, Trash2, FolderOpen, ChevronRight } from 'lucide-react';
 import type { AppLocale, WatcherFolder } from '../types';
 import { api, isElectronApp } from '../api';
 import { formatVersionTime } from '../utils';
+import { SettingsPaneHead } from './settingsTips';
 
 interface WatcherPanelProps {
   locale: AppLocale;
   watchers: WatcherFolder[];
+  showFirstTimeTip?: boolean;
+  onDismissTip?: () => void;
+  onOpenHelp?: () => void;
   onRefresh: () => Promise<void>;
   onToast: (msg: string) => void;
 }
@@ -25,6 +29,9 @@ function splitFolderPath(raw: string): { parent: string; sep: string; leaf: stri
 export const WatcherPanel: React.FC<WatcherPanelProps> = ({
   locale,
   watchers,
+  showFirstTimeTip = false,
+  onDismissTip,
+  onOpenHelp,
   onRefresh,
   onToast,
 }) => {
@@ -107,14 +114,20 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
 
   return (
     <div className="settings-pane-content">
-      <div className="settings-pane-head">
-        <h3>{isEn ? 'Folder Watcher' : '目录监听'}</h3>
-        <p className="settings-pane-subtitle">
-          {isEn
-            ? 'Keep old versions even when files are overwritten — once content changes settle after saving, Moxu keeps a new version (rapid consecutive saves may be merged).'
-            : '覆盖保存也不丢旧版本。内容变化并保存稳定后，墨序会自动保留新版本，连续快速保存可能合并。'}
-        </p>
-      </div>
+      <SettingsPaneHead
+        title={isEn ? 'Folder Watcher' : '目录监听'}
+        locale={locale}
+        helpTopic="watch"
+        onOpenHelp={onOpenHelp ? () => onOpenHelp() : undefined}
+        firstTimeTip={
+          showFirstTimeTip
+            ? isEn
+              ? 'Keep old versions even when files are overwritten (rapid saves may merge). Supports Markdown, Word (.docx), PDF, Excel, PowerPoint, code & images.'
+              : '覆盖保存也不丢旧版本（保存稳定后自动留版，连续快速保存可能合并）。支持 Markdown、Word (.docx)、PDF、表格、演示稿、代码与图片。'
+            : undefined
+        }
+        onDismissTip={onDismissTip}
+      />
 
       <form className="watcher-add-form" onSubmit={handleAdd}>
         <div className="watcher-add-row">
@@ -150,12 +163,6 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
           >
             {adding ? (isEn ? 'Adding...' : '添加中...') : isEn ? 'Add' : '添加'}
           </button>
-        </div>
-
-        <div className="watcher-formats-note">
-          {isEn
-            ? 'Supported: Markdown, Word (.docx), PDF, Excel, PowerPoint, code & images'
-            : '支持格式：Markdown、Word (.docx)、PDF、表格、演示稿、代码与图片'}
         </div>
 
         <div className="watcher-advanced">
@@ -205,9 +212,7 @@ export const WatcherPanel: React.FC<WatcherPanelProps> = ({
 
         {watchers.length === 0 ? (
           <div className="watcher-empty-hint">
-            {isEn
-              ? 'No folders watched yet. Once added, Moxu automatically records content changes to your timeline.'
-              : '暂未配置监听目录。添加目录后，墨序会自动记录文件内容的变化。'}
+            {isEn ? 'No watched folders yet' : '暂未配置监听目录'}
           </div>
         ) : (
           <div className="watcher-folder-list">

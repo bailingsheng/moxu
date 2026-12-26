@@ -23,6 +23,7 @@ import {
   Trash2,
   Database,
   RotateCcw,
+  HelpCircle,
 } from 'lucide-react';
 import type {
   AppLocale,
@@ -43,8 +44,17 @@ import {
 } from '../../shared/sendName';
 import { WatcherPanel } from './WatcherPanel';
 import { TrashPanel } from './TrashModal';
+import { HelpPanel } from './HelpPanel';
+import {
+  hasSeenSettingsTip,
+  isSettingsTipKey,
+  markSettingsTipSeen,
+  resetSettingsTips,
+  SettingsPaneHead,
+  type SettingsTipKey,
+} from './settingsTips';
 
-export type SettingsCategory = 'watch' | 'appearance' | 'workspace' | 'templates' | 'trash' | 'data';
+export type SettingsCategory = 'watch' | 'appearance' | 'workspace' | 'templates' | 'trash' | 'data' | 'help';
 
 interface SettingsModalProps {
   open: boolean;
@@ -109,6 +119,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const isEn = locale === 'en';
   const [activeTab, setActiveTab] = useState<SettingsCategory>(initialTab);
+  const [visibleTip, setVisibleTip] = useState<SettingsTipKey | null>(null);
+  const [helpAnchor, setHelpAnchor] = useState<SettingsTipKey | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [integration, setIntegration] = useState<IntegrationInfo | null>(null);
   const [copiedMcp, setCopiedMcp] = useState(false);
@@ -126,21 +138,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [tplPattern, setTplPattern] = useState('{标题}_{日期}');
   const patternInputRef = useRef<HTMLInputElement>(null);
   const settingsScrollRef = useRef<HTMLDivElement>(null);
+  const wasOpenRef = useRef(false);
+  const prevTabRef = useRef<SettingsCategory | null>(null);
   const desktop = isElectronApp();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!open) return;
-    setActiveTab(initialTab);
-  }, [open, initialTab]);
+    if (!open) {
+      wasOpenRef.current = false;
+      prevTabRef.current = null;
+      setVisibleTip(null);
+      setHelpAnchor(null);
+      return;
+    }
+
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      prevTabRef.current = null;
+      setHelpAnchor(null);
+      if (activeTab !== initialTab) {
+        setActiveTab(initialTab);
+        return;
+      }
+    }
+
+    if (prevTabRef.current === activeTab) return;
+    prevTabRef.current = activeTab;
+
+    if (isSettingsTipKey(activeTab) && !hasSeenSettingsTip(activeTab)) {
+      markSettingsTipSeen(activeTab);
+      setVisibleTip(activeTab);
+    } else {
+      setVisibleTip(null);
+    }
+  }, [open, activeTab, initialTab]);
 
   useLayoutEffect(() => {
-    if (!open) return;
-    if (settingsScrollRef.current) {
-      settingsScrollRef.current.scrollTop = 0;
+    if (!open || !settingsScrollRef.current) return;
+    if (activeTab === 'help' && helpAnchor) {
+      const el = settingsScrollRef.current.querySelector(
+        `[data-help-topic="${helpAnchor}"]`
+      ) as HTMLElement | null;
+      if (el) {
+        settingsScrollRef.current.scrollTop = el.offsetTop < 100 ? 0 : Math.max(0, el.offsetTop - 20);
+        return;
+      }
     }
-  }, [activeTab, open]);
+    settingsScrollRef.current.scrollTop = 0;
+  }, [activeTab, open, helpAnchor]);
 
   useEffect(() => {
     if (!open) return;
@@ -316,6 +362,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'data', icon: <Database size={15} />, label: isEn ? 'Data & Backup' : '数据与备份' },
   ];
 
+  const openHelpTopic = (topic: SettingsTipKey) => {
+    setHelpAnchor(topic);
+    setActiveTab('help');
+  };
+
+  const handleResetFirstTimeTips = () => {
+    resetSettingsTips();
+    onToast(
+      isEn
+        ? 'First-time tips reset — they will appear once on next visit'
+        : '已重置初次提示，下次进入各设置页时将重新显示一次'
+    );
+  };
+
   const activeWatchersCount = watchers.filter((w) => w.enabled && w.active).length;
 
   return (
@@ -337,7 +397,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 role="tab"
                 aria-selected={activeTab === cat.id}
                 className={`settings-nav-btn ${activeTab === cat.id ? 'active' : ''}`}
-                onClick={() => setActiveTab(cat.id)}
+                onClick={() => {
+                  setHelpAnchor(null);
+                  setActiveTab(cat.id);
+                }}
               >
                 {cat.icon}
                 <span className="settings-nav-label">{cat.label}</span>
@@ -354,6 +417,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </button>
             ))}
+
+            <div className="settings-nav-help-wrap">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'help'}
+                className={`settings-nav-btn ${activeTab === 'help' ? 'active' : ''}`}
+                onClick={() => {
+                  setHelpAnchor(null);
+                  setActiveTab('help');
+                }}
+              >
+                <HelpCircle size={15} />
+                <span className="settings-nav-label">{isEn ? 'Help' : '帮助'}</span>
+              </button>
+            </div>
           </div>
         </aside>
 
@@ -376,14 +455,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 {/* Color Mode (Light / Dark / System) */}
                 <div className="settings-flat-row">
-                  <div>
-                    <div className="settings-label">{isEn ? 'Theme Mode' : '色彩模式'}</div>
-                    <div className="settings-desc">
-                      {isEn
-                        ? 'Choose light, dark, or match your operating system automatically'
-                        : '支持浅色、深色，或随系统外观自动切换'}
-                    </div>
-                  </div>
+                  <div className="settings-label">{isEn ? 'Theme Mode' : '色彩模式'}</div>
                   <div className="segmented-mini settings-theme-seg">
                     {(
                       [
@@ -492,14 +564,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 {/* Interface Language */}
                 <div className="settings-flat-row">
-                  <div>
-                    <div className="settings-label">
-                      <Globe size={14} />
-                      {isEn ? 'Interface Language' : '界面语言'}
-                    </div>
-                    <div className="settings-desc">
-                      {isEn ? 'Switch between Simplified Chinese and English' : '支持中英文界面即时切换'}
-                    </div>
+                  <div className="settings-label">
+                    <Globe size={14} />
+                    {isEn ? 'Interface Language' : '界面语言'}
                   </div>
                   <div className="segmented-mini">
                     <button
@@ -529,24 +596,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {activeTab === 'workspace' && (
               <div className="settings-pane-content">
-                <div className="settings-pane-head">
-                  <h3>{isEn ? 'Workspace' : '工作区'}</h3>
-                  <p className="settings-pane-subtitle">
-                    {isEn
-                      ? 'Hiding a module only simplifies the sidebar — all projects, collections, and tasks remain safely stored.'
-                      : '关闭模块仅隐藏侧栏入口，所有项目、资料集与任务数据都会完整保留。'}
-                  </p>
-                </div>
+                <SettingsPaneHead
+                  title={isEn ? 'Workspace' : '工作区'}
+                  locale={locale}
+                  helpTopic="workspace"
+                  onOpenHelp={openHelpTopic}
+                  firstTimeTip={
+                    visibleTip === 'workspace'
+                      ? isEn
+                        ? 'Hiding a module only simplifies the sidebar — all projects, collections, and tasks remain safely stored.'
+                        : '关闭模块仅隐藏侧栏入口，所有项目、资料集与任务数据都会完整保留。'
+                      : undefined
+                  }
+                  onDismissTip={() => setVisibleTip(null)}
+                />
 
                 <div className="settings-flat-row">
-                  <div>
-                    <div className="settings-label">{isEn ? 'Show Project Space' : '显示项目空间'}</div>
-                    <div className="settings-desc">
-                      {isEn
-                        ? 'Organize knowledge across multi-collection projects and pinned versions'
-                        : '用项目与资料集整理长期知识体系，支持一篇文档多处归类与固定版本'}
-                    </div>
-                  </div>
+                  <div className="settings-label">{isEn ? 'Show Project Space' : '显示项目空间'}</div>
                   <input
                     type="checkbox"
                     role="switch"
@@ -562,14 +628,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="settings-flat-row">
-                  <div>
-                    <div className="settings-label">{isEn ? 'Show AI Collaboration' : '显示 AI 协作'}</div>
-                    <div className="settings-desc">
-                      {isEn
-                        ? 'Enable Documents ⇄ AI Collab switcher for drafts, handoffs, and multi-step workflows'
-                        : '开启顶部「文档 ⇄ AI 协作」切换，用于草稿存档、换 AI 接力与多步骤工作流'}
-                    </div>
-                  </div>
+                  <div className="settings-label">{isEn ? 'Show AI Collaboration' : '显示 AI 协作'}</div>
                   <input
                     type="checkbox"
                     role="switch"
@@ -590,15 +649,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="settings-section-title">{isEn ? 'Desktop Behavior' : '桌面端行为'}</div>
 
                     <div className="settings-flat-row">
-                      <div>
-                        <div className="settings-label">
-                          {isEn ? 'Minimize to System Tray on Close' : '关闭窗口时最小化到系统托盘'}
-                        </div>
-                        <div className="settings-desc">
-                          {isEn
-                            ? 'Keep folder watchers and global shortcuts active in the background'
-                            : '保持后台目录监听与全局快捷键持续生效'}
-                        </div>
+                      <div className="settings-label">
+                        {isEn ? 'Minimize to System Tray on Close' : '关闭窗口时最小化到系统托盘'}
                       </div>
                       <input
                         type="checkbox"
@@ -610,14 +662,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
 
                     <div className="settings-flat-row">
-                      <div>
-                        <div className="settings-label">{isEn ? 'Launch at System Startup' : '开机自动启动'}</div>
-                        <div className="settings-desc">
-                          {isEn
-                            ? 'Applies when running the packaged desktop installer'
-                            : '打包安装正式版后随系统启动自动后台驻留'}
-                        </div>
-                      </div>
+                      <div className="settings-label">{isEn ? 'Launch at System Startup' : '开机自动启动'}</div>
                       <input
                         type="checkbox"
                         role="switch"
@@ -699,14 +744,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {activeTab === 'templates' && (
               <div className="settings-pane-content">
-                <div className="settings-pane-head">
-                  <h3>{isEn ? 'Send Filename Templates' : '发送模板'}</h3>
-                  <p className="settings-pane-subtitle">
-                    {isEn
-                      ? 'Apply temporary naming patterns when sending or exporting files — your original file names never change.'
-                      : '改名发送时使用模板生成文件名，原文件名保持不变。'}
-                  </p>
-                </div>
+                <SettingsPaneHead
+                  title={isEn ? 'Send Filename Templates' : '发送模板'}
+                  locale={locale}
+                  helpTopic="templates"
+                  onOpenHelp={openHelpTopic}
+                  firstTimeTip={
+                    visibleTip === 'templates'
+                      ? isEn
+                        ? 'Apply temporary naming patterns when sending or exporting — your original file names never change.'
+                        : '改名发送时按模板生成临时文件名，本地原文件名保持不变。点击下方变量标签可插入到光标处。'
+                      : undefined
+                  }
+                  onDismissTip={() => setVisibleTip(null)}
+                />
 
                 {/* Existing Template Selector Chips */}
                 <div className="tpl-chip-bar">
@@ -854,6 +905,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <WatcherPanel
                 locale={locale}
                 watchers={watchers}
+                showFirstTimeTip={visibleTip === 'watch'}
+                onDismissTip={() => setVisibleTip(null)}
+                onOpenHelp={() => openHelpTopic('watch')}
                 onRefresh={onRefreshWatchers}
                 onToast={onToast}
               />
@@ -864,6 +918,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 active={open && activeTab === 'trash'}
                 embedded
                 locale={locale}
+                showFirstTimeTip={visibleTip === 'trash'}
+                onDismissTip={() => setVisibleTip(null)}
+                onOpenHelp={() => openHelpTopic('trash')}
                 onTrashChanged={onTrashChanged}
                 onOpenRestored={onOpenRestored}
                 onToast={onToast}
@@ -872,14 +929,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {activeTab === 'data' && (
               <div className="settings-pane-content">
-                <div className="settings-pane-head">
-                  <h3>{isEn ? 'Data & Backup' : '数据与备份'}</h3>
-                  <p className="settings-pane-subtitle">
-                    {isEn
-                      ? 'Your documents, versions, PDFs, projects, and workflow materials are stored locally with full export freedom.'
-                      : '所有文档、历史版本、PDF、项目资料集与工作流附件均本地存储，支持完整快照备份与安全恢复。'}
-                  </p>
-                </div>
+                <SettingsPaneHead
+                  title={isEn ? 'Data & Backup' : '数据与备份'}
+                  locale={locale}
+                  helpTopic="data"
+                  onOpenHelp={openHelpTopic}
+                  firstTimeTip={
+                    visibleTip === 'data'
+                      ? isEn
+                        ? 'Everything stays stored locally. Full restore automatically saves a safety snapshot of your current data first.'
+                        : '所有文档、历史版本、PDF、项目资料集与工作流附件均本地存储；从备份恢复前会自动保留当前数据的安全副本。'
+                      : undefined
+                  }
+                  onDismissTip={() => setVisibleTip(null)}
+                />
 
                 {desktop && settings ? (
                   <>
@@ -942,11 +1005,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <Archive size={14} />
                         <span>{isEn ? 'Full Backup & Restore' : '完整快照备份与恢复'}</span>
                       </div>
-                      <p className="settings-desc" style={{ marginBottom: 12 }}>
-                        {isEn
-                          ? 'Creates a single .zip archive with SQLite, blobs, PDFs, projects, workflows, and settings.'
-                          : '一键打包数据库、全部历史版本、PDF、项目空间、工作流附件与设置；恢复前会自动保留当前数据的安全副本。'}
-                      </p>
                       <div className="settings-btn-row">
                         <button
                           type="button"
@@ -1034,11 +1092,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <Plug size={14} />
                             <span>{isEn ? 'AI Direct Output (MCP & Inbox)' : 'AI 工具直出接入（MCP / 直出目录）'}</span>
                           </div>
-                          <p className="settings-desc" style={{ marginBottom: 10 }}>
-                            {isEn
-                              ? 'Connect Antigravity, Claude Code, Cursor, or Codex via MCP, or drop files into the Output Inbox.'
-                              : '将 MCP 配置接入 Antigravity / Claude Code / Cursor / Codex，或让脚本输出到内置「直出目录」。'}
-                          </p>
                           <div className="settings-btn-row" style={{ marginBottom: 8 }}>
                             <button
                               type="button"
@@ -1069,11 +1122,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <Archive size={14} />
                       <span>{isEn ? 'Full Backup & Restore' : '完整备份与恢复'}</span>
                     </div>
-                    <p className="settings-desc" style={{ marginBottom: 12, lineHeight: 1.65 }}>
-                      {isEn
-                        ? 'Download a full snapshot (.zip) of SQLite, versions, PDFs, projects, and workflow sources, or restore one safely. Web upload defaults to 1 GiB (adjust MOXU_MAX_BACKUP_MB or use Desktop for larger archives).'
-                        : '导出包含数据库、全部版本、PDF、项目资料集与工作流附件的完整快照（.zip），或随时安全恢复。Web 端默认上传恢复上限为 1 GiB，更大归档可通过服务端 MOXU_MAX_BACKUP_MB 调高上限或改用桌面端。'}
-                    </p>
                     <div className="settings-btn-row">
                       <button
                         type="button"
@@ -1158,24 +1206,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     </div>
 
-                    <div className="settings-section-divider" />
-                    <div className="settings-desc" style={{ lineHeight: 1.65 }}>
-                      {isEn
-                        ? 'Running in Web mode. Install the desktop app (Electron) for system tray, global shortcuts, native drag-out, and Word live auto-versioning.'
-                        : '当前运行在 Web 模式。安装桌面客户端（Electron）可进一步启用系统托盘、全局快捷键、原生文件拖出与 Word 直开自动存版。'}
-                    </div>
-
                     {authEnabled && onLogout && (
-                      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
-                        <button type="button" className="btn-outline" onClick={() => onLogout()}>
-                          <LogOut size={13} />
-                          <span>{isEn ? 'Sign Out' : '退出当前登录'}</span>
-                        </button>
-                      </div>
+                      <>
+                        <div className="settings-section-divider" />
+                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                          <button type="button" className="btn-outline" onClick={() => onLogout()}>
+                            <LogOut size={13} />
+                            <span>{isEn ? 'Sign Out' : '退出当前登录'}</span>
+                          </button>
+                        </div>
+                      </>
                     )}
                   </div>
                 )}
               </div>
+            )}
+
+            {activeTab === 'help' && (
+              <HelpPanel
+                locale={locale}
+                highlightedTopic={helpAnchor}
+                onResetFirstTimeTips={handleResetFirstTimeTips}
+              />
             )}
           </div>
         </div>
