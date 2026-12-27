@@ -174,14 +174,183 @@ export function isPidAlive(pid: number): boolean {
   }
 }
 
+export interface AppLaunchTargetOptions {
+  isPackaged: boolean;
+  executablePath: string;
+  appRoot: string;
+  appId: string;
+  appName: string;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  tempDirs?: string[];
+}
+
+export interface ResolvedAppLaunchTarget {
+  executablePath: string;
+  launchArgs: string[];
+  cwd: string;
+  isPortable: boolean;
+}
+
+function canonicalPath(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+function isSubPathWin(parentDir: string, candidatePath: string): boolean {
+  const parent = canonicalPath(parentDir).toLowerCase().replace(/[\\\/]+$/, '');
+  const child = canonicalPath(candidatePath).toLowerCase();
+  if (!parent || child === parent) return false;
+  return child.startsWith(`${parent}\\`) || child.startsWith(`${parent}/`);
+}
+
+function writeBufferAtomic(filePath: string, data: Buffer): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, data, { flag: 'wx', mode: 0o600 });
+  try {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        fs.renameSync(tmp, filePath);
+        return;
+      } catch (err: unknown) {
+        lastErr = err;
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') break;
+        const waitUntil = Date.now() + 25 * (attempt + 1);
+        while (Date.now() < waitUntil) {
+          // short spin for Windows atomic replace contention
+        }
+      }
+    }
+    throw lastErr;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup errors
+    }
+    throw err;
+  }
+}
+
+export function persistAppIcon(registryDir: string, appId: string, sourceIconPath: string): string {
+  assertValidAppId(appId);
+  if (!sourceIconPath || !path.isAbsolute(sourceIconPath)) return sourceIconPath;
+  try {
+    if (!fs.existsSync(sourceIconPath)) return sourceIconPath;
+    const stat = fs.statSync(sourceIconPath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_ICON_BYTES) return sourceIconPath;
+    const ext = path.extname(sourceIconPath).toLowerCase();
+    if (ext !== '.png' && ext !== '.webp' && ext !== '.svg') return sourceIconPath;
+
+    const cachedPath = path.join(registryDir, 'icons', `${appId}${ext}`);
+    if (canonicalPath(sourceIconPath).toLowerCase() === canonicalPath(cachedPath).toLowerCase()) {
+      return cachedPath;
+    }
+    const bytes = fs.readFileSync(sourceIconPath);
+    let unchanged = false;
+    try {
+      if (fs.existsSync(cachedPath)) {
+        const existing = fs.readFileSync(cachedPath);
+        unchanged = existing.length === bytes.length && existing.equals(bytes);
+      }
+    } catch {
+      unchanged = false;
+    }
+    if (!unchanged) {
+      writeBufferAtomic(cachedPath, bytes);
+    }
+    return cachedPath;
+  } catch {
+    return sourceIconPath;
+  }
+}
+
+export function resolveAppLaunchTarget(opts: AppLaunchTargetOptions): ResolvedAppLaunchTarget {
+  if (!opts.isPackaged) {
+    return {
+      executablePath: opts.executablePath,
+      launchArgs: [opts.appRoot],
+      cwd: opts.appRoot,
+      isPortable: false,
+    };
+  }
+
+  const fallback: ResolvedAppLaunchTarget = {
+    executablePath: opts.executablePath,
+    launchArgs: [],
+    cwd: path.dirname(opts.executablePath),
+    isPortable: false,
+  };
+
+  const platform = opts.platform ?? process.platform;
+  if (platform !== 'win32') return fallback;
+
+  const env = opts.env ?? process.env;
+  const portableFileRaw = (env.PORTABLE_EXECUTABLE_FILE || '').trim();
+  const portableDirRaw = (env.PORTABLE_EXECUTABLE_DIR || '').trim();
+  const portableAppRaw = (env.PORTABLE_EXECUTABLE_APP_FILENAME || '').trim();
+  if (!portableFileRaw || !portableAppRaw || !path.isAbsolute(portableFileRaw) || !/\.exe$/i.test(portableFileRaw)) {
+    return fallback;
+  }
+
+  try {
+    if (!fs.existsSync(portableFileRaw) || !fs.statSync(portableFileRaw).isFile()) return fallback;
+  } catch {
+    return fallback;
+  }
+
+  const resolvedPortable = canonicalPath(portableFileRaw);
+  const resolvedExec = canonicalPath(opts.executablePath);
+  if (resolvedPortable.toLowerCase() === resolvedExec.toLowerCase()) return fallback;
+
+  if (portableDirRaw) {
+    if (canonicalPath(portableDirRaw).toLowerCase() !== path.dirname(resolvedPortable).toLowerCase()) {
+      return fallback;
+    }
+  }
+
+  // Verify the inherited portable env belongs to THIS app (not a portable peer that spawned us)
+  const innerBase = path.basename(resolvedExec, path.extname(resolvedExec)).toLowerCase();
+  const portableAppNorm = portableAppRaw.replace(/\.exe$/i, '').toLowerCase();
+  const allowedNames = new Set(
+    [innerBase, opts.appName.trim().toLowerCase(), opts.appId.trim().toLowerCase()].filter(Boolean)
+  );
+  if (!allowedNames.has(portableAppNorm)) {
+    return fallback;
+  }
+
+  // NSIS portable wrappers always extract the inner exe under Windows TEMP (never permanent install dirs)
+  const tempRoots = [env.TEMP, env.TMP, os.tmpdir(), ...(opts.tempDirs || [])].filter(
+    (d): d is string => typeof d === 'string' && d.trim().length > 0
+  );
+  if (!tempRoots.some((root) => isSubPathWin(root, resolvedExec))) {
+    return fallback;
+  }
+
+  return {
+    executablePath: resolvedPortable,
+    launchArgs: [],
+    cwd: path.dirname(resolvedPortable),
+    isPortable: true,
+  };
+}
+
 export function writeInstallRecord(
   registryDir: string,
   record: Omit<SuiteInstallRecord, 'protocol' | 'updatedAt'>
 ): SuiteInstallRecord {
   assertValidAppId(record.id);
+  const persistedIconPath = record.iconPath ? persistAppIcon(registryDir, record.id, record.iconPath) : '';
   const full: SuiteInstallRecord = {
     protocol: INKSUITE_PROTOCOL,
     ...record,
+    iconPath: persistedIconPath,
     updatedAt: Date.now(),
   };
   writeJsonAtomic(installFilePath(registryDir, record.id), full);
@@ -594,6 +763,10 @@ export async function ensurePeerRunning(
 
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
+  // Clear NSIS portable wrapper env vars so a portable caller never pollutes an installed/portable peer
+  delete env.PORTABLE_EXECUTABLE_FILE;
+  delete env.PORTABLE_EXECUTABLE_DIR;
+  delete env.PORTABLE_EXECUTABLE_APP_FILENAME;
   if (registryDir) env.INKSUITE_REGISTRY_DIR = registryDir;
 
   const safeCwd = isRealDirectory(install.cwd) ? install.cwd : path.dirname(install.executablePath);
@@ -610,7 +783,7 @@ export async function ensurePeerRunning(
   });
   child.unref();
 
-  const deadline = Date.now() + (opts?.waitTimeoutMs ?? 12000);
+  const deadline = Date.now() + (opts?.waitTimeoutMs ?? 25000);
   while (Date.now() < deadline) {
     if (spawnState.error) {
       throw new Error(`启动「${install.name}」失败：${spawnState.error.message}`);

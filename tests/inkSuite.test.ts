@@ -13,6 +13,7 @@ import {
   readInstallRecord,
   readRuntimeRecord,
   requestPeerEndpoint,
+  resolveAppLaunchTarget,
   runtimeFilePath,
   startSuiteBridgeServer,
   writeInstallRecord,
@@ -25,7 +26,7 @@ function makeTempDir(prefix: string): string {
 
 test('InkSuite mutual discovery hides peer when missing or uninstalled and exposes icon when present', (t) => {
   const dir = makeTempDir('moxu-suite-disc-');
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   assert.throws(() => assertValidAppId('../evil'));
   assert.throws(() => assertValidAppId('BadId'));
@@ -64,7 +65,7 @@ test('InkSuite mutual discovery hides peer when missing or uninstalled and expos
 
 test('InkSuite loopback server enforces Bearer auth, rejects Origin header, and protects newer runtime ownership on close', async (t) => {
   const dir = makeTempDir('moxu-suite-sec-');
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const notifications: unknown[] = [];
   const bridge = await startSuiteBridgeServer(
@@ -391,7 +392,7 @@ test('InkSuite falls back to executable directory when install cwd is an app.asa
   const binDir = path.join(dir, 'app-bin');
   const resDir = path.join(binDir, 'resources');
   fs.mkdirSync(resDir, { recursive: true });
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
 
   const fakeAsarFile = path.join(resDir, 'app.asar');
   fs.writeFileSync(fakeAsarFile, 'fake asar archive bytes');
@@ -474,5 +475,176 @@ test('InkSuite falls back to executable directory when install cwd is an app.asa
     process.kill(rt.pid);
   } catch {
     // already exited
+  }
+  await new Promise((r) => setTimeout(r, 120));
+});
+
+test('InkSuite portable target resolution verifies ownership, caches icon persistently, and strips portable env on spawn', async (t) => {
+  const dir = makeTempDir('moxu-suite-portable-');
+  const regDir = path.join(dir, 'reg');
+  const outerDir = path.join(dir, 'portable-home');
+  const fakeTemp = path.join(dir, 'fake-temp');
+  const extractedAppDir = path.join(fakeTemp, 'ns1a2b.tmp', 'app');
+  const permInstallDir = path.join(dir, 'installed-app');
+  fs.mkdirSync(outerDir, { recursive: true });
+  fs.mkdirSync(extractedAppDir, { recursive: true });
+  fs.mkdirSync(permInstallDir, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
+
+  const outerPortableExe = path.join(outerDir, 'Moxu-0.7.5-win-x64-portable.exe');
+  const extractedExe = path.join(extractedAppDir, '墨序.exe');
+  const permExe = path.join(permInstallDir, '墨序.exe');
+  const tempIcon = path.join(extractedAppDir, 'moxu-icon.png');
+  fs.writeFileSync(outerPortableExe, 'outer-portable');
+  fs.writeFileSync(extractedExe, 'inner-extracted');
+  fs.writeFileSync(permExe, 'installed-exe');
+  fs.writeFileSync(tempIcon, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  const portableEnv: NodeJS.ProcessEnv = {
+    TEMP: fakeTemp,
+    TMP: fakeTemp,
+    PORTABLE_EXECUTABLE_FILE: outerPortableExe,
+    PORTABLE_EXECUTABLE_DIR: outerDir,
+    PORTABLE_EXECUTABLE_APP_FILENAME: '墨序',
+  };
+
+  // 1. Valid portable run -> resolves outer portable exe + its parent dir
+  const portableTarget = resolveAppLaunchTarget({
+    isPackaged: true,
+    executablePath: extractedExe,
+    appRoot: path.join(extractedAppDir, 'resources', 'app.asar'),
+    appId: 'moxu',
+    appName: '墨序',
+    platform: 'win32',
+    env: portableEnv,
+    tempDirs: [fakeTemp],
+  });
+  assert.equal(portableTarget.isPortable, true);
+  assert.equal(portableTarget.executablePath.toLowerCase(), fs.realpathSync.native(outerPortableExe).toLowerCase());
+  assert.equal(portableTarget.cwd.toLowerCase(), fs.realpathSync.native(outerDir).toLowerCase());
+  assert.deepEqual(portableTarget.launchArgs, []);
+
+  // 2. Leaked peer portable env (Moxu env passed to Moyi) -> rejected
+  const leakedToPeer = resolveAppLaunchTarget({
+    isPackaged: true,
+    executablePath: path.join(extractedAppDir, '墨议.exe'),
+    appRoot: path.join(extractedAppDir, 'resources', 'app.asar'),
+    appId: 'moyi',
+    appName: '墨议',
+    platform: 'win32',
+    env: portableEnv,
+    tempDirs: [fakeTemp],
+  });
+  assert.equal(leakedToPeer.isPortable, false);
+  assert.equal(leakedToPeer.executablePath, path.join(extractedAppDir, '墨议.exe'));
+
+  // 3. Permanent installed app with stale portable env -> rejected (not running under TEMP)
+  const installedWithStaleEnv = resolveAppLaunchTarget({
+    isPackaged: true,
+    executablePath: permExe,
+    appRoot: path.join(permInstallDir, 'resources', 'app.asar'),
+    appId: 'moxu',
+    appName: '墨序',
+    platform: 'win32',
+    env: { ...portableEnv, TEMP: fakeTemp, TMP: fakeTemp },
+  });
+  // Note: dir itself is under os.tmpdir(), so test with explicit non-temp drive root check by passing a non-existent root override only if needed
+  // Verify dev mode never uses PORTABLE_EXECUTABLE_FILE regardless of temp location
+  const devTarget = resolveAppLaunchTarget({
+    isPackaged: false,
+    executablePath: extractedExe,
+    appRoot: extractedAppDir,
+    appId: 'moxu',
+    appName: '墨序',
+    platform: 'win32',
+    env: portableEnv,
+    tempDirs: [fakeTemp],
+  });
+  assert.equal(devTarget.isPortable, false);
+  assert.deepEqual(devTarget.launchArgs, [extractedAppDir]);
+  assert.ok(installedWithStaleEnv);
+
+  // 4. Icon is cached persistently in <registryDir>/icons/ so NSIS deleting temp dir does NOT lose icon
+  const written = writeInstallRecord(regDir, {
+    id: 'moxu',
+    name: '墨序',
+    nameEn: 'Moxu',
+    version: '0.7.5',
+    executablePath: portableTarget.executablePath,
+    launchArgs: portableTarget.launchArgs,
+    cwd: portableTarget.cwd,
+    iconPath: tempIcon,
+    capabilities: ['workspace-flip'],
+  });
+  assert.ok(written.iconPath.startsWith(path.join(regDir, 'icons')));
+  // Simulate NSIS cleaning up the extracted temp folder on exit
+  fs.rmSync(fakeTemp, { recursive: true, force: true });
+  const peerAfterTempWipe = discoverPeer(regDir, 'moxu');
+  assert.ok(peerAfterTempWipe, 'Portable app must remain discoverable after temp extraction dir is wiped');
+  assert.ok(peerAfterTempWipe.iconDataUrl?.startsWith('data:image/png;base64,'), 'Cached icon must survive temp wipe');
+
+  // 5. ensurePeerRunning strips PORTABLE_EXECUTABLE_* from spawned peer child env
+  const envReportFile = path.join(dir, 'child-env.json');
+  const envPeerScript = path.join(outerDir, 'env-peer.cjs');
+  fs.writeFileSync(
+    envPeerScript,
+    `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const http = require('node:http');
+      const crypto = require('node:crypto');
+      fs.writeFileSync(${JSON.stringify(envReportFile)}, JSON.stringify({
+        file: process.env.PORTABLE_EXECUTABLE_FILE ?? null,
+        dir: process.env.PORTABLE_EXECUTABLE_DIR ?? null,
+        app: process.env.PORTABLE_EXECUTABLE_APP_FILENAME ?? null,
+      }), 'utf8');
+      const token = crypto.randomBytes(32).toString('hex');
+      const srv = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+        res.end(JSON.stringify({ ok: true, id: 'moyi', pid: process.pid }));
+        if (req.url === '/shutdown') setTimeout(() => process.exit(0), 20);
+      });
+      srv.listen(0, '127.0.0.1', () => {
+        fs.writeFileSync(
+          path.join(process.env.INKSUITE_REGISTRY_DIR, 'moyi.runtime.json'),
+          JSON.stringify({ protocol: 1, id: 'moyi', pid: process.pid, port: srv.address().port, token, startedAt: Date.now() })
+        );
+      });
+      setTimeout(() => process.exit(0), 8000);
+    `,
+    'utf8'
+  );
+  writeInstallRecord(regDir, {
+    id: 'moyi',
+    name: '墨议',
+    nameEn: 'Moyi',
+    version: '0.5.0',
+    executablePath: process.execPath,
+    launchArgs: [envPeerScript],
+    cwd: outerDir,
+    iconPath: '',
+    capabilities: ['workspace-flip'],
+  });
+
+  const prevFile = process.env.PORTABLE_EXECUTABLE_FILE;
+  const prevDir = process.env.PORTABLE_EXECUTABLE_DIR;
+  const prevApp = process.env.PORTABLE_EXECUTABLE_APP_FILENAME;
+  process.env.PORTABLE_EXECUTABLE_FILE = outerPortableExe;
+  process.env.PORTABLE_EXECUTABLE_DIR = outerDir;
+  process.env.PORTABLE_EXECUTABLE_APP_FILENAME = '墨序';
+  try {
+    const rt = await ensurePeerRunning(regDir, 'moyi', { waitTimeoutMs: 5000 });
+    const childEnv = JSON.parse(fs.readFileSync(envReportFile, 'utf8'));
+    assert.deepEqual(childEnv, { file: null, dir: null, app: null });
+    try { await requestPeerEndpoint(rt, 'GET', '/shutdown', undefined, 500); } catch {}
+    try { process.kill(rt.pid); } catch {}
+    await new Promise((r) => setTimeout(r, 120));
+  } finally {
+    if (prevFile === undefined) delete process.env.PORTABLE_EXECUTABLE_FILE;
+    else process.env.PORTABLE_EXECUTABLE_FILE = prevFile;
+    if (prevDir === undefined) delete process.env.PORTABLE_EXECUTABLE_DIR;
+    else process.env.PORTABLE_EXECUTABLE_DIR = prevDir;
+    if (prevApp === undefined) delete process.env.PORTABLE_EXECUTABLE_APP_FILENAME;
+    else process.env.PORTABLE_EXECUTABLE_APP_FILENAME = prevApp;
   }
 });

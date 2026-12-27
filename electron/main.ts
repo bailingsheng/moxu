@@ -40,6 +40,7 @@ import {
   notifyPeerIfRunning,
   pingPeerRuntime,
   requestPeerEndpoint,
+  resolveAppLaunchTarget,
   resolveRegistryDir,
   startSuiteBridgeServer,
   watchPeerInstall,
@@ -1190,14 +1191,21 @@ if (!gotLock) {
     // Register Moxu in InkSuite mutual companion registry & start authenticated loopback bridge
     suiteRegistryDir = resolveRegistryDir();
     try {
+      const launchTarget = resolveAppLaunchTarget({
+        isPackaged: app.isPackaged,
+        executablePath: process.execPath,
+        appRoot: getAppRoot(),
+        appId: 'moxu',
+        appName: '墨序',
+      });
       writeInstallRecord(suiteRegistryDir, {
         id: 'moxu',
         name: '墨序',
         nameEn: 'Moxu',
         version: app.getVersion() || '0.7.5',
-        executablePath: process.execPath,
-        launchArgs: app.isPackaged ? [] : [getAppRoot()],
-        cwd: app.isPackaged ? path.dirname(process.execPath) : getAppRoot(),
+        executablePath: launchTarget.executablePath,
+        launchArgs: launchTarget.launchArgs,
+        cwd: launchTarget.cwd,
         iconPath: getPngIconPath(),
         capabilities: ['workspace-flip', 'save-version', 'archive-chat', 'theme-sync'],
       });
@@ -1371,7 +1379,7 @@ if (!gotLock) {
           if (!activatedBySuiteHandoff && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
             showAndFocusWindow();
           }
-        }, 4000);
+        }, 6000);
       }
     } catch (err) {
       console.warn('[InkSuite] registration failed:', err);
