@@ -75,6 +75,8 @@ let unwatchSuitePeer: (() => void) | null = null;
 let currentPeerInfo: SuitePeerInfo | null = null;
 let currentThemeMode: 'light' | 'dark' = 'light';
 let currentStylePreset: 'swiss' | 'craft' = 'swiss';
+let themeColorInitialized = false;
+let suppressPeerThemeEcho = false;
 let suiteFlipping = false;
 let activatedBySuiteHandoff = false;
 const isSuiteHandoffLaunch = process.argv.includes('--inksuite-handoff');
@@ -1096,8 +1098,15 @@ function registerIpcHandlers(): void {
   ipcMain.on('desktop:setThemeColor', (_e, theme: 'light' | 'dark', stylePreset?: 'swiss' | 'craft') => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const preset = stylePreset || settingsStore.get().stylePreset || 'swiss';
-    currentThemeMode = theme === 'dark' ? 'dark' : 'light';
-    currentStylePreset = preset === 'craft' ? 'craft' : 'swiss';
+    const nextTheme: 'light' | 'dark' = theme === 'dark' ? 'dark' : 'light';
+    const nextPreset: 'swiss' | 'craft' = preset === 'craft' ? 'craft' : 'swiss';
+    const changed =
+      themeColorInitialized && (nextTheme !== currentThemeMode || nextPreset !== currentStylePreset);
+    const shouldEcho = changed && !suppressPeerThemeEcho;
+    themeColorInitialized = true;
+    suppressPeerThemeEcho = false;
+    currentThemeMode = nextTheme;
+    currentStylePreset = nextPreset;
     const colors = getTitleBarColors(currentThemeMode, currentStylePreset);
     mainWindow.setBackgroundColor(colors.bg);
     if (process.platform === 'win32') {
@@ -1108,7 +1117,7 @@ function registerIpcHandlers(): void {
       });
     }
     suiteBridge?.updateRuntimeMeta({ theme: currentThemeMode, stylePreset: currentStylePreset });
-    if (suiteRegistryDir) {
+    if (shouldEcho && suiteRegistryDir) {
       void notifyPeerIfRunning(suiteRegistryDir, PEER_APP_ID, {
         from: 'moxu',
         type: 'theme-sync',
@@ -1240,6 +1249,11 @@ if (!gotLock) {
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('suite:peer-changed', currentPeerInfo);
               if (req.theme || req.stylePreset) {
+                const incomingTheme = req.theme === 'dark' ? 'dark' : req.theme === 'light' ? 'light' : currentThemeMode;
+                const incomingPreset = req.stylePreset === 'craft' ? 'craft' : req.stylePreset === 'swiss' ? 'swiss' : currentStylePreset;
+                if (incomingTheme !== currentThemeMode || incomingPreset !== currentStylePreset) {
+                  suppressPeerThemeEcho = true;
+                }
                 mainWindow.webContents.send('suite:theme-sync', {
                   theme: req.theme,
                   stylePreset: req.stylePreset,
@@ -1270,6 +1284,11 @@ if (!gotLock) {
           onNotify: (req) => {
             if (!mainWindow || mainWindow.isDestroyed()) return;
             if (req.type === 'theme-sync' && (req.theme || req.stylePreset)) {
+              const incomingTheme = req.theme === 'dark' ? 'dark' : req.theme === 'light' ? 'light' : currentThemeMode;
+              const incomingPreset = req.stylePreset === 'craft' ? 'craft' : req.stylePreset === 'swiss' ? 'swiss' : currentStylePreset;
+              if (incomingTheme !== currentThemeMode || incomingPreset !== currentStylePreset) {
+                suppressPeerThemeEcho = true;
+              }
               mainWindow.webContents.send('suite:theme-sync', {
                 theme: req.theme,
                 stylePreset: req.stylePreset,
