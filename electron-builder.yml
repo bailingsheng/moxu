@@ -10,6 +10,7 @@ files:
   - package.json
 asar: true
 asarUnpack:
+  - "assets/moxu-icon.png"
   - "dist-electron/mcp-server.cjs"
   - "dist-electron/cli.cjs"
   - "**/node_modules/chokidar/**/*"

@@ -96,6 +96,9 @@ function getIconPath(): string {
 
 function getPngIconPath(): string {
   const candidates = [
+    ...(app.isPackaged
+      ? [path.join(process.resourcesPath || '', 'app.asar.unpacked', 'assets', 'moxu-icon.png')]
+      : []),
     path.join(getAppRoot(), 'assets', 'moxu-icon.png'),
     path.join(process.resourcesPath || '', 'assets', 'moxu-icon.png'),
   ];
@@ -1013,13 +1016,15 @@ function registerIpcHandlers(): void {
       if (!ver || !doc || !doc.versions.some((x) => x.id === ver.id)) {
         throw new Error('原文档或版本已移入回收站');
       }
+      const rawText = ver.content_text || '';
       payload = {
         docId: doc.id,
         versionId: ver.id,
         docTitle: doc.title,
         versionLabel: ver.version_label,
         blobHash: ver.blob_hash,
-        contentText: ver.content_text || '',
+        // Cap astronomically huge plain-text files safely below 16 MB UTF-8 bridge ceiling
+        contentText: rawText.length > 2_000_000 ? rawText.slice(0, 2_000_000) : rawText,
       };
     }
 
@@ -1053,7 +1058,7 @@ function registerIpcHandlers(): void {
           action,
           payload,
         },
-        4500
+        8000
       );
 
       // Peer is now 100% opaque at identical bounds -> hide Moxu silently with zero flash

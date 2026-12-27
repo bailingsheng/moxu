@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import {
+  INKSUITE_PROTOCOL,
+  MAX_BODY_BYTES,
   assertValidAppId,
   discoverPeer,
   readRuntimeRecord,
@@ -265,4 +267,118 @@ test('InkSuite /save-version validates source hash, rejects trashed docs, and sa
       }),
     /回收站/
   );
+});
+
+test('InkSuite v1 protocol compatibility transfers 200k-char Chinese docs and cleanly returns 413 above ceiling', async (t) => {
+  const dir = makeTempDir('moxu-suite-big-');
+  const regDir = path.join(dir, 'reg');
+  const dataDir = path.join(dir, 'data');
+
+  assert.equal(INKSUITE_PROTOCOL, 1);
+  assert.ok(MAX_BODY_BYTES >= 16 * 1024 * 1024);
+
+  const store = new WorkbenchDatabase(dataDir);
+  const { docId, verId } = store.createDocumentWithVersion({
+    title: '超长教材整理',
+    aiModel: 'Antigravity',
+    contentText: '# 目录',
+    fileExt: '.md',
+  });
+  const baseVer = store.getVersionById(verId)!;
+
+  let archivedLength = 0;
+  const bridge = await startSuiteBridgeServer(
+    regDir,
+    'moxu',
+    { theme: 'light', stylePreset: 'swiss' },
+    {
+      getHealth: () => ({ visible: true }),
+      onActivate: () => ({ visible: true }),
+      onSaveVersion: (req) => {
+        const entry = store.addVersionToDocument({
+          documentId: req.docId,
+          parentVersionId: req.parentVersionId,
+          aiModel: req.aiModel,
+          note: req.note,
+          contentText: req.contentText,
+          fileExt: '.md',
+          setAsCurrent: false,
+        });
+        return { label: entry.version_label, versionId: entry.id, length: entry.content_text.length };
+      },
+      onArchiveChat: (req) => {
+        archivedLength = req.markdown.length;
+        return { filePath: path.join(dataDir, 'inbox', 'big.md') };
+      },
+    }
+  );
+  t.after(async () => {
+    await bridge.close();
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const rt = readRuntimeRecord(regDir, 'moxu')!;
+  const bigChinese = '传热学核安全综合复习资料'.repeat(17000); // 204,000 Chinese chars (>600 KB UTF-8)
+  assert.ok(Buffer.byteLength(bigChinese, 'utf8') > 512 * 1024);
+
+  const saved = await requestPeerEndpoint<{ ok: boolean; length: number }>(
+    rt,
+    'POST',
+    '/save-version',
+    {
+      from: 'moyi',
+      docId,
+      parentVersionId: baseVer.id,
+      expectedBlobHash: baseVer.blob_hash,
+      aiModel: 'Codex',
+      note: '大文档联动保存',
+      contentText: bigChinese,
+    },
+    8000
+  );
+  assert.equal(saved.ok, true);
+  assert.equal(saved.length, bigChinese.length);
+
+  const archived = await requestPeerEndpoint<{ ok: boolean }>(
+    rt,
+    'POST',
+    '/archive-chat',
+    {
+      from: 'moyi',
+      chatId: '11111111-2222-3333-4444-555555555555',
+      title: '超长协作归档',
+      markdown: bigChinese,
+    },
+    8000
+  );
+  assert.equal(archived.ok, true);
+  assert.equal(archivedLength, bigChinese.length);
+
+  // Oversized payload (> MAX_BODY_BYTES) must return clean 413 status
+  const overPayload = JSON.stringify({ from: 'moyi', filler: 'x'.repeat(MAX_BODY_BYTES + 1024) });
+  const status413 = await new Promise<number>((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: rt.port,
+        path: '/archive-chat',
+        method: 'POST',
+        agent: false,
+        headers: {
+          Authorization: `Bearer ${rt.token}`,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(overPayload),
+          Connection: 'close',
+        },
+      },
+      (r) => {
+        r.resume();
+        r.on('end', () => resolve(r.statusCode || 0));
+      }
+    );
+    req.on('error', reject);
+    req.end(overPayload);
+  });
+  assert.equal(status413, 413);
 });

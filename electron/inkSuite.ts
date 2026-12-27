@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 
 export const INKSUITE_PROTOCOL = 1 as const;
 const APP_ID_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
-const MAX_BODY_BYTES = 512 * 1024;
+export const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_ICON_BYTES = 512 * 1024;
 
 export interface SuiteWindowBounds {
@@ -321,16 +321,21 @@ function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let settled = false;
     req.on('data', (chunk: Buffer) => {
+      if (settled) return;
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
-        req.destroy();
+        settled = true;
+        req.pause();
         reject(Object.assign(new Error('Payload too large'), { statusCode: 413 }));
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       try {
         const text = Buffer.concat(chunks).toString('utf8').trim();
         resolve(text ? JSON.parse(text) : {});
@@ -338,7 +343,11 @@ function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
         reject(Object.assign(new Error('Invalid JSON payload'), { statusCode: 400 }));
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
