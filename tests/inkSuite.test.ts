@@ -9,6 +9,8 @@ import {
   MAX_BODY_BYTES,
   assertValidAppId,
   discoverPeer,
+  ensurePeerRunning,
+  readInstallRecord,
   readRuntimeRecord,
   requestPeerEndpoint,
   runtimeFilePath,
@@ -381,4 +383,96 @@ test('InkSuite v1 protocol compatibility transfers 200k-char Chinese docs and cl
     req.end(overPayload);
   });
   assert.equal(status413, 413);
+});
+
+test('InkSuite falls back to executable directory when install cwd is an app.asar file or non-directory and cold-spawns cleanly', async (t) => {
+  const dir = makeTempDir('moxu-suite-asar-cwd-');
+  const regDir = path.join(dir, 'reg');
+  const binDir = path.join(dir, 'app-bin');
+  const resDir = path.join(binDir, 'resources');
+  fs.mkdirSync(resDir, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const fakeAsarFile = path.join(resDir, 'app.asar');
+  fs.writeFileSync(fakeAsarFile, 'fake asar archive bytes');
+  const fakeAsarDir = path.join(resDir, 'nested.asar');
+  fs.mkdirSync(fakeAsarDir, { recursive: true });
+
+  // Fake peer launcher written as a Node script run via process.execPath
+  const peerScript = path.join(binDir, 'mock-peer.cjs');
+  const cwdReportFile = path.join(dir, 'spawned-cwd.txt');
+  fs.writeFileSync(
+    peerScript,
+    `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const http = require('node:http');
+      const crypto = require('node:crypto');
+      const regDir = process.env.INKSUITE_REGISTRY_DIR;
+      fs.writeFileSync(${JSON.stringify(cwdReportFile)}, process.cwd(), 'utf8');
+      const token = crypto.randomBytes(32).toString('hex');
+      const srv = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+        res.end(JSON.stringify({ ok: true, id: 'moyi', pid: process.pid }));
+        if (req.url === '/shutdown') setTimeout(() => process.exit(0), 20);
+      });
+      srv.listen(0, '127.0.0.1', () => {
+        const port = srv.address().port;
+        fs.mkdirSync(regDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(regDir, 'moyi.runtime.json'),
+          JSON.stringify({ protocol: 1, id: 'moyi', pid: process.pid, port, token, startedAt: Date.now() })
+        );
+      });
+      setTimeout(() => process.exit(0), 8000);
+    `,
+    'utf8'
+  );
+
+  // 1. Stale app.asar file as cwd -> readInstallRecord self-heals to path.dirname(executablePath)
+  writeInstallRecord(regDir, {
+    id: 'moyi',
+    name: '墨议',
+    nameEn: 'Moyi',
+    version: '0.5.0',
+    executablePath: process.execPath,
+    launchArgs: [peerScript],
+    cwd: fakeAsarFile,
+    iconPath: '',
+    capabilities: ['workspace-flip'],
+  });
+  const recFromFile = readInstallRecord(regDir, 'moyi');
+  assert.ok(recFromFile);
+  assert.equal(recFromFile.cwd, path.dirname(process.execPath));
+
+  // 2. Directory ending in .asar (mirrors Electron patched fs.statSync on app.asar) -> also falls back
+  writeInstallRecord(regDir, {
+    id: 'moyi',
+    name: '墨议',
+    nameEn: 'Moyi',
+    version: '0.5.0',
+    executablePath: process.execPath,
+    launchArgs: [peerScript],
+    cwd: fakeAsarDir,
+    iconPath: '',
+    capabilities: ['workspace-flip'],
+  });
+  const recFromAsarDir = readInstallRecord(regDir, 'moyi');
+  assert.ok(recFromAsarDir);
+  assert.equal(recFromAsarDir.cwd, path.dirname(process.execPath));
+
+  // 3. Cold-launch via ensurePeerRunning succeeds cleanly without ENOTDIR/timeout
+  const rt = await ensurePeerRunning(regDir, 'moyi', { waitTimeoutMs: 5000 });
+  assert.equal(rt.id, 'moyi');
+  assert.equal(fs.readFileSync(cwdReportFile, 'utf8').toLowerCase(), path.dirname(process.execPath).toLowerCase());
+  try {
+    await requestPeerEndpoint(rt, 'GET', '/shutdown', undefined, 500);
+  } catch {
+    // process exits immediately after responding
+  }
+  try {
+    process.kill(rt.pid);
+  } catch {
+    // already exited
+  }
 });

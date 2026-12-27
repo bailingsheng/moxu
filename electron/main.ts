@@ -1188,7 +1188,7 @@ if (!gotLock) {
         version: app.getVersion() || '0.7.5',
         executablePath: process.execPath,
         launchArgs: app.isPackaged ? [] : [getAppRoot()],
-        cwd: getAppRoot(),
+        cwd: app.isPackaged ? path.dirname(process.execPath) : getAppRoot(),
         iconPath: getPngIconPath(),
         capabilities: ['workspace-flip', 'save-version', 'archive-chat', 'theme-sync'],
       });

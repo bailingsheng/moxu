@@ -188,6 +188,18 @@ export function writeInstallRecord(
   return full;
 }
 
+function isRealDirectory(dirPath: string): boolean {
+  if (!dirPath || !path.isAbsolute(dirPath)) return false;
+  // Electron patches fs.statSync inside .asar to report isDirectory()=true,
+  // yet OS process spawn (CreateProcess/exec) cannot use an .asar archive as cwd.
+  if (/(?:^|[\\/])[^\\/]+\.asar(?:$|[\\/])/i.test(dirPath)) return false;
+  try {
+    return fs.statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export function readInstallRecord(registryDir: string, id: string): SuiteInstallRecord | null {
   try {
     assertValidAppId(id);
@@ -213,9 +225,10 @@ export function readInstallRecord(registryDir: string, id: string): SuiteInstall
     if (args.length > 0 && path.isAbsolute(args[0]) && !fs.existsSync(args[0])) {
       return null;
     }
-    const cwd = typeof raw.cwd === 'string' && path.isAbsolute(raw.cwd) && fs.existsSync(raw.cwd)
-      ? raw.cwd
-      : path.dirname(raw.executablePath);
+    const cwd =
+      typeof raw.cwd === 'string' && isRealDirectory(raw.cwd)
+        ? raw.cwd
+        : path.dirname(raw.executablePath);
     return {
       protocol: INKSUITE_PROTOCOL,
       id,
@@ -583,20 +596,31 @@ export async function ensurePeerRunning(
   delete env.ELECTRON_RUN_AS_NODE;
   if (registryDir) env.INKSUITE_REGISTRY_DIR = registryDir;
 
+  const safeCwd = isRealDirectory(install.cwd) ? install.cwd : path.dirname(install.executablePath);
+  const spawnState: { error: Error | null } = { error: null };
   const child = spawn(install.executablePath, [...install.launchArgs, '--inksuite-handoff'], {
-    cwd: install.cwd,
+    cwd: safeCwd,
     detached: true,
     stdio: 'ignore',
     windowsHide: false,
     env,
   });
+  child.once('error', (err) => {
+    spawnState.error = err;
+  });
   child.unref();
 
   const deadline = Date.now() + (opts?.waitTimeoutMs ?? 12000);
   while (Date.now() < deadline) {
+    if (spawnState.error) {
+      throw new Error(`启动「${install.name}」失败：${spawnState.error.message}`);
+    }
     await new Promise((r) => setTimeout(r, 140));
     const live = await pingPeerRuntime(registryDir, peerId);
     if (live) return live;
+  }
+  if (spawnState.error) {
+    throw new Error(`启动「${install.name}」失败：${spawnState.error.message}`);
   }
   throw new Error(`启动「${install.name}」超时，请检查安装路径是否有效`);
 }
