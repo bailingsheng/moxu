@@ -3,19 +3,19 @@ import { ArrowRight, ArrowLeftRight, Check, CheckCircle2, Clipboard, Download, U
 import { branches, compareText, inputVersion, openSteps, resultFor, rules } from '../../shared/workflow';
 import type { VersionItem } from '../types';
 import { isImageExt, isMarkdownExt, isPdfExt } from '../utils';
-import { renderMarkdownWithMath, renderRichHtmlWithMath } from '../mathRender';
+import { handleProseCodeAction, renderMarkdownWithMath, renderRichHtmlWithMath } from '../mathRender';
 import { api, getRawVersionUrl } from '../api';
 import { DiffViewer } from '../components/DiffViewer';
 import { Model, useTask, when, errorText } from './ui';
 
 function MiniPage({v,label}:{v:VersionItem;label:string}) {
-  const { openDoc } = useTask();
+  const { openDoc, toast } = useTask();
   const html = useMemo(()=>v.rendered_html?renderRichHtmlWithMath(v.rendered_html):
     isMarkdownExt(v.file_ext)?renderMarkdownWithMath(v.content_text):'', [v]);
   return <div className="wk-mini">
     <button className="btn-ghost" onClick={()=>openDoc(v.document_id,v.id)}>{v.version_label} · {label} ↗</button>
     <div className="wk-sheet">
-      {html ? <article className="prose-content" dangerouslySetInnerHTML={{__html:html}}/> :
+      {html ? <article className="prose-content" onClick={(e)=>handleProseCodeAction(e,toast)} dangerouslySetInnerHTML={{__html:html}}/> :
         isImageExt(v.file_ext)? <img alt={v.file_name} src={getRawVersionUrl(v.id)}/> :
         isPdfExt(v.file_ext)? <iframe title={v.file_name} src={getRawVersionUrl(v.id)}/> :
         <p>{v.content_text || v.file_name}</p>}

@@ -3,7 +3,7 @@ import { Download, X, Save, ExternalLink, ChevronDown, ChevronUp, Minus, Plus, C
 import { PreviewToolbar, type DocumentMenuActions } from './PreviewToolbar';
 import type { AppLocale, DocStatus, SendNameTemplate, VersionItem } from '../types';
 import { api, getRawVersionUrl, getVersionPdfUrl, isElectronApp } from '../api';
-import { renderMarkdownWithMath, renderRichHtmlWithMath } from '../mathRender';
+import { handleProseCodeAction, renderMarkdownWithMath, renderRichHtmlWithMath } from '../mathRender';
 import {
   formatBytes,
   formatDateTime,
@@ -939,6 +939,7 @@ export function PreviewPane(props: PreviewPaneProps) {
           ) : (isMd || hasRichHtml) && !rawMode && renderedHtml ? (
             <article
               className={`prose-content ${dedupLeadingH1 ? 'dedup-h1' : ''}`}
+              onClick={(e) => handleProseCodeAction(e, onToast)}
               dangerouslySetInnerHTML={{ __html: renderedHtml }}
             />
           ) : version.content_text ? (

@@ -222,6 +222,8 @@ export async function renderHtmlToPdfViaChromium(
       background: #fafafa;
       color: #000000 !important;
     }
+    .moxu-codeblock-head { display: none !important; }
+    .moxu-codeblock { border: none !important; background: transparent !important; margin: 0 !important; }
     code { font-family: "Cascadia Code", "Consolas", monospace; font-size: 0.92em; color: #000000 !important; }
     table { width: 100%; border-collapse: collapse; margin: 10px 0 14px; font-size: 10.5pt; }
     th, td { border: 1px solid #222222; padding: 5px 8px; text-align: left; color: #000000 !important; }
