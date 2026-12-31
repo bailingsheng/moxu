@@ -27,6 +27,7 @@ import {
   Plus,
   Send,
   SlidersHorizontal,
+  Star,
   Tag,
   Trash2,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ import { RenameSendPopover } from './RenameSendPopover';
 import type { PreviewPaneProps } from './PreviewPane';
 
 export interface DocumentMenuActions {
+  starred: boolean;
   pinned: boolean;
   category: string;
   versionCount: number;
@@ -45,6 +47,7 @@ export interface DocumentMenuActions {
   hasActiveWorkflow: boolean;
   hasCollectionMembership: boolean;
   onAddNewVersion: () => void;
+  onToggleStar: () => void;
   onTogglePin: () => void;
   onAssignCollections: () => void;
   onFixCollectionVersion: () => void;
@@ -456,10 +459,16 @@ export function PreviewToolbar({
                       {isEn ? 'Rename Document' : '重命名文档'}
                     </button>
                   )}
-                  <button className="popover-item" onClick={() => run(docActions.onTogglePin)}>
-                    <Pin size={14} />
-                    {docActions.pinned ? (isEn ? 'Unpin Document' : '取消置顶') : isEn ? 'Pin Document' : '置顶此文档'}
+                  <button className="popover-item" onClick={() => run(docActions.onToggleStar)}>
+                    <Star size={14} />
+                    {docActions.starred ? (isEn ? 'Remove Favorite' : '取消收藏') : isEn ? 'Favorite' : '收藏'}
                   </button>
+                  {docActions.starred && (
+                    <button className="popover-item" onClick={() => run(docActions.onTogglePin)}>
+                      <Pin size={14} />
+                      {docActions.pinned ? (isEn ? 'Unpin Favorite' : '取消置顶') : isEn ? 'Pin Favorite' : '置顶收藏'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`popover-item popover-group-toggle ${organizeOpen ? 'open' : ''}`}

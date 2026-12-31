@@ -318,6 +318,7 @@ app.get('/api/facets', (_req, res) => {
 
 // Document list
 app.get('/api/documents', (req, res) => {
+  const starredOnly = queryStr(req.query.starredOnly);
   const pinnedOnly = queryStr(req.query.pinnedOnly);
   res.json({
     documents: store.listDocuments({
@@ -325,6 +326,7 @@ app.get('/api/documents', (req, res) => {
       aiModel: queryStr(req.query.aiModel),
       status: queryStr(req.query.status),
       category: queryStr(req.query.category),
+      starredOnly: starredOnly === '1' || starredOnly === 'true',
       pinnedOnly: pinnedOnly === '1' || pinnedOnly === 'true',
     }),
   });
@@ -332,6 +334,7 @@ app.get('/api/documents', (req, res) => {
 
 // Chronological timeline across all versions
 app.get('/api/timeline', (req, res) => {
+  const starredOnly = queryStr(req.query.starredOnly);
   const pinnedOnly = queryStr(req.query.pinnedOnly);
   const limitRaw = Number(queryStr(req.query.limit) || '200');
   res.json({
@@ -340,6 +343,7 @@ app.get('/api/timeline', (req, res) => {
       aiModel: queryStr(req.query.aiModel),
       status: queryStr(req.query.status),
       category: queryStr(req.query.category),
+      starredOnly: starredOnly === '1' || starredOnly === 'true',
       pinnedOnly: pinnedOnly === '1' || pinnedOnly === 'true',
       limit: Math.min(Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 200, 500),
     }),
@@ -417,12 +421,16 @@ app.post('/api/documents', upload.single('file'), async (req, res) => {
   }
 });
 
-// Update document metadata (title, category, status, pinned, current_version_id)
+// Update document metadata (title, category, status, starred, pinned, current_version_id)
 app.patch('/api/documents/:id', (req, res) => {
-  const updated = store.updateDocument(req.params.id, req.body || {});
-  if (!updated) return res.status(404).json({ error: '文档不存在' });
-  broadcast({ type: 'document_updated', documentId: req.params.id });
-  res.json(updated);
+  try {
+    const updated = store.updateDocument(req.params.id, req.body || {});
+    if (!updated) return res.status(404).json({ error: '文档不存在' });
+    broadcast({ type: 'document_updated', documentId: req.params.id });
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: errorMessage(err, '更新失败') });
+  }
 });
 
 // Soft-delete document into Recycle Bin

@@ -65,6 +65,7 @@ function toQuery(params: ListFilterParams): string {
   if (params.aiModel) sp.set('aiModel', params.aiModel);
   if (params.status) sp.set('status', params.status);
   if (params.category) sp.set('category', params.category);
+  if (params.starredOnly) sp.set('starredOnly', '1');
   if (params.pinnedOnly) sp.set('pinnedOnly', '1');
   if (params.limit) sp.set('limit', String(params.limit));
   const s = sp.toString();
@@ -220,7 +221,7 @@ export const api = {
 
   updateDocument: (
     id: string,
-    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string; version_locked: boolean }>
+    patch: Partial<{ title: string; category: string; status: string; starred: boolean; pinned: boolean; current_version_id: string; version_locked: boolean }>
   ): Promise<DocumentDetail> => {
     if (window.folioDesktop) return window.folioDesktop.updateDocument(id, patch);
     return httpRequest<DocumentDetail>(`/api/documents/${encodeURIComponent(id)}`, {

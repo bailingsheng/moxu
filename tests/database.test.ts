@@ -483,45 +483,69 @@ test('enforces explicit dataDir, atomic blob writes, and transactional rollback 
   }
 });
 
-test('separates pinned documents and finalized (status=final) documents cleanly in filters and facets', () => {
+test('separates favorites, pinned-favorites, and finalized docs cleanly and pins only within Favorites view', () => {
   const { store, cleanup } = createTempDb();
   try {
-    const pinnedDraft = store.createDocumentWithVersion({
-      title: '仅置顶草稿',
+    const pinnedFav = store.createDocumentWithVersion({
+      title: '置顶收藏草稿',
       status: 'iterating',
       aiModel: 'Claude',
-      contentText: '迭代中但置顶',
+      contentText: '迭代中但置顶收藏',
+      createdAt: '2026-12-20T08:00:00.000Z',
     });
-    store.updateDocument(pinnedDraft.docId, { pinned: true });
+    // Pinning before favoriting must be rejected
+    assert.throws(() => store.updateDocument(pinnedFav.docId, { pinned: true }), /先收藏/);
+    store.updateDocument(pinnedFav.docId, { starred: true });
+    store.updateDocument(pinnedFav.docId, { pinned: true });
 
-    const finalOnly = store.createDocumentWithVersion({
-      title: '仅已定稿文档',
+    const regularFav = store.createDocumentWithVersion({
+      title: '普通收藏文档',
       status: 'final',
       aiModel: 'Gemini',
-      contentText: '已定稿未置顶',
+      contentText: '已定稿且普通收藏',
+      createdAt: '2026-12-21T08:00:00.000Z',
     });
+    store.updateDocument(regularFav.docId, { starred: true });
 
-    const both = store.createDocumentWithVersion({
-      title: '既置顶又定稿',
+    const plainNewest = store.createDocumentWithVersion({
+      title: '最新普通文档',
       status: 'final',
       aiModel: 'Antigravity',
-      contentText: '双属性文档',
+      contentText: '已定稿未收藏',
+      createdAt: '2026-12-22T08:00:00.000Z',
     });
-    store.updateDocument(both.docId, { pinned: true });
 
     const stats = store.getFacets().stats;
     assert.equal(stats.total_documents, 3);
     assert.equal(stats.final_documents, 2);
-    assert.equal(stats.pinned_documents, 2);
+    assert.equal(stats.starred_documents, 2);
+    assert.equal(stats.pinned_documents, 1);
 
     const finals = store.listDocuments({ status: 'final' }).map((d) => d.id).sort();
-    assert.deepEqual(finals, [finalOnly.docId, both.docId].sort());
+    assert.deepEqual(finals, [regularFav.docId, plainNewest.docId].sort());
 
-    const pinned = store.listDocuments({ pinnedOnly: true }).map((d) => d.id).sort();
-    assert.deepEqual(pinned, [pinnedDraft.docId, both.docId].sort());
+    // Favorites view returns both starred docs with pinned-favorite sorted first
+    const favOrder = store.listDocuments({ starredOnly: true }).map((d) => d.id);
+    assert.deepEqual(favOrder, [pinnedFav.docId, regularFav.docId]);
 
-    const pinnedTimeline = store.listTimeline({ pinnedOnly: true }).map((v) => v.document_id).sort();
-    assert.deepEqual(pinnedTimeline, [pinnedDraft.docId, both.docId].sort());
+    // Pinned-only filter returns only pinned-favorite
+    const pinnedOnly = store.listDocuments({ pinnedOnly: true }).map((d) => d.id);
+    assert.deepEqual(pinnedOnly, [pinnedFav.docId]);
+
+    // Non-Favorites list does NOT float pinned docs ahead of newer updated_at
+    const allOrder = store.listDocuments({});
+    assert.equal(allOrder[0].id, plainNewest.docId);
+
+    const starredTimeline = store.listTimeline({ starredOnly: true }).map((v) => v.document_id).sort();
+    assert.deepEqual(starredTimeline, [pinnedFav.docId, regularFav.docId].sort());
+
+    // Removing favorite automatically clears pinned too
+    const unstarred = store.updateDocument(pinnedFav.docId, { starred: false });
+    assert.ok(unstarred);
+    assert.equal(unstarred.starred, 0);
+    assert.equal(unstarred.pinned, 0);
+    assert.equal(store.getFacets().stats.starred_documents, 1);
+    assert.equal(store.getFacets().stats.pinned_documents, 0);
   } finally {
     cleanup();
   }

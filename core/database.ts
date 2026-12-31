@@ -67,7 +67,7 @@ export interface AddVersionInput {
   sourceSize?: number | null;
 }
 
-const CURRENT_SCHEMA_VERSION = 9;
+const CURRENT_SCHEMA_VERSION = 10;
 
 export function newId(prefix = ''): string {
   return `${prefix}${crypto.randomBytes(8).toString('hex')}`;
@@ -357,6 +357,7 @@ export class WorkbenchDatabase {
           status TEXT NOT NULL DEFAULT 'iterating',
           current_version_id TEXT,
           version_locked INTEGER NOT NULL DEFAULT 0,
+          starred INTEGER NOT NULL DEFAULT 0,
           pinned INTEGER NOT NULL DEFAULT 0,
           source_path TEXT,
           source_mtime_ms INTEGER,
@@ -414,6 +415,10 @@ export class WorkbenchDatabase {
       const docCols = new Set(
         (this.db.prepare('PRAGMA table_info(documents)').all() as { name: string }[]).map((c) => c.name)
       );
+      if (!docCols.has('starred')) {
+        this.db.exec('ALTER TABLE documents ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;');
+        this.db.exec('UPDATE documents SET starred = 1 WHERE pinned = 1;');
+      }
       if (!docCols.has('deleted_at')) {
         this.db.exec('ALTER TABLE documents ADD COLUMN deleted_at TEXT;');
       }
@@ -449,6 +454,9 @@ export class WorkbenchDatabase {
       }
       if (current < 9) {
         backfillProjectDocumentsFromTasks(this.db);
+      }
+      if (current < 10) {
+        this.db.exec('UPDATE documents SET starred = 1 WHERE pinned = 1 AND starred = 0;');
       }
       if (current < CURRENT_SCHEMA_VERSION) {
         this.db
@@ -644,8 +652,8 @@ export class WorkbenchDatabase {
       const { hash: blobHash } = this.saveBlobDetailed(buf);
       this.db
         .prepare(
-          `INSERT INTO documents (id, title, category, status, current_version_id, pinned, source_path, source_mtime_ms, source_size, is_sample, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO documents (id, title, category, status, current_version_id, starred, pinned, source_path, source_mtime_ms, source_size, is_sample, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           docId,
@@ -803,6 +811,9 @@ export class WorkbenchDatabase {
       clauses.push('d.category = ?');
       values.push(params.category);
     }
+    if (params.starredOnly) {
+      clauses.push('d.starred = 1');
+    }
     if (params.pinnedOnly) {
       clauses.push('d.pinned = 1');
     }
@@ -847,7 +858,7 @@ export class WorkbenchDatabase {
            SELECT id FROM versions WHERE document_id = d.id AND deleted_at IS NULL ORDER BY created_at DESC, version_number DESC LIMIT 1
          )
          ${where}
-         ORDER BY d.pinned DESC, d.updated_at DESC`
+         ORDER BY ${params.starredOnly ? 'd.pinned DESC, ' : ''}d.updated_at DESC`
       )
       .all(...values) as unknown as DocumentSummary[];
 
@@ -923,6 +934,9 @@ export class WorkbenchDatabase {
       clauses.push('d.category = ?');
       values.push(params.category);
     }
+    if (params.starredOnly) {
+      clauses.push('d.starred = 1');
+    }
     if (params.pinnedOnly) {
       clauses.push('d.pinned = 1');
     }
@@ -944,7 +958,7 @@ export class WorkbenchDatabase {
            v.ai_model, v.prompt, v.note, v.file_name, v.file_ext, v.mime_type, v.file_size, v.is_binary, v.created_at,
            ${excerptSelect},
            d.title AS document_title, d.status AS document_status, d.category AS document_category,
-           d.current_version_id AS document_current_version_id, d.pinned AS document_pinned,
+           d.current_version_id AS document_current_version_id, d.starred AS document_starred, d.pinned AS document_pinned,
            (SELECT COUNT(*) FROM versions vc WHERE vc.document_id = d.id AND vc.deleted_at IS NULL) AS document_version_count
          FROM versions v
          JOIN documents d ON d.id = v.document_id
@@ -975,7 +989,7 @@ export class WorkbenchDatabase {
 
   updateDocument(
     docId: string,
-    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string; version_locked: boolean }>
+    patch: Partial<{ title: string; category: string; status: string; starred: boolean; pinned: boolean; current_version_id: string; version_locked: boolean }>
   ): DocumentDetail | null {
     return this.withTransaction(() => {
       const doc = this.db.prepare('SELECT * FROM documents WHERE id = ? AND deleted_at IS NULL').get(docId) as
@@ -987,16 +1001,34 @@ export class WorkbenchDatabase {
       const category = patch.category !== undefined ? String(patch.category).trim() || '默认' : doc.category;
       const status =
         patch.status === 'draft' ? 'iterating' : patch.status && ['iterating', 'final'].includes(patch.status) ? patch.status : doc.status;
-      const pinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : doc.pinned;
+      let starred = patch.starred !== undefined ? (patch.starred ? 1 : 0) : Number(Boolean(doc.starred));
+      let pinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : Number(Boolean(doc.pinned));
+
+      // Enforce invariant: a document must be favorited (starred=1) before it can be pinned (pinned=1);
+      // removing from favorites automatically clears pinned.
+      if (patch.starred === false) {
+        starred = 0;
+        pinned = 0;
+      } else if (pinned === 1 && starred === 0) {
+        throw new Error('请先收藏文档，再设为置顶收藏');
+      }
+
       const target = patch.current_version_id ?? doc.current_version_id;
       if (patch.current_version_id !== undefined && !this.db.prepare(
         'SELECT 1 FROM versions WHERE id = ? AND document_id = ? AND deleted_at IS NULL'
       ).get(target, docId)) return null;
 
       const locked = patch.version_locked === undefined ? doc.version_locked : Number(Boolean(patch.version_locked));
+      const onlyBookmarkPatch =
+        patch.title === undefined &&
+        patch.category === undefined &&
+        patch.status === undefined &&
+        patch.current_version_id === undefined &&
+        patch.version_locked === undefined;
+      const nextUpdatedAt = onlyBookmarkPatch ? doc.updated_at : new Date().toISOString();
       this.db.prepare(
-        'UPDATE documents SET title = ?, category = ?, status = ?, pinned = ?, current_version_id = ?, version_locked = ?, updated_at = ? WHERE id = ?'
-      ).run(title, category, status, pinned, target, locked, new Date().toISOString(), docId);
+        'UPDATE documents SET title = ?, category = ?, status = ?, starred = ?, pinned = ?, current_version_id = ?, version_locked = ?, updated_at = ? WHERE id = ?'
+      ).run(title, category, status, starred, pinned, target, locked, nextUpdatedAt, docId);
 
       return this.getDocumentWithVersions(docId);
     });
@@ -1396,6 +1428,7 @@ export class WorkbenchDatabase {
            (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL) AS total_documents,
            (SELECT COUNT(*) FROM versions v JOIN documents d ON d.id = v.document_id WHERE d.deleted_at IS NULL AND v.deleted_at IS NULL) AS total_versions,
            (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND status = 'final') AS final_documents,
+           (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND starred = 1) AS starred_documents,
            (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND pinned = 1) AS pinned_documents,
            (SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND is_sample = 1) AS sample_documents,
            (
@@ -1868,7 +1901,7 @@ export class WorkbenchDatabase {
 2. 任意两版双栏 Diff 高亮对比（支持直接对比不同 AI 的改写）
 3. 本地目录实时监听防覆盖 + 批量散乱文件智能归并`,
     });
-    this.db.prepare('UPDATE documents SET current_version_id = ?, pinned = 1 WHERE id = ?').run(s1v3.id, s1.docId);
+    this.db.prepare('UPDATE documents SET current_version_id = ?, starred = 1, pinned = 1 WHERE id = ?').run(s1v3.id, s1.docId);
 
     const s2 = this.createDocumentWithVersion({
       title: '周度实验进展与文献精读纪要',

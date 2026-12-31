@@ -121,7 +121,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const docNavItems: { key: NavView; icon: React.ReactNode; label: string; count?: number; title?: string }[] = [
     { key: 'all', icon: <FileText size={15} />, label: t(locale, 'allDocs'), count: stats?.total_documents ?? 0 },
-    { key: 'pinned', icon: <Star size={15} />, label: t(locale, 'pinnedDocs'), count: stats?.pinned_documents ?? 0 },
+    { key: 'pinned', icon: <Star size={15} />, label: t(locale, 'pinnedDocs'), count: stats?.starred_documents ?? stats?.pinned_documents ?? 0 },
     { key: 'final', icon: <CheckCircle2 size={14} />, label: t(locale, 'finalDocs'), count: stats?.final_documents ?? 0 },
     { key: 'recent', icon: <Clock3 size={15} />, label: isEn ? 'Recent' : '最近使用' },
   ];

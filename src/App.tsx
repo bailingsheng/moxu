@@ -585,12 +585,25 @@ export function App() {
     setCaptureOpen(true);
   };
   const discussDocInPeerRef = useRef<(docId: string) => void>(() => {});
+  const toggleStarRef = useRef<(docId: string) => void>(() => {});
+  const togglePinRef = useRef<(docId: string) => void>(() => {});
   const peerDisplayName = suitePeer ? (locale === 'en' ? suitePeer.nameEn : suitePeer.name) : null;
   const spaces = useLibraryController({
+    locale,
     data: library,
     collection,
     project,
     showProjects,
+    getDocMeta: (docId) => {
+      const fromList = documents.find((d) => d.id === docId);
+      if (fromList) return { starred: Boolean(fromList.starred), pinned: Boolean(fromList.pinned) };
+      if (activeDoc && activeDoc.id === docId) {
+        return { starred: Boolean(activeDoc.starred), pinned: Boolean(activeDoc.pinned) };
+      }
+      return undefined;
+    },
+    onToggleStar: (docId) => toggleStarRef.current(docId),
+    onTogglePin: (docId) => togglePinRef.current(docId),
     peerDiscussLabel: peerDisplayName
       ? locale === 'en'
         ? `Discuss in ${peerDisplayName}`
@@ -648,7 +661,7 @@ export function App() {
       aiModel: filterModel,
       status: view === 'final' ? 'final' : filterStatus,
       category: filterCategory,
-      pinnedOnly: view === 'pinned',
+      starredOnly: view === 'pinned',
     };
     const [f, docs, w] = await Promise.all([
       api.getFacets(),
@@ -662,6 +675,50 @@ export function App() {
     setWatchers(w);
     return { docs };
   }, [searchText, filterModel, filterStatus, filterCategory, view, filterKey]);
+
+  toggleStarRef.current = (docId: string) => {
+    const existing =
+      documents.find((d) => d.id === docId) || (activeDoc?.id === docId ? activeDoc : null);
+    const nextStarred = !Boolean(existing?.starred);
+    void api
+      .updateDocument(docId, { starred: nextStarred })
+      .then(async (updated) => {
+        if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
+        await refreshAll();
+        showToast(
+          nextStarred
+            ? locale === 'en' ? 'Added to Favorites' : '已加入收藏'
+            : locale === 'en' ? 'Removed from Favorites' : '已取消收藏'
+        );
+      })
+      .catch((err: unknown) => {
+        showToast(err instanceof Error ? err.message : '操作失败');
+      });
+  };
+
+  togglePinRef.current = (docId: string) => {
+    const existing =
+      documents.find((d) => d.id === docId) || (activeDoc?.id === docId ? activeDoc : null);
+    if (!existing?.starred) {
+      showToast(locale === 'en' ? 'Favorite the document before pinning' : '请先收藏文档，再设为置顶收藏');
+      return;
+    }
+    const nextPinned = !Boolean(existing.pinned);
+    void api
+      .updateDocument(docId, { pinned: nextPinned })
+      .then(async (updated) => {
+        if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
+        await refreshAll();
+        showToast(
+          nextPinned
+            ? locale === 'en' ? 'Pinned in Favorites' : '已设为置顶收藏（在收藏页置顶显示）'
+            : locale === 'en' ? 'Unpinned (kept in Favorites)' : '已取消置顶，仍保留在收藏中'
+        );
+      })
+      .catch((err: unknown) => {
+        showToast(err instanceof Error ? err.message : '操作失败');
+      });
+  };
 
   const loadDocument = useCallback(
     async (docId: string, preferredVersionId?: string | null, preferredFormat?: 'source' | 'pdf') => {
@@ -1193,6 +1250,7 @@ export function App() {
         locale={locale}
         showProjects={showProjects}
         hasSuitePeer={Boolean(suitePeer)}
+        isFavoritesView={view === 'pinned'}
         showStatusFilter={view === 'all'}
         hideFinalBadge={view === 'final'}
         iteratingCount={facets ? Math.max(0, facets.stats.total_documents - facets.stats.final_documents) : 0}
@@ -1395,6 +1453,7 @@ export function App() {
                           previewDirtyRef.current = dirty;
                         }}
                         docActions={{
+                          starred: Boolean(activeDoc.starred),
                           pinned: Boolean(activeDoc.pinned),
                           category: activeDoc.category,
                           versionCount: activeDoc.versions.length,
@@ -1407,12 +1466,8 @@ export function App() {
                             setCaptureContext({ targetDocId: activeDoc.id, parentVersion: null, initialFile: null });
                             setCaptureOpen(true);
                           },
-                          onTogglePin: async () => {
-                            const updated = await api.updateDocument(activeDoc.id, { pinned: !activeDoc.pinned });
-                            if (selectedDocIdRef.current === updated.id) setActiveDoc(updated);
-                            await refreshAll();
-                            showToast(updated.pinned ? '已置顶文档' : '已取消置顶');
-                          },
+                          onToggleStar: () => toggleStarRef.current(activeDoc.id),
+                          onTogglePin: () => togglePinRef.current(activeDoc.id),
                           onAssignCollections: () => spaces.setDialog({ type: 'assign', ids: [activeDoc.id] }),
                           onFixCollectionVersion: () => {
                             if (fixedMember) spaces.setDialog({ type: 'fix', member: fixedMember });

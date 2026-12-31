@@ -31,6 +31,7 @@ interface ListColumnProps {
   locale?: AppLocale;
   showProjects?: boolean;
   hasSuitePeer?: boolean;
+  isFavoritesView?: boolean;
   showStatusFilter?: boolean;
   hideFinalBadge?: boolean;
   iteratingCount?: number;
@@ -63,7 +64,7 @@ function getOrderedAiModels(doc: DocumentSummary): string[] {
 export const ListColumn: React.FC<ListColumnProps> = ({
   locale = 'zh-CN',
   showProjects = true,
-  hasSuitePeer = false,
+  isFavoritesView = false,
   showStatusFilter = false,
   hideFinalBadge = false,
   iteratingCount = 0,
@@ -144,17 +145,10 @@ export const ListColumn: React.FC<ListColumnProps> = ({
   },[chosen.length]);
   const hasFilters = Boolean(filterModel || filterStatus || filterCategory);
 
-  // Unified chronological document list: pinned docs sit cleanly in a top group,
-  // followed by all remaining documents grouped by 今天 / 昨天 / 近 7 天 / YYYY年M月.
+  // Pinning only floats items to the top inside the Favorites view ("置顶收藏" / "收藏");
+  // all other chronological views (All / Finalized / etc.) stay purely date-ordered.
   const groupedDocs = useMemo(() => {
     if (collection || recent) return documents.length ? [{label: recent ? '最近使用' : '', items: documents}] : [];
-    const pinned: DocumentSummary[] = [];
-    const regular: DocumentSummary[] = [];
-
-    for (const doc of documents) {
-      if (doc.pinned) pinned.push(doc);
-      else regular.push(doc);
-    }
 
     const byLatestDesc = (a: DocumentSummary, b: DocumentSummary) => {
       const ta = new Date(a.latest_created_at || a.updated_at).getTime();
@@ -162,15 +156,28 @@ export const ListColumn: React.FC<ListColumnProps> = ({
       return tb - ta;
     };
 
-    pinned.sort(byLatestDesc);
-    regular.sort(byLatestDesc);
-
-    const groups: { label: string; items: DocumentSummary[] }[] = [];
-    if (pinned.length > 0) {
-      groups.push({ label: isEn ? 'Pinned' : '置顶', items: pinned });
+    if (isFavoritesView) {
+      const pinned: DocumentSummary[] = [];
+      const regular: DocumentSummary[] = [];
+      for (const doc of documents) {
+        if (doc.pinned) pinned.push(doc);
+        else regular.push(doc);
+      }
+      pinned.sort(byLatestDesc);
+      regular.sort(byLatestDesc);
+      const groups: { label: string; items: DocumentSummary[] }[] = [];
+      if (pinned.length > 0) {
+        groups.push({ label: isEn ? 'Pinned Favorites' : '置顶收藏', items: pinned });
+      }
+      if (regular.length > 0) {
+        groups.push({ label: isEn ? 'Favorites' : '收藏', items: regular });
+      }
+      return groups;
     }
 
-    for (const doc of regular) {
+    const sorted = [...documents].sort(byLatestDesc);
+    const groups: { label: string; items: DocumentSummary[] }[] = [];
+    for (const doc of sorted) {
       const ts = doc.latest_created_at || doc.updated_at;
       const label = getDateGroupLabel(ts);
       const last = groups[groups.length - 1];
@@ -181,7 +188,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
       }
     }
     return groups;
-  }, [documents,collection,recent]);
+  }, [documents, collection, recent, isFavoritesView, isEn]);
 
   const ordered = useMemo(() => groupedDocs.flatMap(g => g.items.map(doc => doc.id)),[groupedDocs]);
   function choose(e: React.MouseEvent, id: string) {
@@ -218,7 +225,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
         : `来源 AI：${displayModel}`;
 
     return (
-      <div key={doc.id} className="doc-row" onContextMenu={showProjects || hasSuitePeer ? more : undefined}
+      <div key={doc.id} className="doc-row" onContextMenu={more}
         data-drop-kind={canSort ? 'documents' : undefined} data-drop-id={doc.id} data-parent={collection?.id}>
       <button
         aria-current={isActive ? 'true' : undefined}
@@ -268,9 +275,7 @@ export const ListColumn: React.FC<ListColumnProps> = ({
           )}
         </div>
       </button>
-      {showProjects && (
-        <button className="btn-icon doc-row-more" title={doc.title + (isEn ? ' collection actions' : '的资料集操作')} onClick={more}><MoreHorizontal size={15}/></button>
-      )}
+      <button className="btn-icon doc-row-more" title={doc.title + (isEn ? ' actions' : ' 的操作')} onClick={more}><MoreHorizontal size={15}/></button>
       </div>
     );
   };
@@ -430,12 +435,28 @@ export const ListColumn: React.FC<ListColumnProps> = ({
               <FileText size={18} />
             </div>
             <div className="empty-title">
-              {hasFilters || searchText ? '没有匹配的文档' : collection ? '资料集还是空的' : recent ? '暂无最近使用记录' : '暂无产出记录'}
+              {hasFilters || searchText
+                ? '没有匹配的文档'
+                : isFavoritesView
+                  ? isEn ? 'No favorites yet' : '暂无收藏文档'
+                  : collection
+                    ? '资料集还是空的'
+                    : recent
+                      ? '暂无最近使用记录'
+                      : '暂无产出记录'}
             </div>
             <div className="empty-desc">
               {hasFilters || searchText
                 ? '试试放宽筛选条件，或清空搜索词。'
-                : collection ? '点击「添加文档」或将文档拖到侧栏的资料集。' : recent ? '打开一篇文档后，它会出现在这里。' : '点击左上角「收录文档」，或直接将文件拖入窗口即可自动归档。'}
+                : isFavoritesView
+                  ? isEn
+                    ? 'Click ··· on any document to Favorite it; favorited items can then be Pinned to the top here.'
+                    : '在文档列表右侧点 ··· 选择「收藏」，已收藏的文档可进一步设为「置顶收藏」。'
+                  : collection
+                    ? '点击「添加文档」或将文档拖到侧栏的资料集。'
+                    : recent
+                      ? '打开一篇文档后，它会出现在这里。'
+                      : '点击左上角「收录文档」，或直接将文件拖入窗口即可自动归档。'}
             </div>
           </div>
         ) : (
@@ -443,9 +464,8 @@ export const ListColumn: React.FC<ListColumnProps> = ({
             const isDateGrouped =
               !collection &&
               !recent &&
-              group.label !== '' &&
-              group.label !== '置顶' &&
-              group.label !== 'Pinned';
+              !isFavoritesView &&
+              group.label !== '';
             return (
               <div key={group.label}>
                 {group.label && <div className="date-group-header">{group.label}</div>}

@@ -11,6 +11,7 @@ export interface DocumentSummary {
   status: DocStatus;
   current_version_id: string | null;
   version_locked: number;
+  starred: number;
   pinned: number;
   source_path: string | null;
   is_sample: number;
@@ -60,6 +61,7 @@ export interface DocumentDetail {
   status: DocStatus;
   current_version_id: string | null;
   version_locked: number;
+  starred: number;
   pinned: number;
   source_path: string | null;
   is_sample: number;
@@ -88,6 +90,7 @@ export interface TimelineItem {
   document_status: DocStatus;
   document_category: string;
   document_current_version_id: string | null;
+  document_starred?: number;
   document_pinned: number;
   document_version_count: number;
 }
@@ -99,6 +102,7 @@ export interface Facets {
     total_documents: number;
     total_versions: number;
     final_documents: number;
+    starred_documents: number;
     pinned_documents: number;
     sample_documents: number;
     trash_count?: number;
@@ -303,6 +307,7 @@ export interface ListFilterParams {
   aiModel?: string;
   status?: string;
   category?: string;
+  starredOnly?: boolean;
   pinnedOnly?: boolean;
   limit?: number;
 }
@@ -378,7 +383,7 @@ export interface FolioDesktopBridge {
   }) => Promise<DocumentDetail>;
   updateDocument: (
     id: string,
-    patch: Partial<{ title: string; category: string; status: string; pinned: boolean; current_version_id: string; version_locked: boolean }>
+    patch: Partial<{ title: string; category: string; status: string; starred: boolean; pinned: boolean; current_version_id: string; version_locked: boolean }>
   ) => Promise<DocumentDetail>;
   deleteDocument: (id: string) => Promise<{ deleted: boolean }>;
   listTrash: () => Promise<TrashItem[]>;

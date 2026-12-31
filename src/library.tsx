@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useMemo, useState } from 'react';
 import { api } from './api';
-import type { Collection, DocumentSummary, Library, LibraryCommand, LibraryKind, Membership, ProjectMembership, SpaceItem } from './types';
+import type { AppLocale, Collection, DocumentSummary, Library, LibraryCommand, LibraryKind, Membership, ProjectMembership, SpaceItem } from './types';
 
 export const emptyLibrary: Library = { projects: [], collections: [], members: [], projectMembers: [] };
 
@@ -48,10 +48,14 @@ export interface MenuAction {
 }
 
 interface LibraryProps {
+  locale?: AppLocale;
   data: Library;
   collection?: Collection;
   project?: SpaceItem;
   showProjects?: boolean;
+  getDocMeta?: (docId: string) => { starred: boolean; pinned: boolean } | undefined;
+  onToggleStar?: (docId: string) => void;
+  onTogglePin?: (docId: string) => void;
   peerDiscussLabel?: string;
   onDiscussInPeer?: (docId: string) => void;
   go: (kind: LibraryKind, id: string, docId?: string) => void;
@@ -139,11 +143,34 @@ export function useLibraryController(props: LibraryProps) {
   }
   function docMenu(e: React.MouseEvent, ids: string[]) {
     const actions: MenuAction[] = [];
+    const isEn = props.locale === 'en';
+    if (ids.length === 1 && props.getDocMeta && props.onToggleStar && props.onTogglePin) {
+      const meta = props.getDocMeta(ids[0]);
+      if (meta) {
+        if (!meta.starred) {
+          actions.push({
+            label: isEn ? 'Favorite' : '收藏',
+            run: () => props.onToggleStar?.(ids[0]),
+          });
+        } else {
+          actions.push({
+            label: meta.pinned
+              ? isEn ? 'Unpin Favorite' : '取消置顶'
+              : isEn ? 'Pin Favorite' : '置顶收藏',
+            run: () => props.onTogglePin?.(ids[0]),
+          });
+          actions.push({
+            label: isEn ? 'Remove Favorite' : '取消收藏',
+            run: () => props.onToggleStar?.(ids[0]),
+          });
+        }
+      }
+    }
     if (ids.length === 1 && props.onDiscussInPeer && props.peerDiscussLabel) {
       actions.push({ label: props.peerDiscussLabel, run: () => props.onDiscussInPeer?.(ids[0]) });
     }
     if (props.showProjects !== false) {
-      actions.push({ label: '添加到资料集', run: () => setDialog({ type: 'assign', ids }) });
+      actions.push({ label: isEn ? 'Add to Collection' : '添加到资料集', run: () => setDialog({ type: 'assign', ids }) });
       if (collection) {
         const member = members.get(ids[0]);
         if (ids.length === 1 && member) {
